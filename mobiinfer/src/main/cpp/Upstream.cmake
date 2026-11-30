@@ -1,6 +1,6 @@
-# MobiInfer v0.4.5. Update both values together when changing the source ABI.
-set(MOBIINFER_COMMIT "659c3cb5a38493147444a47e0e0762664aacba06")
-set(MOBIINFER_ARCHIVE_SHA256 "f415ff541d4d8d5e55d26c3e688ef55c22eeb855be86d0661c1a157e0d741e9f")
+# MobiInfer v0.4.6. Update both values together when changing the source ABI.
+set(MOBIINFER_COMMIT "230f08a87e1a3da980bf0a4dc799e4ab5aade132")
+set(MOBIINFER_ARCHIVE_SHA256 "064362e4ae17509bc8995e7f9e6014ba22bfc60ddc49da9baa8c78c848d1853b")
 
 function(prepare_mobiinfer output)
     set(cache "${CMAKE_CURRENT_LIST_DIR}/../../../../.gradle/mobiinfer")

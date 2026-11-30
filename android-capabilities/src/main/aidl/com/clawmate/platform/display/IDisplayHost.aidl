@@ -10,4 +10,5 @@ interface IDisplayHost {
     int openWithSurface(in Intent target, in Surface surface, int width, int height, int dpi);
     boolean relaunch(int displayId, String packageName);
     boolean reopenLink(int displayId);
+    boolean selectEditorText(int displayId);
 }

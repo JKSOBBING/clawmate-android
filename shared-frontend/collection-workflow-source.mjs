@@ -3,11 +3,11 @@ import { applyPatches } from './source-patches.mjs';
 const actions = [
   ['collection_open_app', '打开采集应用', '在虚拟屏打开应用并按入口路径定位页面'],
   ['collection_read_pages', '读取页面', '从当前页面读取可见文字'],
-  ['collection_preview', '预览并保存采集', '确认后写入本机采集记录'],
+  ['collection_preview', '保存采集', '将采集结果写入本机记录'],
   ['weibo_open_board', '打开微博榜单', '打开微博客户端的榜单页面'],
   ['weibo_select_hot', '切换热搜标签', '进入公开榜单'],
   ['weibo_read_hot', '读取热搜', '读取可见标题和热度'],
-  ['weibo_preview', '预览并保存', '确认后写入本机采集记录'],
+  ['weibo_preview', '保存榜单', '将榜单写入本机记录'],
   ['xhs_public_notes', '小红书 AI 采集', '模型选择读取、翻页或结束']
 ];
 
@@ -43,9 +43,36 @@ export function androidPageTemplates(readLockedWorkflow) {
       if (!capture || capture.steps[1]?.inputs?.time_context !== 'capture_only') {
         throw new Error('微信模板缺少按采集时间转录的步骤');
       }
-      const open = { ...previousSteps[0], task_description: '打开指定联系人的聊天，逐页核对截图中的消息。' };
+      const open = { ...previousSteps[0], task_description: '打开指定联系人的聊天，逐页核对截图中的消息。', name: '', on_error: 'stop' };
+      if (id === 'default_weixin_chat') {
+        capture.times = 3;
+      }
+      if (id === 'default_weixin_today_chat') {
+        capture.max_times = 100;
+        const next = capture.steps[2];
+        const field = '${steps.2.output.structured_output.continue_history}';
+        capture.break_if = { left: field, operator: '==', right: false };
+        next.condition = { left: field, operator: '==', right: true };
+        capture.steps[1].inputs.json_schema.continue_history = { type: 'boolean' };
+      }
       workflow.steps = [open, capture];
-      return { id, raw: JSON.stringify(workflow, null, 2), legacySteps: previousSteps };
+      const fixedSwipeSteps = structuredClone(workflow.steps);
+      const nextPage = capture.steps[2];
+      const swipe = nextPage.then_steps?.[0];
+      if (swipe?.action !== 'swipe_with_coords' || swipe.start_x !== swipe.end_x || swipe.start_y >= swipe.end_y) {
+        throw new Error('微信模板缺少向更早消息翻页的步骤');
+      }
+      const { start_x, start_y, end_x, end_y, ...action } = swipe;
+      nextPage.then_steps[0] = { ...action, action: 'swipe', direction: 'down' };
+      const previousPageLimitSteps = structuredClone(workflow.steps);
+      if (id === 'default_weixin_chat') {
+        capture.times = 5;
+        workflow.metadata.description = '收集指定微信用户近5页的聊天记录';
+      } else {
+        capture.max_times = 5;
+        nextPage.condition = { left: '${loop.last}:' + nextPage.condition.left, operator: '==', right: 'false:true' };
+      }
+      return { id, raw: JSON.stringify(workflow, null, 2), legacySteps: previousSteps, fixedSwipeSteps, previousPageLimitSteps };
     }
     return { id, raw: JSON.stringify(workflow, null, 2), legacySteps: null };
   });
@@ -62,6 +89,16 @@ export function patchCollectionTaskPage(page) {
             .backgroundColor(AppTheme.background(${active} ? '#148F73' : '#F2F5FA'))
             .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { ${update}; })`;
   return applyPatches(page, [
+    ['  private cardContextSaveTimerIds:', "  private editingContactId: string = '';\n  private cardContextSaveTimerIds:"],
+    ['    let context = this.taskContextMap(task);\n    if (!context)', '    let context = this.taskContextMap(this.findTask(task.id) ?? task);\n    if (!context)'],
+    ['    this.setTaskContextDraft(task.id, value);\n    if (this.isTaskExecutionBusy())', '    this.setTaskContextDraft(task.id, value);\n    if (this.editingContactId === task.id || this.isTaskExecutionBusy())'],
+    ['        .onChange((val: string) => { this.syncTaskContextDraft(task, val); })',
+      "        .onFocus((): void => { this.editingContactId = task.id; this.clearTaskContextSaveTimer(task.id); })\n" +
+      "        .onBlur((): void => {\n" +
+      "          if (this.editingContactId === task.id) { this.editingContactId = ''; }\n" +
+      "          const value = this.cardContextDrafts[task.id];\n" +
+      "          if (value !== undefined) { this.clearTaskContextSaveTimer(task.id); this.persistTaskContextDraft(task.id, value); }\n" +
+      "        })\n        .onChange((val: string) => { this.syncTaskContextDraft(task, val); })"],
     ["      step.task_description = value;", "      step.task_description = value;\n    } else if (field === 'ready_text') {\n      step.ready_text = value;\n    } else if (field === 'target_text') {\n      step.target_text = value.trim() || undefined;"],
     ["label: 'GUI 任务', shortLabel: '操作'", "label: 'GUI 任务', shortLabel: '模型读屏'"],
     ["      Scroll() {\n        Row() {\n          ForEach(NODE_TEMPLATES", "      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {\n          ForEach(NODE_TEMPLATES"],

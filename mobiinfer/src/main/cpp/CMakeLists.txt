@@ -14,8 +14,15 @@ set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(LLAMA_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${engine}" llama-build EXCLUDE_FROM_ALL)
-add_library(clawmate_llama SHARED inference.cpp)
-target_link_libraries(clawmate_llama PRIVATE llama log)
+# Clang 14 exposes the CRC intrinsics in arm_acle.h only with +crc.
+# Upstream checks HWCAP_CRC32 before calling its accelerated expert-file checksum.
+set_property(SOURCE "${engine}/src/llama-moe-experts.cpp" DIRECTORY "${engine}/src"
+    APPEND PROPERTY COMPILE_OPTIONS "-march=armv8-a+crc")
+add_library(clawmate_llama SHARED inference.cpp mobi2b.cpp)
+add_library(clawmate_hexagon STATIC IMPORTED)
+set_target_properties(clawmate_hexagon PROPERTIES IMPORTED_LOCATION
+    "${CMAKE_CURRENT_SOURCE_DIR}/hexagon/libggml-hexagon.a")
+target_link_libraries(clawmate_llama PRIVATE clawmate_hexagon llama ggml-base log dl)
 target_link_options(clawmate_llama PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
 
 # AGP project dependencies can pass CMake's original .so straight to the host.

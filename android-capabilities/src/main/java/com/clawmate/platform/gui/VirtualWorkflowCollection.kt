@@ -17,6 +17,12 @@ import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 
+internal const val WECHAT_CHAT_BODY_TOP = 84
+
+internal fun wechatChatBodyBottom(screen: ScreenSnapshot): Int =
+    screen.elements.filter { it.editable && it.bounds.size == 4 && it.bounds[1] in 510..980 }
+        .minOfOrNull { it.bounds[1] }?.coerceAtMost(923) ?: 915
+
 internal fun collectionPrerequisite(labels: List<String>): String? {
     val agreement = labels.any { it in setOf("不同意", "拒绝", "暂不同意") } &&
         labels.any { it in setOf("同意", "同意并继续", "同意并进入", "同意并接受") } &&
@@ -32,12 +38,45 @@ internal class CollectionDeclined : IllegalStateException("已取消本次采集
 /** All screen reads and actions use the same target-bound virtual display. Model reads use the approved collection service. */
 internal class VirtualWorkflowCollection(private val activity: Activity, private val authorization: WorkflowModelTool,
     private val review: DailyReview? = null,
+    private val directChatCapture: Boolean = false,
 ) {
     val results = CollectionResults(review)
     val savedRecord get() = results.savedRecord
 
-    suspend fun saveSummary(target: String, label: String, result: com.clawmate.app.task.runner.WorkflowRunResult): Boolean {
-        val lines = if (review == null) result.resultSummary.lines().filter(String::isNotBlank)
+    fun isNamedChatResult(target: String, result: com.clawmate.app.task.runner.WorkflowRunResult): Boolean =
+        directChatCapture && review == null && target == "com.tencent.mm" &&
+            conversationTitle.isNotEmpty() && result.steps.any { it.output?.get("capture_only") == JsonPrimitive(true) }
+
+    internal val namedChat get() = directChatCapture && review == null
+
+    internal data class HistoryReceipt(val partial: Boolean, val message: String)
+
+    internal fun historyReceipt(result: com.clawmate.app.task.runner.WorkflowRunResult): HistoryReceipt? {
+        if (!namedChat) return null
+        val pages = result.steps.mapNotNull { step ->
+            (step.output?.get("structured_output") as? JsonObject)?.takeIf { "continue_history" in it }
+        }
+        if (pages.isEmpty()) return null
+        val missed = pages.count { it["unreadable_page"] == JsonPrimitive(true) }
+        val reason = when (pages.last()["history_end"]?.jsonPrimitive?.contentOrNull) {
+            "older_date" -> "已翻到今天以前的消息"
+            "no_movement" -> "连续两次向前翻页后画面未移动"
+            else -> ""
+        }
+        val partial = missed > 0 || reason.isEmpty() || result.status != com.clawmate.app.task.runner.RunStatus.SUCCESS
+        val scanned = pages.count { it["unchanged_page"] != JsonPrimitive(true) }
+        val stop = reason.ifEmpty {
+            if (result.status == com.clawmate.app.task.runner.RunStatus.SUCCESS) "达到翻页上限" else result.message
+        }
+        val note = if (missed > 0) "，其中 $missed 页未能读清" else ""
+        val state = if (partial) "部分采集" else "采集完成"
+        return HistoryReceipt(partial, "$state：检查了 $scanned 页$note；$stop")
+    }
+
+    suspend fun saveSummary(target: String, label: String, result: com.clawmate.app.task.runner.WorkflowRunResult, history: HistoryReceipt? = null): Boolean {
+        val saveNamedChat = isNamedChatResult(target, result)
+        val lines = if (saveNamedChat) result.summaryEntries.flatMap { wechatTranscriptMessages(it.text) }
+        else if (review == null) result.resultSummary.lines().filter(String::isNotBlank)
         else if (target == "com.tencent.mm") result.steps.flatMap { step ->
             val output = step.output
             if (step.status != com.clawmate.app.task.runner.RunStatus.SUCCESS || output == null ||
@@ -47,8 +86,17 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
             } ?: return@flatMap emptyList()
             review.chat((output["response"] as? JsonPrimitive)?.content.orEmpty().lines(), capturedDay.atStartOfDay(review.zone))
         }.distinct() else emptyList()
-        return results.save(activity, GuiCollection(target, label, System.currentTimeMillis(), lines,
-            partial = false, reviewDay = review?.day?.toString().orEmpty()))
+        val pages = result.steps.count { step ->
+            val output = step.output
+            step.status == com.clawmate.app.task.runner.RunStatus.SUCCESS && output?.get("capture_only") == JsonPrimitive(true) &&
+                (output["structured_output"] as? JsonObject)?.get("unchanged_page") != JsonPrimitive(true)
+        }.coerceAtLeast(1)
+        val source = if (saveNamedChat) "$label · $conversationTitle" else label
+        val extractionFailed = result.steps.any { it.output?.get("result_extraction_error") != null }
+        return results.save(activity, GuiCollection(target, source, System.currentTimeMillis(), lines,
+            partial = history?.partial == true || result.hasSummaryReadFailure || extractionFailed,
+            pages = pages, reviewDay = review?.day?.toString().orEmpty(),
+            summary = history?.message ?: if (saveNamedChat && lines.isEmpty()) "本次未采集到可核实的文字消息" else ""))
     }
 
     val requests = AtomicInteger()
@@ -63,11 +111,16 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
     private var pending: GuiCollection? = null
     private var accountPage: AccountCollectionPage? = null
     private var accountWindow: Int? = null
+    private var conversationTitle = ""
     private var readyText = ""
     private var readyId = ""
     private var orderDetails: EleOrderDetails? = null
 
     companion object {
+        private val wechatDateSeparator = Regex(
+            """^(?:昨天|前天|上周(?:[一二三四五六日天])?|(?:星期|周|礼拜)[一二三四五六日天]|(?:\d{4}年)?\d{1,2}月\d{1,2}日|\d{4}[-./]\d{1,2}[-./]\d{1,2})(?:(?:凌晨|早上|上午|中午|下午|晚上)?\d{1,2}[:：]\d{2})?$"""
+        )
+        private val wechatTodaySeparator = Regex("""^(?:今天)?(?:凌晨|早上|上午|中午|下午|晚上)?(?:[01]?\d|2[0-3])[:：][0-5]\d$""")
         val actions = setOf("collection_open_app", "collection_navigate", "collection_read_pages", "collection_model_read", "collection_preview")
     }
 
@@ -135,6 +188,8 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
             delay(400)
             screen = safeScreen(port, target)
         }
+        val verifyHeading = name == ready && id.isEmpty() && proofId.isEmpty()
+        if (verifyHeading && centeredHeading(port, name)) return
         val exact = screen.elements.filter { matches(it, name, id) }
         if (arrived(screen) && (exact.isEmpty() || ready != name || proofId.isNotEmpty())) return
         val entry = exact.filter { it.clickable }.singleOrNull() ?: exact.singleOrNull()
@@ -160,14 +215,88 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         repeat(12) {
             delay(220)
             val after = safeScreen(port, target)
+            if (verifyHeading && centeredHeading(port, name)) return
             if (arrived(after) && (ready != name || proofId.isNotEmpty() ||
                     after.elements.map { it.name to it.states } != screen.elements.map { it.name to it.states })) return
         }
         error("已点按入口，但未核实到达“${ready.ifBlank { proofId }}”")
     }
 
+    internal suspend fun centeredHeading(port: ScreenPort, title: String): Boolean {
+        val expected = title.filterNot(Char::isWhitespace)
+        fun exactHeading(text: String, bounds: List<Int>) =
+            bounds.size == 4 && bounds[1] >= 0 && bounds[3] <= 105 &&
+                (bounds[0] + bounds[2]) / 2 in 430..570 && text.filterNot(Char::isWhitespace) == expected
+
+        val screen = port.snapshot()
+        if (!screen.hasWindow || screen.protected || screen.changedDuringRead) return false
+        if (screen.elements.any { !it.editable && !it.secret && !it.hint && exactHeading(it.name, it.bounds) }) return true
+        val header = if (port is MikaScreenPort) port.readTextRegion(210, 0, 790, 105, false) else port.readVisibleText().orEmpty()
+        return header.any { exactHeading(it.text, it.bounds) }
+    }
+
+    internal suspend fun requireCapturePage(port: ScreenPort) {
+        val title = conversationTitle
+        if (title.isEmpty()) return
+        repeat(3) { attempt ->
+            if (centeredHeading(port, title)) return
+            if (attempt < 2) {
+                delay(220)
+                port.waitStable(700)
+            }
+        }
+        error("当前聊天标题与指定联系人不一致，未采集这一页")
+    }
+
+    internal suspend fun namedConversationRow(port: ScreenPort, target: String, contact: String): List<Int>? {
+        val screen = safeScreen(port, target)
+        val lines = port.readVisibleText().orEmpty()
+        val known = screen.elements.filter { !it.secret && it.bounds.size == 4 }.map { it.name.trim() to it.bounds }
+        val visible = lines.filter { it.bounds.size == 4 }.map { it.text.trim() to it.bounds }
+        if ((known + visible).none { it.second[1] >= 865 && it.first in setOf("通讯录", "发现") }) return null
+        fun matching(items: List<Pair<String, List<Int>>>) =
+            items.filter { it.first == contact && it.second[1] >= 42 && it.second[3] < 923 }.map { it.second }
+        val bounds = matching(known).ifEmpty { matching(visible) }
+        if (bounds.isEmpty()) return null
+        val rows = bounds.map { (it[1] + it[3]) / 2 }
+        check(rows.maxOrNull()!! - rows.minOrNull()!! < 20) { "有多个同名会话，无法唯一确定联系人" }
+        return bounds.minBy { (it[2] - it[0]) * (it[3] - it[1]) }
+    }
+
+    internal suspend fun chatFrameContext(port: MikaScreenPort, jpeg: ByteArray, allowLookahead: Boolean = false): JsonObject? {
+        if (!directChatCapture || conversationTitle.isEmpty()) return null
+        val screen = safeScreen(port, "com.tencent.mm")
+        val bottom = wechatChatBodyBottom(screen)
+        fun label(text: String, bounds: List<Int>): String? {
+            if (bounds.size != 4 || bounds[1] < WECHAT_CHAT_BODY_TOP || bounds[3] >= bottom) return null
+            val center = (bounds[0] + bounds[2]) / 2
+            val value = text.trim()
+            if (value.length !in 1..40) return null
+            val normalized = value.filterNot(Char::isWhitespace)
+            return value.takeIf {
+                center in 435..565 && wechatDateSeparator.matches(normalized) ||
+                    allowLookahead && center in 460..540 && wechatTodaySeparator.matches(normalized)
+            }
+        }
+        val labels = screen.elements.filter { !it.secret && !it.editable }.mapNotNull { label(it.name, it.bounds) }
+            .toMutableSet()
+        if (allowLookahead && labels.isEmpty()) {
+            labels += port.readTextRegion(330, WECHAT_CHAT_BODY_TOP, 670, bottom, false).mapNotNull { label(it.text, it.bounds) }
+        }
+        val datedSeparator = labels.any { wechatDateSeparator.matches(it.filterNot(Char::isWhitespace)) }
+        val verifiedToday = allowLookahead && !datedSeparator &&
+            labels.any { wechatTodaySeparator.matches(it.filterNot(Char::isWhitespace)) }
+        return buildJsonObject {
+            put("body_key", port.chatImageKey(jpeg, bottom))
+            if (verifiedToday) put("verified_today", true)
+            if (datedSeparator) put("dated_separator", true)
+            put("time_labels", buildJsonArray { labels.forEach { add(JsonPrimitive(it)) } })
+        }
+    }
+
     private suspend fun openPath(step: WorkflowStep, port: ScreenPort, target: String, label: String) {
         pending = null
+        conversationTitle = ""
         val instructions = step.field("task_description")
         val contact = step.field("contact_name")
         val explicit = step.raw["route"] as? JsonArray
@@ -187,6 +316,13 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         orderDetails = null
         accountPage = if (explicit == null && readyId.isBlank() && step.field("ready_text").isBlank())
             AccountCollectionPage.forRoute(target, route) else null
+        if (target == "com.tencent.mm" && explicit == null && contact.isNotBlank()) {
+            require(port is MikaScreenPort) { "打开会话需要工作流虚拟屏" }
+            WorkflowDeciderStep.run(this, port, target, label, step,
+                com.wangzan101.mika.core.record.RunSink.NONE, contact)
+            conversationTitle = contact
+            return
+        }
         accountPage?.let { page ->
             page.open(port, { safeScreen(port, target) }) { entry, choices, observed ->
                 chooseOnPort(port, target, label, entry, page.heading, choices, observed)
@@ -342,7 +478,16 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
     suspend fun perform(step: WorkflowStep, port: ScreenPort, target: String, label: String): JsonObject {
         var saved: String? = null
         when (step.action) {
-            "collection_open_app" -> openPath(step, port, target, label)
+            "collection_open_app" -> {
+                openPath(step, port, target, label)
+                val position = step.field("start_position").ifBlank {
+                    if (directChatCapture && conversationTitle.isNotEmpty()) "last" else "current"
+                }
+                require(position in setOf("current", "first", "last")) { "采集起始位置无效" }
+                if (position != "current" && port is MikaScreenPort) {
+                    port.positionCollection(position == "last")
+                }
+            }
             "collection_navigate" -> {
                 accountPage = null
                 accountWindow = null

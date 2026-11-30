@@ -31,12 +31,131 @@ class WorkflowModelToolTest {
         assertEquals(RunStatus.BLOCKED, runner.run(definition(input, """,{"id":2,"type":"gui_action","action":"screenshot"}""")).status)
         assertEquals(1, writes)
     }
+    @Test fun failedScreenshotReadKeepsEarlierSummariesForBlockingAndDeferredReads() = runBlocking {
+        for (blocking in listOf(true, false)) {
+            val reads = mutableListOf<String>()
+            val committed = mutableListOf<String>()
+            val runner = WorkflowRunnerImpl(
+                modelTool = WorkflowModelTool { request ->
+                    reads += request.image
+                    if (request.image.endsWith("last.jpg")) error("模型请求超时")
+                    "来自首张截图的原文"
+                },
+                dailyLogSink = WorkflowDailyLogSink { _, _, text, _ -> committed += text; "daily-log" },
+                runDateProvider = { "2026-11-30" },
+            )
+            val run = runner.run(definition(
+                """{"mode":"summary","blocking":$blocking,"question":"q","image":"file:///first.jpg"}""",
+                """,{"id":2,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","blocking":$blocking,"question":"q","image":"file:///last.jpg"}}""",
+            ))
+            assertEquals(RunStatus.FAILED, run.status)
+            assertTrue(run.hasSummaryReadFailure)
+            assertEquals(listOf("file:///first.jpg", "file:///last.jpg"), reads)
+            assertEquals(listOf("来自首张截图的原文"), committed)
+            assertEquals(listOf(WorkflowSummaryEntry("2026-11-30", "来自首张截图的原文")), run.summaryEntries)
+            assertEquals(JsonPrimitive("file:///last.jpg"), run.steps.last().output?.get("image"))
+            assertTrue(run.message.contains("超时"))
+        }
+    }
+
+    @Test fun terminalGuiResultUsesOrderedScreenshotsAndFallsBackWithoutChangingActionStatus() = runBlocking {
+        val paths = listOf("workflows/runs/android-1-2/gui-1/result_screenshot_01.jpg",
+            "workflows/runs/android-1-2/gui-1/result_screenshot_02.jpg")
+        val workflow = definition(
+            """{"mode":"summary","blocking":true,"question":"q","image":"first.jpg"}""",
+            """,{"id":2,"type":"gui_task","task_description":"看列表","extract_result":true}""",
+        )
+        for (fails in listOf(false, true)) {
+            var executions = 0
+            var extractions = 0
+            val committed = mutableListOf<String>()
+            val runner = WorkflowRunnerImpl(
+                modelTool = WorkflowModelTool { request ->
+                    if (request.mode == "summary") "已取得的首张截图文字" else {
+                        extractions++
+                        assertEquals("gui_result", request.mode)
+                        assertEquals(paths, request.resultImages)
+                        assertTrue(request.question.contains("看列表"))
+                        assertTrue(request.question.contains("Decider 已核对目标"))
+                        if (fails) error("模型请求超时")
+                        """{"outcome":"found","summary":"模型写出的结果","key_values":{"完成状态":"success"},"items":[{"name":"已读取"},3]}"""
+                    }
+                },
+                guiTask = WorkflowGuiTask { _, _, _ ->
+                    executions++
+                    StepOutcome.Success(buildJsonObject {
+                        put("response", "原始核验回执")
+                        put("final_decider_reasoning", "Decider 已核对目标")
+                        put("result_screenshot_path", paths.last())
+                        put("result_screenshot_paths", JsonArray(paths.map(::JsonPrimitive)))
+                    })
+                },
+                dailyLogSink = WorkflowDailyLogSink { _, _, text, _ -> committed += text; "daily-log" },
+            )
+            val run = runner.run(workflow)
+            assertEquals(RunStatus.SUCCESS, run.status)
+            assertEquals(1, executions)
+            assertEquals(1, extractions)
+            val output = requireNotNull(run.steps.last().output)
+            val result = output.getValue("result").jsonObject
+            assertEquals(JsonPrimitive(paths.last()), output["result_screenshot_path"])
+            assertEquals(JsonPrimitive(if (fails) "uncertain" else "found"), result["outcome"])
+            assertEquals(if (fails) 0 else 1, result.getValue("items").jsonArray.size)
+            assertEquals(if (fails) JsonPrimitive("模型请求超时") else null, output["result_extraction_error"])
+            assertEquals(JsonPrimitive(if (fails) "原始核验回执" else "模型写出的结果"), output["response"])
+            assertEquals(if (fails) listOf("已取得的首张截图文字") else listOf("已取得的首张截图文字", "模型写出的结果"), committed)
+        }
+    }
+
+    @Test fun cancellationDuringGuiExtractionDoesNotPublishFallbackOrWriteALog() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val result = async {
+            WorkflowRunnerImpl(
+                modelTool = WorkflowModelTool { request ->
+                    if (request.mode == "gui_result") {
+                        started.complete(Unit)
+                        awaitCancellation()
+                    } else "ordinary answer"
+                },
+                guiTask = WorkflowGuiTask { _, _, _ -> StepOutcome.Success(buildJsonObject {
+                    put("response", "核验回执")
+                    put("result_screenshot_paths", JsonArray(listOf(JsonPrimitive("fixture.jpg"))))
+                }) },
+                dailyLogSink = WorkflowDailyLogSink { _, _, _, _ -> error("取消后不能写日志") },
+            ).run(definition(extra = """,{"id":2,"type":"gui_task","task_description":"读屏","extract_result":true}"""))
+        }
+        withTimeout(1000) { started.await() }
+        result.cancelAndJoin()
+        assertTrue(result.isCancelled)
+    }
+
     @Test fun structuredResponseCanFeedLaterSummaryWithoutInterpretingReturnedExpressions() = runBlocking {
         val result = WorkflowRunnerImpl(modelTool = WorkflowModelTool { """{"summary":"literal ${'$'}{context.q}"}""" }).run(definition(
             """{"question":"q","image":"file:///fixture.jpg","json_schema":{"summary":{"type":"string"}}}""",
             """,{"id":2,"type":"tool","tool_name":"summary","inputs":{"text":"${'$'}{steps.1.output.structured_output.summary}"}}"""))
         assertEquals(RunStatus.SUCCESS, result.status); assertEquals("literal ${'$'}{context.q}", result.resultSummary)
     }
+    @Test fun mailboxValidatesTheSameStructuredSummaryBeforeConsumingTheReply() = runBlocking {
+        val box = WorkflowModelMailbox()
+        val schema = buildJsonObject {
+            put("summary", buildJsonObject { put("type", "string") })
+            put("contains_today_chat", buildJsonObject { put("type", "boolean") })
+        }
+        val evaluation = async(start = CoroutineStart.UNDISPATCHED) {
+            box.evaluate(request().copy(mode = "summary", schema = schema))
+        }
+        val id = requireNotNull(box.peek()).id
+        assertTrue(box.summaryValidationError(id, """{"summary":"已读取"}""").contains("contains_today_chat"))
+        assertTrue(box.summaryValidationError(id, """{"summary":null,"containsTodayChat":true}""").contains("summary"))
+        assertTrue(box.summaryValidationError(id, """{"summary":"a","containsTodayChat":true,"contains_today_chat":false}""").contains("冲突"))
+        val valid = """{"result":{"summary":"已读取","containsTodayChat":"no"}}"""
+        assertEquals("", box.summaryValidationError(id, valid))
+        assertEquals(id, box.peek()?.id)
+        assertTrue(box.reply(id, valid, ""))
+        assertEquals(valid, evaluation.await())
+        box.close()
+    }
+
     @Test fun readingSchemaShapedTranscriptReturnsTextAndTypedBranchValue() = runBlocking {
         val input = """{"mode":"summary","question":"q","image":"x","json_schema":{"summary":{"type":"string","description":"描述截图"},"contains_today_chat":{"type":"boolean"}}}"""
         val reply = """{"result":{"summary":{"type":"私聊","description":"蓝色样卡已经归档。"},"containsTodayChat":"no"}}"""
@@ -48,6 +167,36 @@ class WorkflowModelToolTest {
         assertEquals(JsonPrimitive(false), output.getValue("structured_output").jsonObject["contains_today_chat"])
         val echo = reply.replace("蓝色样卡已经归档。", "描述截图")
         assertEquals(RunStatus.FAILED, WorkflowRunnerImpl(modelTool = WorkflowModelTool { echo }).run(definition(input)).status)
+    }
+
+    @Test fun identicalCaptureStopsLoopBeforeProcessingOrSavingThePageAgain() = runBlocking {
+        val graph = """{"steps":[{"id":1,"type":"loop","max_times":5,"steps":[{"id":1,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","time_context":"capture_only","question":"q","image":"x","json_schema":{"summary":{"type":"string"},"contains_today_chat":{"type":"boolean"}}}}]}]}"""
+        val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
+        var calls = 0
+        val run = WorkflowRunnerImpl(modelTool = WorkflowModelTool {
+            """{"summary":"消息一","contains_today_chat":true,"unchanged_page":${++calls > 1}}"""
+        }).run(definition)
+        assertEquals(RunStatus.SUCCESS, run.status)
+        assertEquals(2, calls)
+        assertEquals("消息一", run.resultSummary)
+        assertEquals(1, run.summaryEntries.size)
+    }
+
+    @Test fun historyLoopRetriesOneStationarySwipeAndKeepsLaterPages() = runBlocking {
+        val graph = """{"steps":[{"id":1,"type":"loop","max_times":100,"steps":[{"id":1,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","time_context":"capture_only","question":"q","image":"x","json_schema":{"summary":{"type":"string"},"contains_today_chat":{"type":"boolean"},"continue_history":{"type":"boolean"}}}}]}]}"""
+        val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
+        var calls = 0
+        val run = WorkflowRunnerImpl(modelTool = WorkflowModelTool {
+            calls++
+            val repeated = calls == 3 || calls >= 8
+            buildJsonObject {
+                put("summary", "page $calls"); put("contains_today_chat", !repeated && calls != 2)
+                put("unchanged_page", repeated); put("continue_history", calls < 9)
+            }.toString()
+        }).run(definition)
+        assertEquals(RunStatus.SUCCESS, run.status)
+        assertEquals(9, calls)
+        assertEquals(listOf(1, 4, 5, 6, 7).map { "page $it" }, run.resultSummary.lines())
     }
 
     @Test fun captureOnlySummaryKeepsTheImageDateAndExcludesTheStoppingPage() = runBlocking {
@@ -124,6 +273,64 @@ class WorkflowModelToolTest {
         assertEquals(0, calls)
     }
     private fun request() = WorkflowModelRequest("caller-id", "answer", "q", "file:///fixture.jpg", null)
+
+    @Test fun verifiedTodayCanReadTwoPagesAndDrainInCaptureOrder() = runBlocking {
+        for (stopOnFirst in listOf(false, true)) {
+            val graph = """{"steps":[{"id":1,"type":"loop","max_times":3,
+              "break_if":{"left":"${'$'}{steps.2.output.structured_output.continue_history}","operator":"==","right":false},
+              "steps":[{"id":1,"type":"gui_action","action":"screenshot"},
+              {"id":2,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","time_context":"capture_only","question":"q",
+                "image":"${'$'}{steps.1.output.image_b64}","json_schema":{"summary":{"type":"string"},
+                "contains_today_chat":{"type":"boolean"},"continue_history":{"type":"boolean"}}}}]}]}"""
+            val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
+            val secondStarted = CompletableDeferred<Unit>()
+            val requested = mutableListOf<String>()
+            var page = 0
+            val gui = object : WorkflowGuiTask {
+                override suspend fun execute(step: com.clawmate.app.task.model.WorkflowStep, goal: String, openOnly: Boolean) =
+                    error("Unexpected GUI task")
+                override suspend fun action(step: com.clawmate.app.task.model.WorkflowStep): StepOutcome {
+                    page++
+                    return StepOutcome.Success(buildJsonObject {
+                        put("image_path", "page-$page")
+                        put("chat_frame_context", buildJsonObject {
+                            put("body_key", "key-$page")
+                            if (page == 2) put("verified_today", true)
+                            if (page == 3) put("dated_separator", true)
+                        })
+                    })
+                }
+            }
+            val result = withTimeout(2000) {
+                WorkflowRunnerImpl(guiTask = gui, parallelWechatHistory = true, modelTool = WorkflowModelTool {
+                    assertTrue(it.orderedHistory)
+                    requested += it.image
+                    if (it.image == "page-1") secondStarted.await()
+                    if (it.image == "page-2") secondStarted.complete(Unit)
+                    val stop = it.image == "page-3" || it.image == "page-1" && stopOnFirst
+                    """{"summary":"${it.image} text","contains_today_chat":true,"continue_history":${!stop},"history_end":"${if (stop) "older_date" else ""}"}"""
+                }).run(definition)
+            }
+            assertEquals(RunStatus.SUCCESS, result.status)
+            assertEquals(if (stopOnFirst) listOf("page-1", "page-2") else listOf("page-1", "page-2", "page-3"), requested)
+            assertEquals(if (stopOnFirst) listOf("page-1 text") else listOf("page-1 text", "page-2 text", "page-3 text"),
+                result.summaryEntries.map { it.text })
+        }
+    }
+
+    @Test fun parallelMailboxRepliesToEachRequestIndependently() = runBlocking {
+        val box = WorkflowModelMailbox(parallelism = 2)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { box.evaluate(request()) }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { box.evaluate(request()) }
+        val (one, two) = box.requests()
+        assertTrue(box.reply(two.id, "second", ""))
+        assertFalse(first.isCompleted)
+        assertTrue(box.reply(one.id, "first", ""))
+        assertEquals("second", second.await())
+        assertEquals("first", first.await())
+        box.close()
+    }
+
     @Test fun mailboxRejectsForeignAndDuplicateReplies() = runBlocking {
         val box = WorkflowModelMailbox()
         val work = async(start = CoroutineStart.UNDISPATCHED) { box.evaluate(request()) }

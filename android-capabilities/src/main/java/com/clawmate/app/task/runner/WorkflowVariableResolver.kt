@@ -28,7 +28,7 @@ sealed class StepOutcome {
     /** Step needs a cloud model / tool that is not configured on this device. */
     data class NotConfigured(val reason: String) : StepOutcome()
 
-    data class Failure(val message: String) : StepOutcome()
+    data class Failure(val message: String, val output: JsonObject? = null) : StepOutcome()
 
     data class Cancelled(val reason: String) : StepOutcome()
 
@@ -60,13 +60,14 @@ data class WorkflowRunResult(
      * never invents a daily-log entry.
      */
     val resultSummary: String = "",
-    /** Absolute daily-log file written (app-private base + relative tree), or
-     * empty when the run produced no daily-log entry (no summary, failed,
-     * blocked, not-configured, or cancelled). */
+    /** Absolute daily-log file for completed summaries, including partial screenshot reads. */
     val dailyLogPath: String = "",
     val summaryEntries: List<WorkflowSummaryEntry> = emptyList(),
     val collectionModelRequests: Int? = null,
-)
+) {
+    val hasSummaryReadFailure: Boolean
+        get() = steps.any { it.output?.get("summary_read_failed") == JsonPrimitive(true) }
+}
 
 /**
  * Deterministic resolver for `${...}` placeholder expressions found in step

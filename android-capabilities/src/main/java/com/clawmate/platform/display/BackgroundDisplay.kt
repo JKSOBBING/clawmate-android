@@ -16,6 +16,22 @@ import android.view.Display
 import java.io.Closeable
 import kotlinx.coroutines.delay
 
+internal fun agentDisplayMetrics(displays: DisplayManager): DisplayMetrics = DisplayMetrics().also {
+    @Suppress("DEPRECATION")
+    checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY)).getRealMetrics(it)
+}
+
+internal fun detailedAgentDisplayMetrics(metrics: DisplayMetrics): DisplayMetrics {
+    // Render small order text at a higher native glyph resolution without changing layout in dp.
+    val scale = minOf(1.5, 1536.0 / minOf(metrics.widthPixels, metrics.heightPixels),
+        kotlin.math.sqrt(5_000_000.0 / (metrics.widthPixels.toDouble() * metrics.heightPixels))).coerceAtLeast(1.0)
+    return DisplayMetrics().apply {
+        widthPixels = (metrics.widthPixels * scale).toInt()
+        heightPixels = (metrics.heightPixels * scale).toInt()
+        densityDpi = (metrics.densityDpi * scale).toInt()
+    }
+}
+
 /** A display belongs to one approved launch and one app process. */
 class BackgroundDisplay private constructor(val id: Int, private val host: IDisplayHost,
     internal val agentDisplay: AgentDisplay? = null, internal val launchedAtNanos: Long = 0L,
@@ -23,6 +39,7 @@ class BackgroundDisplay private constructor(val id: Int, private val host: IDisp
     val connected: Boolean get() = host.asBinder().isBinderAlive
 
     internal fun pressKey(keyCode: Int): Boolean = host.pressKey(id, keyCode)
+    internal fun selectEditorText(): Boolean = host.selectEditorText(id)
     fun relaunch(packageName: String): Boolean = host.relaunch(id, packageName)
     fun reopenLink(): Boolean = host.reopenLink(id)
 
@@ -57,17 +74,12 @@ class BackgroundDisplay private constructor(val id: Int, private val host: IDisp
         internal suspend fun openForAgent(context: Context, approved: Intent, detailedText: Boolean = false): BackgroundDisplay {
             val service = checkNotNull(host?.takeIf { it.asBinder().isBinderAlive }) { "请先连接 ClawMate 后台屏助手" }
             val displays = context.getSystemService(DisplayManager::class.java)
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            checkNotNull(displays.getDisplay(Display.DEFAULT_DISPLAY)).getRealMetrics(metrics)
-            // Render small order text at a higher native glyph resolution without changing the layout in dp.
-            val scale = if (detailedText) minOf(1.5, 1536.0 / minOf(metrics.widthPixels, metrics.heightPixels),
-                kotlin.math.sqrt(5_000_000.0 / (metrics.widthPixels.toDouble() * metrics.heightPixels))).coerceAtLeast(1.0) else 1.0
+            val standard = agentDisplayMetrics(displays)
+            val metrics = if (detailedText) detailedAgentDisplayMetrics(standard) else standard
             val started = System.nanoTime()
             val agent = AgentDisplay(
                 { surface, width, height, dpi -> service.openWithSurface(approved, surface, width, height, dpi) },
-                { service.close(it) }, (metrics.widthPixels * scale).toInt(), (metrics.heightPixels * scale).toInt(),
-                (metrics.densityDpi * scale).toInt(), displays,
+                { service.close(it) }, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi, displays,
             )
             return try {
                 FrameFreshness.awaitNewFrame(SystemClock::uptimeMillis, { delay(it) }, agent::lastFrameAt, started)

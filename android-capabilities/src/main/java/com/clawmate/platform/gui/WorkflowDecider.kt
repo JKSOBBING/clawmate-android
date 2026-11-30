@@ -53,14 +53,17 @@ internal object WorkflowDecider {
     """.trimIndent()
 
     suspend fun propose(config: MikaVisionConfig, http: OkHttpClient, goal: String, history: List<String>,
-        screenshot: ByteArray): Proposal {
+        screenshot: ByteArray, includeResult: Boolean = false): Proposal {
         val image = withContext(Dispatchers.Default) { ModelImage.part(screenshot, AndroidImageOps) }
         require(image.width in 2..1280 && image.height in 2..1280 && image.mime == "image/jpeg") { "无法核验 Decider 截图尺寸" }
         val task = "### Current Task\n$goal\n### Action History\n" +
             history.takeLast(12).joinToString("\n").ifEmpty { "No actions executed." }
         val turn = Message(Role.User, listOf(Part.Text(task), image,
             Part.Text("Please provide the next action based on the screenshot and your action history. You should do careful reasoning before providing the action.")), Author.Mika)
-        val response = mikaVisionModel(config, http, guiAction = true).complete(systemPrompt, listOf(turn), emptyList())
+        val instructions = if (includeResult) systemPrompt +
+            "\nOn successful done, include parameters.result with the final user-facing answer based on the observed screen and completed actions." else systemPrompt
+        val response = mikaVisionModel(config, http, guiAction = true,
+            maxOutputTokens = if (includeResult) 1024 else 256).complete(instructions, listOf(turn), emptyList())
         val text = response.parts.filterIsInstance<Part.Text>().joinToString("") { it.text }.trim()
         require(text.length in 1..16000) { "Decider 回复长度无效" }
         return Proposal(Json.parseToJsonElement(com.clawmate.app.task.json.WorkflowJsonRepair.stripFencing(text)).jsonObject, image.width, image.height)

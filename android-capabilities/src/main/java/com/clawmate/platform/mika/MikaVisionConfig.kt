@@ -54,12 +54,13 @@ internal fun mikaVisionService(config: MikaVisionConfig, http: OkHttpClient) =
 
 internal fun mikaVisionModel(config: MikaVisionConfig, http: OkHttpClient, guiAction: Boolean = false,
     temperature: Double? = if (guiAction) 0.0 else null,
+    maxOutputTokens: Int? = if (guiAction) 256 else null,
 ) = OpenAiCompatModel(
         config.baseUrl,
         config.key.ifBlank { null },
         config.modelName,
         Capabilities(toolCalls = false, vision = true, contextTokens = 16_000, reasoning = false),
         http,
-        maxOutputTokens = if (guiAction) 256 else null,
+        maxOutputTokens = maxOutputTokens,
         temperature = temperature,
     )

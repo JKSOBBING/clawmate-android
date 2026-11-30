@@ -12,7 +12,10 @@ import java.nio.file.StandardCopyOption
  * 与 Compose 基线的 `LocalModelInventory` 保持同样的判定口径（`config.json` + 权重文件），
  * 但本类自包含，放在 `:android-capabilities` 里供任一宿主复用，不反向依赖 app 模块。
  */
-class LocalModelManager(private val filesDir: File) {
+class LocalModelManager(
+    private val filesDir: File,
+    private val canPrepareText: (String, File) -> Boolean = { _, _ -> false },
+) {
 
     companion object {
         /** 认可的权重扩展名。 */
@@ -55,6 +58,15 @@ class LocalModelManager(private val filesDir: File) {
         requireNotNull(gguf.inPackage(regularFiles(dir, MAX_SCAN_DEPTH + 1))) { "此模型包没有可单独加载的唯一 GGUF 语言模型" }
     }
 
+    fun resolveTextInput(modelId: String): File = synchronized(catalogLock) {
+        if (modelId.startsWith("modelscope:")) {
+            val repo = modelId.removePrefix("modelscope:")
+            val dir = packages().find { decodeRepoDir(it.name) == repo }
+            if (dir != null && isComplete(dir) && canPrepareText(repo, dir)) return@synchronized dir
+        }
+        resolveGguf(modelId)
+    }
+
     /** 复制在调用线程进行。最后一次取消检查与选择提交之间由调用方的 beforePublish 协调。 */
     fun importGguf(name: String, source: InputStream, expectedBytes: Long = -1, checkActive: () -> Unit = {},
         beforePublish: () -> Unit = checkActive): String =
@@ -77,9 +89,11 @@ class LocalModelManager(private val filesDir: File) {
         val hasWeight = files.any { file -> file.length() > 0 && WEIGHT_EXTENSIONS.any { file.name.endsWith(it, true) } }
         val complete = isComplete(dir)
         val hasGguf = files.any { it.name.endsWith(".gguf", ignoreCase = true) }
-        val runnable = complete && hasGguf && gguf.inPackage(files.asSequence()) != null
         val repo = decodeRepoDir(dir.name)
+        val preparedText = complete && canPrepareText(repo, dir)
+        val runnable = preparedText || (complete && hasGguf && gguf.inPackage(files.asSequence()) != null)
         val status = when {
+            preparedText -> "Mobi 2B · 本地文字 · 首次准备需约 2.2 GB 空间"
             runnable -> "下载完成 · GGUF · llama.cpp"
             hasGguf && !complete -> "GGUF 下载未完成"
             hasGguf && !hasWeight -> "请在设置中导入完整的单文件 GGUF 语言模型"

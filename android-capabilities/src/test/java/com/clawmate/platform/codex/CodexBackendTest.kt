@@ -1,6 +1,7 @@
 package com.clawmate.platform.codex
 
 import java.io.File
+import java.net.InetAddress
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -38,7 +39,7 @@ class CodexBackendTest {
     private lateinit var server: MockWebServer
     private lateinit var dir: File
     private val token = "a".repeat(43)
-    private val origin: String get() = server.url("/").toString().trimEnd('/')
+    private val origin: String get() = "http://127.0.0.1:${server.port}"
     private val json = Json { ignoreUnknownKeys = true }
 
     private class RecordingStorage : CodexSecretStorage {
@@ -62,7 +63,7 @@ class CodexBackendTest {
     @Before
     fun setUp() {
         server = MockWebServer()
-        server.start()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
         dir = Files.createTempDirectory("codex-backend").toFile()
     }
 
@@ -91,7 +92,9 @@ class CodexBackendTest {
     private fun info(taskUpdates: Boolean = false, artifactsSupported: Boolean = true) = """
         {"protocol":1,"name":"我的开发机","ready":true,
          "workspaces":[{"id":"app","name":"项目"}],
-         "models":[{"id":"m1","model":"gpt-5","displayName":"GPT-5","defaultReasoningEffort":"medium","isDefault":true}],
+         "models":[{"id":"m1","model":"gpt-5","displayName":"GPT-5","defaultReasoningEffort":"medium","isDefault":true},
+                   {"id":"m2","model":"alternate","defaultReasoningEffort":"low",
+                    "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}],
          "artifactsSupported":$artifactsSupported,"permissionSettingsSupported":true,
          "taskUpdatesSupported":$taskUpdates,"taskDeltaSupported":$taskUpdates,"artifactChunkBytes":262144}
     """.trimIndent()
@@ -130,7 +133,7 @@ class CodexBackendTest {
                 path == "/v1/info" -> ok(info(updates, artifactsSupported))
                 path == "/v1/tasks" -> ok(task(status = "idle", revision = 0, turnId = "", requestId = "-"))
                 path.endsWith("/turns") -> {
-                    val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    val body = json.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
                     requestId = body["requestId"]!!.jsonPrimitive.content
                     ok(task(revision = 1, requestId = requestId))
                 }
@@ -165,6 +168,7 @@ class CodexBackendTest {
 
     @Test
     fun `a saved completed run continues with a new turn on the same task`() = runBlocking {
+        val postedSettings = mutableListOf<Pair<String, String>>()
         val records = mutableMapOf<String, CodexBackend.RunRecord>()
         val runs = object : CodexBackend.CodexRunStore {
             override fun load(id: String) = records[id]?.copy()
@@ -173,33 +177,79 @@ class CodexBackendTest {
         server.dispatcher = object : Dispatcher() {
             private var reply = task(status = "idle", revision = 0, turnId = "")
             private var turns = 0
-            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/v1/info" -> ok(info())
-                "/v1/tasks", "/v1/tasks/task-1" -> ok(reply)
-                "/v1/tasks/task-1/turns" -> {
-                    val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
-                    val requestId = body.getValue("requestId").jsonPrimitive.content
-                    val saved = records.values.single { it.requestId == requestId }
-                    check(saved.submitted && saved.taskId == "task-1")
-                    turns++
-                    val turn = "turn-$turns"
-                    reply = task(status = "completed", revision = turns.toLong(), requestId = requestId, turnId = turn,
-                        items = """[{"id":"answer-$turns","kind":"assistant","text":"reply-$turns","turnId":"$turn"}]""")
-                    ok(reply)
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "POST") {
+                    val body = json.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
+                    postedSettings += body.getValue("model").jsonPrimitive.content to body.getValue("effort").jsonPrimitive.content
                 }
-                else -> MockResponse().setResponseCode(404)
+                return when (request.path) {
+                    "/v1/info" -> ok(info())
+                    "/v1/tasks", "/v1/tasks/task-1" -> ok(reply)
+                    "/v1/tasks/task-1/turns" -> {
+                        val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                        val requestId = body.getValue("requestId").jsonPrimitive.content
+                        val saved = records.values.single { it.requestId == requestId }
+                        check(saved.submitted && saved.taskId == "task-1")
+                        turns++
+                        val turn = "turn-$turns"
+                        reply = task(status = "completed", revision = turns.toLong(), requestId = requestId, turnId = turn,
+                            items = """[{"id":"answer-$turns","kind":"assistant","text":"reply-$turns","turnId":"$turn"}]""")
+                        ok(reply)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
             }
         }
         val credentials = store()
-        val original = backend(credentials).apply { runStore = runs }.run(ChatRequest("s1", "第一轮"), RecordingHandlers())
+        val original = backend(credentials).apply {
+            runStore = runs
+            selector = CodexBackend.TargetSelector { saved, _, _ -> CodexBackend.Target(saved.id, "app", "alternate", "high") }
+        }.run(ChatRequest("s1", "第一轮"), RecordingHandlers())
         val continued = backend(credentials).apply { runStore = runs }.run(
             ChatRequest("s1", "请继续修改", continueRunId = original.runId), RecordingHandlers(),
         )
         assertEquals("reply-2", continued.answer)
+        assertEquals(listOf("alternate" to "high", "alternate" to "high", "alternate" to "high"), postedSettings)
         assertEquals("completed", records.getValue(continued.runId).status)
         val paths = executedPaths()
         assertEquals(1, paths.count { it == "/v1/tasks" })
         assertEquals(2, paths.count { it.endsWith("/turns") })
+    }
+
+    @Test
+    fun `model default sends empty effort while older callers use the advertised default`() = runBlocking {
+        server.dispatcher = scripted { _, id -> ok(task(status = "completed", requestId = id)) }
+        for (explicit in listOf(false, true)) {
+            val backend = backend()
+            if (explicit) backend.selector = CodexBackend.TargetSelector { saved, _, _ ->
+                CodexBackend.Target(saved.id, "app", "alternate", "")
+            }
+            backend.run(ChatRequest("s1", "默认设置"), RecordingHandlers())
+            val posts = generateSequence { server.takeRequest(0, java.util.concurrent.TimeUnit.SECONDS) }
+                .filter { it.method == "POST" }.map { json.parseToJsonElement(it.body.readUtf8()).jsonObject }.toList()
+            assertEquals(2, posts.size)
+            for (body in posts) {
+                assertEquals(if (explicit) "alternate" else "gpt-5", body.getValue("model").jsonPrimitive.content)
+                assertEquals(if (explicit) "" else "medium", body.getValue("effort").jsonPrimitive.content)
+            }
+        }
+    }
+
+    @Test
+    fun `unavailable model or effort stops before creating a task`() = runBlocking {
+        server.dispatcher = scripted { _, _ -> ok(task()) }
+        for ((model, effort) in listOf("removed" to "", "alternate" to "removed")) {
+            val backend = backend().apply {
+                selector = CodexBackend.TargetSelector { saved, _, _ -> CodexBackend.Target(saved.id, "app", model, effort) }
+            }
+            try {
+                backend.run(ChatRequest("s1", "测试"), RecordingHandlers())
+                fail("expected unavailable settings to be refused")
+            } catch (e: CodexRunException) {
+                assertTrue(e.message.orEmpty().contains("已变更"))
+            }
+            assertEquals(listOf("/v1/info"), executedPaths())
+        }
     }
 
     @Test
@@ -298,7 +348,7 @@ class CodexBackendTest {
     }
 
     @Test
-    fun `a delivered file is downloaded and verified`() = runBlocking {
+    fun `a delivered file is verified and saved with the original chat result`() = runBlocking {
         val content = "报告内容".toByteArray(Charsets.UTF_8)
         val sha = digest(content)
         val base64 = java.util.Base64.getEncoder().encodeToString(content)
@@ -311,12 +361,19 @@ class CodexBackendTest {
                 ok("""{"artifactChunk":{"id":"art1","offset":0,"total":${content.size},"sha256":"$sha","base64":"$base64"}}""")
             } else {
                 ok(task(status = "completed", revision = 2, requestId = requestId, artifacts = artifacts,
-                    items = """[{"id":"a","kind":"assistant","text":"交付完成","turnId":"turn-1"}]"""))
+                    items = """[{"id":"a","kind":"assistant","text":"交付完成，公式：${'$'}x^2${'$'}","turnId":"turn-1"}]"""))
             }
         }
 
         val handlers = RecordingHandlers()
-        val result = backend().run(ChatRequest("s1", "做一个报告"), handlers)
+        val records = mutableMapOf<String, String>()
+        val runs = object : CodexBackend.CodexRunStore {
+            override fun load(id: String) = records[id]?.let { json.decodeFromString(CodexBackend.RunRecord.serializer(), it) }
+            override fun save(run: CodexBackend.RunRecord) {
+                records[run.id] = json.encodeToString(CodexBackend.RunRecord.serializer(), run)
+            }
+        }
+        val result = backend().apply { runStore = runs }.run(ChatRequest("s1", "做一个报告"), handlers)
 
         assertTrue("errors: ${result.error}", result.ok)
         assertEquals(1, result.files.size)
@@ -324,6 +381,15 @@ class CodexBackendTest {
         assertTrue(saved.isFile)
         assertEquals(String(content, Charsets.UTF_8), saved.readText())
         assertEquals(1, handlers.artifacts.size)
+        val record = requireNotNull(runs.load(result.runId))
+        assertEquals("s1", record.sessionId)
+        assertEquals("交付完成，公式：\$x^2\$", record.answer)
+        assertEquals(result.files.single(), record.files.single())
+        assertEquals(sha, record.files.single().sha256)
+        assertEquals("turn-1", record.files.single().turnId)
+        assertEquals(1L, record.files.single().createdAt)
+        val legacy = JsonObject(json.parseToJsonElement(records.getValue(result.runId)).jsonObject - "files")
+        assertTrue(json.decodeFromString(CodexBackend.RunRecord.serializer(), legacy.toString()).files.isEmpty())
     }
 
     @Test

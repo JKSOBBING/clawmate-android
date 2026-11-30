@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const source = path.join(here, 'adapters/platform/CodexTool.ets');
@@ -162,4 +163,38 @@ check('the over-budget answer tells the model not to retry', () => {
   assert.equal(payload.status, 'rejected');
 });
 
-console.log(JSON.stringify({ passed, scope: 'ArkTS tool argument and payload policy; no device or model call' }));
+const index = fs.readFileSync(path.join(here, 'app/Index.ets'), 'utf8');
+const delegation = index.match(/^  private codexDelegation\([^]*?^  \}/m)?.[0];
+assert.ok(delegation, 'shared Android delegation entry');
+assert.match(index, /this\.codexDelegation\(text, generation, this\.sessionId, \(runId: string\)/);
+assert.match(index, /this\.codexDelegation\(task, this\.generation, 'home-'/);
+for (const session of ['chat-a', 'home-123']) {
+  for (const settings of [{ model: 'alternate', effort: 'high' }, { model: 'alternate', effort: '' }, null]) {
+    const sent = [];
+    const host = runInNewContext(stripTypeScriptTypes('class Host { ' + delegation + ' }; new Host()'), {
+      Bridge: { createBridge: () => ({ callMethod: async (name, raw) => {
+        assert.equal(name, 'codexRunTaskStart');
+        sent.push(JSON.parse(raw));
+        return '{"id":"","failure":"end of controlled request"}';
+      } }) },
+      pickCodexChatTarget: async (_ui, _task, _count, secretary) => {
+        assert.equal(secretary, session.startsWith('home-'));
+        return settings && { connectionId: 'pc', workspaceId: 'dir', settings };
+      },
+      CodexCredentialStore: { list: async () => [{ id: 'pc', origin: 'https://pc.example' }] },
+      CollectedMemory: { attachForCodex: async (_question, task) => task }
+    });
+    Object.assign(host, { generation: 1, sessionId: session, getUIContext: () => ({}),
+      ensureGeneration: () => {}, context: () => ({ filesDir: '' }) });
+    const result = await host.codexDelegation('测试', 1, session).run({ task: '测试', continueRunId: '' });
+    if (settings === null) {
+      assert.equal(result.status, 'rejected');
+      assert.equal(sent.length, 0);
+    } else {
+      assert.deepEqual(sent, [{ task: '测试', continueRunId: '', sessionId: session, expectedOrigin: 'https://pc.example',
+        connectionId: 'pc', workspaceId: 'dir', ...settings }]);
+    }
+  }
+  passed++;
+}
+console.log(JSON.stringify({ passed, scope: 'Delegation tool and Android bridge contracts with controlled ports' }));

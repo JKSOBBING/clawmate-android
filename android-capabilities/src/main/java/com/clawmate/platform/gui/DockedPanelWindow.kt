@@ -15,14 +15,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The logo owns a fixed window. Only the panel underneath it is clipped during a transition. */
-internal abstract class DockedPanelWindow(context: Context, title: String, logoLabel: String) : FrameLayout(context) {
+internal abstract class DockedPanelWindow(context: Context, title: String, logoLabel: String, private val recordable: Boolean = false) : FrameLayout(context) {
     protected val style = GuiCollectionStyle(context)
     private val manager = context.getSystemService(WindowManager::class.java)
     private val anchor = FloatingPosition(context, moved = ::placePanel)
     protected val logo = floatingLogo(context, logoLabel)
     private val size = style.dp(48)
     private fun params(name: String) = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_SECURE, PixelFormat.TRANSLUCENT).apply {
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (recordable) 0 else WindowManager.LayoutParams.FLAG_SECURE), PixelFormat.TRANSLUCENT).apply {
         this.title = name
         if (android.os.Build.VERSION.SDK_INT >= 34) setCanPlayMoveAnimation(false)
     }

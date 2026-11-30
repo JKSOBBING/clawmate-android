@@ -35,6 +35,47 @@ import java.time.Instant
 import java.time.ZonedDateTime
 
 class MikaPhoneRunTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @org.junit.Test fun terminalDeadlineBoundsOnlyTheReceiptAndNeverInventsSuccess() = runTest {
+        lateinit var run: MikaPhoneRun
+        var terminalTime = 0L
+        val model = object : ChatModel {
+            override val capabilities = Capabilities(false, false, 16_000, false)
+            override suspend fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): ModelReply {
+                kotlinx.coroutines.delay(12_000)
+                run.markTerminal()
+                terminalTime = testScheduler.currentTime
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        run = MikaPhoneRun("检查应用页面", model)
+        run.execute(FixtureScreen()) {}
+        assertEquals("unverified", run.result.await().status)
+        assertEquals(8_000L, testScheduler.currentTime - terminalTime)
+    }
+
+    @org.junit.Test fun visibilityQuestionObservesTheItemAfterNavigation() {
+        org.junit.Assert.assertEquals("扫一扫", observationTarget("点击「发现」，查看是否有「扫一扫」入口"))
+        org.junit.Assert.assertNull(observationTarget("打开微信，点击「扫一扫」入口"))
+    }
+
+    @org.junit.Test fun plannerMayOnlySelectOneOfTheOfferedPackages() = runTest {
+        val candidates = mapOf("test.reader" to "Reader")
+        val replies = ArrayDeque(listOf("test.reader", "unlisted.package"))
+        val planner = object : ChatModel {
+            override val capabilities = Capabilities(false, false, 16_000, false)
+            override suspend fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): ModelReply {
+                org.junit.Assert.assertTrue(tools.isEmpty())
+                org.junit.Assert.assertTrue(messages.single().parts.all { it is Part.Text })
+                return ModelReply(listOf(Part.Text(replies.removeFirst())), StopReason.EndTurn, null)
+            }
+        }
+        val run = MikaPhoneRun("查看读书记录", planner)
+        org.junit.Assert.assertEquals("test.reader", run.selectPackage(candidates))
+        org.junit.Assert.assertNull(run.selectPackage(candidates))
+        org.junit.Assert.assertTrue(replies.isEmpty())
+    }
+
     @org.junit.Test fun checksNavigationOnlyForExplicitTapSequences() {
         org.junit.Assert.assertEquals(2, navigationTapCount("点击列表，点击全部活动即可"))
         org.junit.Assert.assertEquals(2, navigationTapCount("Tap sections then click all events."))

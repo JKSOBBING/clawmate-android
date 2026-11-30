@@ -16,8 +16,9 @@ import kotlinx.serialization.json.*
 /** A gui_task owns one Decider conversation. Adjacent workflow nodes do not inherit its model or actions. */
 internal object WorkflowDeciderStep {
     suspend fun run(collection: VirtualWorkflowCollection, port: MikaScreenPort, target: String, label: String,
-        step: WorkflowStep, sink: RunSink): JsonObject {
-        val goal = requireNotNull(step.taskDescription).trim()
+        step: WorkflowStep, sink: RunSink, contact: String? = null): JsonObject {
+        val goal = if (contact == null) requireNotNull(step.taskDescription).trim() else
+            "在微信的会话列表中找到名称完全为「$contact」的会话，点击该行进入普通聊天窗口。目标不在列表中时先滑动列表，误入其他页面时返回。仅导航，不发送、转发或编辑任何内容。"
         require(goal.length in 1..2000) { "请填写本步 GUI 目标" }
         val ready = (step.raw["ready_text"] as? JsonPrimitive)?.content.orEmpty().trim()
         var config: MikaVisionConfig? = null
@@ -33,17 +34,20 @@ internal object WorkflowDeciderStep {
         }
         val executor = ActionExecutor(tools, OperationGuards(), null, gate = { port.checkAppAccess() },
             recorder = ActionRecorder(sink))
-        suspend fun finish(s: ScreenSnapshot): JsonObject {
+        suspend fun finish(s: ScreenSnapshot, reasoning: String = ""): JsonObject {
             val lines = s.elements.filterNot { it.editable }.map { it.name.trim() }.filter(String::isNotBlank).distinct()
-            check(ready.isEmpty() || ready in lines) { "未核实 GUI 步骤的到达标志" }
+            check(if (contact == null) ready.isEmpty() || ready in lines else collection.centeredHeading(port, contact)) { "未核实 GUI 步骤的到达标志" }
             if ((step.raw["extract_result"] as? JsonPrimitive)?.booleanOrNull == true) port.captureFinalWorkflowImage()
-            return buildJsonObject { put("response", ("已核对当前页面\n" + lines.joinToString("\n")).take(4000)) }
+            return buildJsonObject {
+                put("response", ("已核对当前页面\n" + lines.joinToString("\n")).take(4000))
+                if (reasoning.isNotBlank()) put("final_decider_reasoning", reasoning.take(1000))
+            }
         }
         val limit = step.maxSteps?.toInt() ?: 20
         for (index in 0..limit) {
             port.waitStable(1500)
             val before = screen()
-            if (hasArrivalMarker(ready, before.elements)) return finish(before)
+            if (if (contact != null) collection.centeredHeading(port, contact) else hasArrivalMarker(ready, before.elements)) return finish(before)
             if (index == limit) break
             val window = port.lastObservedWindow
             suspend fun fresh(): ScreenSnapshot = screen().also {
@@ -58,9 +62,30 @@ internal object WorkflowDeciderStep {
             val s = fresh()
             val kind = reply.json.getValue("action").jsonPrimitive.content
             val params = WorkflowDecider.parameters(reply.json)
+            android.util.Log.i("ClawMateGuiDecision", "model=" + approved.modelName.substringAfterLast('/').take(100) + " step=" + (index + 1) + " action=" + kind.take(32))
+            if (contact != null && kind == "click") {
+                val row = collection.namedConversationRow(port, target, contact)
+                if (row == null) {
+                    history += "没有在会话列表找到目标名称的唯一行。请滑动列表查找目标。"
+                    continue
+                }
+                // The model may aim at the avatar or the preview on the same verified row.
+                val entry = DeciderEntry(contact, listOf(0, (row[1] - 9).coerceAtLeast(0), 999, (row[3] + 35).coerceAtMost(930)))
+                if (runCatching { WorkflowDecider.resolve(reply.json.toString(), reply.width, reply.height, listOf(entry)) }.isFailure) {
+                    history += "点击未对应核实过的目标行。目标名称位于归一化区域 " + row
+                    continue
+                }
+                fresh()
+                check(collection.namedConversationRow(port, target, contact) == row) { "等待点击期间会话列表已变化" }
+                val tap = port.tapXY((row[0] + row[2]) * (s.width - 1) / 1998, (row[1] + row[3]) * (s.height - 1) / 1998)
+                check(tap is ActionResult.Ok) { "未能打开选定的会话行" }
+                history += "已点击指定会话行，核对顶部标题"
+                continue
+            }
+            if (contact != null) require(kind in setOf("press_back", "swipe", "wait", "done")) { "打开会话时无须输入或执行其他操作" }
             if (kind == "done") {
                 check(params["status"]?.jsonPrimitive?.content == "success") { "Decider 未能完成当前 GUI 步骤" }
-                return finish(s)
+                return finish(s, (reply.json["reasoning"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty())
             }
             if (kind == "wait") delay(1000) else {
                 val (tool, args) = action(kind, params, reply, s)

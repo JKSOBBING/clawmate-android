@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
-// Use the compiled project's ArkTS inputs, including the pinned Harmony collector.
+// Use the compiled project's ArkTS inputs for the Android task entry points.
 const staged = new URL('../.arkui-x-validation/application/project/entry/src/main/ets/', import.meta.url);
 const read = name => readFileSync(new URL(name, staged), 'utf8');
 const moduleSource = name => read(name).replace(/^import\s[\s\S]*?;\s*$/gm, '').replace(/^export /gm, '');
@@ -166,68 +166,55 @@ class Storage {
   writeTextAtomic(key, value) { files.set(key, value); }
   sha256Text(value) { return createHash('sha256').update(value).digest('hex'); }
 }
-const units = ['utils/wechat/WechatAutoSummaryTypes.ets','utils/wechat/WechatUiParser.ets','utils/wechat/WechatAutoSummaryStorage.ets',
-  'utils/wechat/PhoneWechatAutoSummaryClient.ets','platform/AndroidWechatCollection.ets'];
-let remote;
+const units = ['utils/wechat/WechatAutoSummaryTypes.ets', 'utils/wechat/WechatAutoSummaryStorage.ets',
+  'platform/AndroidWechatCollection.ets'];
 const Collection = runInNewContext(stripTypeScriptTypes(units.map(moduleSource).join('\n') + '\nAndroidWechatCollection'), {
-  ArkJSON: JSON, stringifyJsonCompat: JSON.stringify, DataManagerStorage: Storage, nowIsoLocal: () => '2026-11-19',
-  http: { RequestMethod: { POST: 'POST' }, HttpDataType: { STRING: 'string' }, createHttp: () => ({
-    async request(url, options) {
-      assert.equal(url, 'https://fixture.invalid/api/workflow');
-      assert.deepEqual(JSON.parse(options.extraData), { action: 'wechat_collect', payload: request });
-      return { responseCode: 200, result: JSON.stringify(remote) };
-    }, destroy() {}
-  }) },
-  Bridge: { createBridge: () => ({ async callMethod(name) { assert.equal(name, 'wechatStop'); } }) }
+  stringifyJsonCompat: JSON.stringify, DataManagerStorage: Storage, nowIsoLocal: () => '2026-11-19'
 });
-function node(type, bounds, text = '', children = []) {
-  return { attributes: { type, bounds, text, bundleName: 'com.tencent.mm' }, children };
-}
-const title = text => node('Text','[380,90][640,145]',text);
-const row = (top, text) => node('ListItem',`[0,${top}][1000,${top+110}]`,'',[node('Text',`[100,${top+5}][400,${top+90}]`,text)]);
-const home = node('Group','[0,0][1000,2000]','',[title('微信'),node('Text','[0,1800][200,1900]','通讯录'),
-  node('Text','[300,1800][500,1900]','发现'),node('List','[0,220][1000,1600]','',[row(240,'合成验收会话')])]);
-const chat = node('Group','[0,0][1000,2000]','',[title('合成验收会话'),node('List','[0,220][1000,1650]','',[row(350,'验收暗号 QA-731')]),
-  node('TextInput','[120,1800][700,1950]')]);
 const request = { mode: 'target_contact', days: 2, max_contacts: 1, target_contact: '合成验收会话', max_list_swipes: 4,
   swipe_speed: 2000, history_swipe_ratio: 0.4, stable_swipes: 1, max_history_swipes: 4, wait: 0 };
-function fixture(stopEarly = false, wrongTitle = false) {
-  const run = new Collection(), stages = [];
-  let current = home;
-  run.openWechat = async () => {};
-  run.dump = async () => JSON.stringify(current);
-  run.action = async action => {
-    if (action.action === 'click') {
-      current = structuredClone(chat);
-      if (wrongTitle) current.children[0].attributes.text = '其他会话';
-    }
-    if (stopEarly && action.action === 'swipe_with_coords') await run.stop();
+const sample = { title: request.target_contact, messages: [{ kind: 'text', text: '验收暗号 QA-731' }] };
+const response = { status: 'ok', days: request.days, conversations: [sample],
+  daily_log_entries: ['不属于已确认会话的数据'] };
+function fixture(req = request, result = response) {
+  const run = new Collection();
+  const goals = [];
+  const stages = [];
+  const phone = async (goal, checkActive, progress) => {
+    checkActive();
+    goals.push(goal);
+    progress('已读取手机页面');
+    return JSON.stringify({ status: 'success', message: JSON.stringify(result) });
   };
-  return { run, stages, exec: (req = request) => run.collect('/fixture', req, false, '', s => stages.push(s)) };
+  return { run, goals, stages, exec: (runPhone = phone) =>
+    run.collect('/fixture', req, runPhone, stage => stages.push(stage)) };
 }
-for (const mode of ['target_contact','recent_contacts']) {
-  const f = fixture(); await f.exec({ ...request, mode });
-  assert.equal(f.run.saved, 1); assert.ok(f.stages.some(s => s.includes('翻阅')));
+for (const [mode, scope] of [['target_contact', '仅进入会话「合成验收会话」'],
+  ['recent_contacts', '最近最多 1 个会话']]) {
+  const f = fixture({ ...request, mode });
+  await f.exec();
+  assert.equal(f.run.saved, 1);
+  assert.equal(f.goals.length, 1);
+  assert.ok(f.goals[0].includes(scope));
+  assert.match(f.goals[0], /每个会话最多翻 4 页/);
+  assert.deepEqual(f.stages, ['已读取手机页面']);
 }
-const daily = [...files.keys()].filter(k => k.includes('/daily-log/'));
-assert.equal(daily.length, 1); assert.match(files.get(daily[0]), /合成验收会话/); assert.match(files.get(daily[0]), /QA-731/);
+const daily = [...files.keys()].filter(key => key.includes('/daily-log/'));
+assert.equal(daily.length, 1);
 const saved = files.get(daily[0]);
-await assert.rejects(fixture(true).exec(), /停止/);
-await assert.rejects(fixture(false,true).exec(), /目标聊天页/);
-assert.equal(files.get(daily[0]), saved);
-const summary = Collection.lastSummary('/fixture');
-assert.match(summary, /合成验收会话/); assert.match(summary, /QA-731/);
-const remoteRun = () => new Collection().collect('/remote', request, true, 'https://fixture.invalid', () => {});
-const sample = { title: request.target_contact, messages: [{ kind: 'message', text: '回环验收' }] };
-remote = { status: 'ok', days: 2, conversations: [sample], daily_log_entries: ['不属于已确认会话的数据'] };
-await remoteRun();
-const remoteFile = [...files.keys()].find(key => key.startsWith('/remote/') && key.includes('/daily-log/'));
-assert.match(files.get(remoteFile), /回环验收/); assert.doesNotMatch(files.get(remoteFile), /不属于/);
+assert.match(saved, /合成验收会话/);
+assert.match(saved, /QA-731/);
+assert.doesNotMatch(saved, /不属于/);
+const stopped = fixture();
+await assert.rejects(stopped.exec(async (_goal, checkActive) => {
+  await stopped.run.stop();
+  checkActive();
+}), /停止/);
 for (const invalid of [{ ...sample, title: '其他会话' }, { ...sample, messages: [null] }]) {
-  remote = { status: 'ok', conversations: [invalid] };
-  await assert.rejects(remoteRun(), /采集范围/);
+  await assert.rejects(fixture(request, { ...response, conversations: [invalid] }).exec(), /采集范围/);
 }
-assert.match(Collection.lastSummary('/remote'), /回环验收/);
+assert.equal(files.get(daily[0]), saved);
+assert.match(Collection.lastSummary('/fixture'), /合成验收会话[\s\S]*QA-731/);
 assert.match(index, /onRunWechatAutoSummary: [^\n]*this\.runWechat\(request\)/);
 assert.match(index, /onStopWechatAutoSummary: [^\n]*this\.stopWechat\(\)/);
-console.log('PASS Harmony target and recent-contact collection, history scrolling, local daily log, idempotent retry, wrong contact, stop and prior-record preservation');
+console.log('PASS phone-backed WeChat collection scope, paging instructions, local daily log, stop and prior-record preservation');

@@ -195,17 +195,18 @@ class WorkflowRunnerTest {
                 StepOutcome.Success(kotlinx.serialization.json.buildJsonObject {})
             override suspend fun action(step: com.clawmate.app.task.model.WorkflowStep): StepOutcome {
                 if (step.action == "screenshot") captures++
+                if (step.action == "swipe") assertEquals("\"down\"", step.raw["direction"].toString())
                 return StepOutcome.Success(kotlinx.serialization.json.Json.parseToJsonElement(
                     """{"action":"${step.action}","image_b64":"large","image_path":"shot-$captures.jpg"}"""
                 ) as kotlinx.serialization.json.JsonObject)
             }
         }
         val def = parse("""
-          {"steps":[{"id":1,"type":"loop","max_times":5,"break_if":{"left":"@{steps.2.output.structured_output.today}","right":false},
+          {"context":{"pageDirection":"down"},"steps":[{"id":1,"type":"loop","max_times":5,"break_if":{"left":"@{steps.2.output.structured_output.today}","right":false},
           "steps":[{"id":1,"type":"gui_action","action":"screenshot"},{"id":2,"type":"tool","tool_name":"vlm_qa",
           "inputs":{"question":"@{loop.index}","image":"@{steps.1.output.image_b64}","json_schema":{}}},
           {"id":3,"type":"if","condition":{"left":"@{steps.2.output.structured_output.today}","right":true},
-          "then_steps":[{"id":2,"type":"gui_action","action":"swipe_with_coords"}]}]}]}
+          "then_steps":[{"id":2,"type":"gui_action","action":"swipe","direction":"@{context.pageDirection}"},{"id":3,"type":"gui_action","action":"swipe_with_coords"}]}]}]}
         """.replace('@', '$'))
         val seen = mutableListOf<String>()
         val result = WorkflowRunnerImpl(guiTask = port, modelTool = WorkflowModelTool { request ->
@@ -214,7 +215,8 @@ class WorkflowRunnerTest {
         }).run(def)
         assertEquals(RunStatus.SUCCESS, result.status)
         assertEquals(listOf("1:shot-1.jpg", "2:shot-2.jpg"), seen)
-        assertEquals(listOf("1.iter1.3.then.2"), result.steps.filter { it.output?.get("action")?.toString() == "\"swipe_with_coords\"" }.map { it.stepId })
+        assertEquals(listOf("1.iter1.3.then.2", "1.iter1.3.then.3"),
+            result.steps.filter { it.output?.get("action")?.toString() in setOf("\"swipe\"", "\"swipe_with_coords\"") }.map { it.stepId })
         assertEquals(listOf("true", "false"), result.steps.filter { it.type == "if" }.map { it.output?.get("matched").toString() })
         assertEquals("2", result.steps.last().output?.get("break_iteration").toString())
         assertTrue(result.steps.none { it.output?.containsKey("image_b64") == true })

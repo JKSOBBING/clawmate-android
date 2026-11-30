@@ -78,7 +78,7 @@ class CodexBackend(
         check(active == null) { "本聊天已有 Codex 委托，请等待或停止后再试" }
         val previous = if (request.continueRunId.isNotEmpty()) loadRun(request.continueRunId, request.sessionId) else null
         val saved = resolveConnection(previous)
-        val target = previous?.let { Target(it.connectionId, it.workspaceId) }
+        val target = previous?.let { Target(it.connectionId, it.workspaceId, it.model, it.effort) }
             ?: run {
                 val picker = selector ?: throw ChatBackendUnavailableException("请先在 Codex 页选择电脑和工作目录")
                 picker.select(saved, request.text, request.imagePaths.size)
@@ -108,12 +108,27 @@ class CodexBackend(
             }
             val workspace = info?.workspaces?.firstOrNull { it.id == run.workspaceId }
                 ?: throw CodexValidationException("电脑端已移除此工作目录，请重新选择")
-            val model = info?.models?.firstOrNull { it.isDefault } ?: info?.models?.firstOrNull()
-                ?: throw CodexValidationException("电脑端尚未提供可用的 Codex 模型")
+            val models = info?.models.orEmpty()
+            if (models.isEmpty()) throw CodexValidationException("电脑端尚未提供可用的 Codex 模型")
+            val model = if (target.model.isEmpty()) {
+                models.firstOrNull { it.isDefault } ?: models.first()
+            } else {
+                models.firstOrNull { it.model.ifEmpty { it.id } == target.model }
+                    ?: throw CodexValidationException("电脑端可用的模型已变更，请重新发起委托并选择")
+            }
+            if (target.effort.isNotEmpty()) {
+                val advertised = model.supportedReasoningEfforts.any { it.reasoningEffort == target.effort }
+                // Older connectors may report the default without enumerating the supported efforts.
+                val legacyDefault = previous != null && model.supportedReasoningEfforts.isEmpty() &&
+                    target.effort == model.defaultReasoningEffort
+                if (target.model.isEmpty() || (!advertised && !legacyDefault)) {
+                    throw CodexValidationException("电脑端可用的思考强度已变更，请重新发起委托并选择")
+                }
+            }
             run.computerName = info?.name?.ifEmpty { "Codex 电脑" } ?: "Codex 电脑"
             run.workspaceName = workspace.name
             run.model = model.model.ifEmpty { model.id }
-            run.effort = model.defaultReasoningEffort
+            run.effort = if (target.model.isEmpty()) model.defaultReasoningEffort else target.effort
             transport.setArtifactChunkBytes(info?.artifactChunkBytes ?: 0L)
 
             val taskId = if (previous != null) {
@@ -166,6 +181,7 @@ class CodexBackend(
             run.answer = result.answer
             run.error = result.error
             run.status = result.status
+            run.files = result.files
             saveRun(run)
             return result
         } catch (e: ChatBackendUnavailableException) {
@@ -337,7 +353,16 @@ class CodexBackend(
                     val percent = if (total > 0) received * 100 / total else 0
                     handlers.onStatus("receiving", "接收 ${artifact.name} · $percent%")
                 }
-                val chatArtifact = ChatArtifact(artifact.id, artifact.name, artifact.mimeType, artifact.size, path)
+                val chatArtifact = ChatArtifact(
+                    id = artifact.id,
+                    name = artifact.name,
+                    mimeType = artifact.mimeType,
+                    size = artifact.size,
+                    localPath = path,
+                    sha256 = artifact.sha256,
+                    turnId = artifact.turnId,
+                    createdAt = artifact.createdAt,
+                )
                 saved += chatArtifact
                 handlers.onArtifact(chatArtifact)
             } catch (e: Exception) {
@@ -388,7 +413,7 @@ class CodexBackend(
     private fun newRunId(): String = java.util.UUID.randomUUID().toString()
 
     /** Which computer and workspace a run targets. */
-    data class Target(val connectionId: String, val workspaceId: String)
+    data class Target(val connectionId: String, val workspaceId: String, val model: String = "", val effort: String = "")
 
     fun interface TargetSelector {
         /** @return the chosen target, or `null` when the user dismissed the picker. */
@@ -416,6 +441,7 @@ class CodexBackend(
         var answer: String = "",
         var error: String = "",
         var updatedAt: Long = 0,
+        var files: List<ChatArtifact> = emptyList(),
     )
 
     /** Storage for delegation records, implemented in the app layer. */

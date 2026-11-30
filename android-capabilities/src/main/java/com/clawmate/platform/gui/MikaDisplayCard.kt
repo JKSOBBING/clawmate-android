@@ -28,9 +28,10 @@ internal class MikaDisplayCard(
     val display: AgentDisplay,
     private val scope: CoroutineScope,
     private val state: MikaPreviewState,
+    recordable: Boolean,
     steer: (() -> Unit)?,
     stop: () -> Unit,
-) : DockedPanelWindow(context, "ClawMate 虚拟屏预览", "展开虚拟屏") {
+) : DockedPanelWindow(context, "ClawMate 虚拟屏预览", "展开虚拟屏", recordable) {
     private var aspect = display.width.toFloat() / display.height
     private var framesJob: Job? = null
     private val image = ImageView(context).apply {

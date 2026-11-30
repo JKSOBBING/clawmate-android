@@ -38,7 +38,7 @@ sealed interface Permit {
  * 或过了 [MAX_STEPS] 步,同意作废。只能同意这一次;只在一次任务内有效,任务开始和结束时 [reset]。
  * 任务循环和界面回答可能在不同线程,读写都加锁。
  */
-class ConfirmationGate {
+class ConfirmationGate(val requireSendApproval: Boolean = false) {
     private class Grant(val request: ConfirmationRequest, val step: Int)
 
     private var pending: ConfirmationRequest? = null

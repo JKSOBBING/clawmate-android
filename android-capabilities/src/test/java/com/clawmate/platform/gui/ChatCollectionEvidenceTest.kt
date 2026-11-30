@@ -6,6 +6,12 @@ import org.junit.Test
 import kotlinx.serialization.json.*
 
 class ChatCollectionEvidenceTest {
+    @org.junit.Test fun singleOperationsDoNotStartACollectionReviewer() = kotlinx.coroutines.runBlocking {
+        for (goal in listOf("打开计算器，计算 23 加 19，并告诉我显示结果", "打开设置", "Tap the clock tab")) {
+            org.junit.Assert.assertNull(ChatCollectionEvidence.plan(goal) { _, _ -> error("unexpected review") })
+        }
+    }
+
     @Test fun indirectWordingIsRetainedAndMissingFieldsSurvivePageChanges() = runBlocking {
         val read = ChatCollectionEvidence.plan("比较青岚耳机的通话、价格和续航") { _, _ ->
             """{"fields":["通话","价格","续航"]}"""

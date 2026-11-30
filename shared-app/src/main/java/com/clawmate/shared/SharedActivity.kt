@@ -145,10 +145,14 @@ class SharedActivity : StageActivity() {
     }
     override fun onResume() {
         super.onResume(); resumedForReminder = true
+        platform.memorySync.resume()
         notifyFloatingHome()
         if (reminderRequest().isNotEmpty()) platform.callMethod("collectionReminderArrived")
     }
-    override fun onPause() { resumedForReminder = false; platform.guiScreenshotDetach(); super.onPause() }
+    override fun onPause() {
+        platform.memorySync.pause()
+        resumedForReminder = false; platform.guiScreenshotDetach(); super.onPause()
+    }
 
     internal fun startCapture(): String {
         check(captureStatus != "running") { "相机已打开" }

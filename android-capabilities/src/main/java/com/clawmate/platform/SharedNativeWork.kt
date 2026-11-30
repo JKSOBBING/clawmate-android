@@ -1,20 +1,38 @@
 package com.clawmate.platform
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.util.DisplayMetrics
 import com.clawmate.app.image.AndroidChatImagePreparer
 import com.clawmate.app.image.PreparedChatImage
 import com.clawmate.app.task.json.WorkflowEditValidator
 import com.clawmate.app.task.json.WorkflowJsonParser
-import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.runner.RunStatus
 import com.clawmate.app.task.runner.WorkflowRunnerImpl
 import com.clawmate.app.task.runner.WorkflowRunResult
 import com.clawmate.app.task.runner.WorkflowModelTool
 import com.clawmate.platform.gui.GuiCollectionWorkflow
+import com.clawmate.platform.display.agentDisplayMetrics
+import com.clawmate.platform.display.detailedAgentDisplayMetrics
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Blocking entry points for the bounded background bridge, never the UI thread. */
 object SharedNativeWork {
+    fun workflowDisplayProfiles(context: Context): String {
+        val metrics = agentDisplayMetrics(context.getSystemService(DisplayManager::class.java))
+        fun viewport(display: DisplayMetrics) = buildJsonObject {
+            put("width", display.widthPixels)
+            put("height", display.heightPixels)
+            put("densityDpi", display.densityDpi)
+        }
+        return buildJsonObject {
+            put("standard", viewport(metrics))
+            put("detailed", viewport(detailedAgentDisplayMetrics(metrics)))
+        }.toString()
+    }
+
     fun prepareImages(context: Context, uris: List<String>): List<PreparedChatImage> = runBlocking {
         require(uris.size in 1..4) { "每次最多发送4张图片" }
         uris.map { AndroidChatImagePreparer(context).prepare(it) }
@@ -22,7 +40,6 @@ object SharedNativeWork {
 
     fun runWorkflow(raw: String, modelTool: WorkflowModelTool? = null,
         guiTask: com.clawmate.app.task.runner.WorkflowGuiTask? = null,
-        guiWorkflow: (suspend (WorkflowDefinition) -> WorkflowRunResult)? = null,
     ): WorkflowRunResult = runBlocking {
         require(WorkflowEditValidator.error(raw) == null) { WorkflowEditValidator.error(raw) ?: "工作流无效" }
         val parsed = WorkflowJsonParser.parse(raw) as? WorkflowJsonParser.Result.Ok
@@ -34,20 +51,24 @@ object SharedNativeWork {
             return@runBlocking collection.results.receipt(session.runPublic(parsed.definition))
         }
         if (collection == null && GuiCollectionWorkflow.containsNode(parsed.definition.steps)) {
-            if (guiTask != null) return@runBlocking WorkflowRunResult(RunStatus.BLOCKED, "请将 Mika GUI 任务与旧版按次确认采集分开运行")
-            return@runBlocking guiWorkflow?.invoke(parsed.definition)
-                ?: WorkflowRunResult(RunStatus.BLOCKED, "无障碍采集需要单次确认，请在任务列表单独运行")
+            return@runBlocking WorkflowRunResult(RunStatus.BLOCKED, "请在任务列表启动界面工作流")
         }
         // The shared ArkTS host owns its workflow files and commits actual summaries.
-        WorkflowRunnerImpl(modelTool = modelTool, guiTask = guiTask, maxMillis = if (guiTask == null) 60_000 else 660_000).run(parsed.definition)
+        WorkflowRunnerImpl(modelTool = modelTool, guiTask = guiTask, maxTotalSteps = if (collection?.namedChat == true) 510 else 200,
+            maxMillis = if (guiTask == null) 60_000 else 660_000, parallelWechatHistory = session?.parallelHistory == true).run(parsed.definition)
             .let { result ->
                 if (collection == null) result else {
-                    if (result.status == RunStatus.SUCCESS && (result.resultSummary.isNotBlank() || collection.results.autoSave && session.packageName == "com.tencent.mm") && !collection.savedRecord &&
+                    val history = collection.historyReceipt(result)
+                    val keepVerified = result.status == RunStatus.FAILED && (result.hasSummaryReadFailure ||
+                        history != null && listOf("时限", "超时", "上限", "budget", "size limit", "timeout")
+                            .any { result.message.contains(it, ignoreCase = true) })
+                    if ((result.status == RunStatus.SUCCESS || keepVerified && result.resultSummary.isNotBlank()) && (result.resultSummary.isNotBlank() || collection.isNamedChatResult(session.packageName, result) ||
+                            collection.results.autoSave && session.packageName == "com.tencent.mm") && !collection.savedRecord &&
                         session.packageName.isNotEmpty()) {
-                        val approved = collection.saveSummary(session.packageName, session.appName, result)
+                        val approved = collection.saveSummary(session.packageName, session.appName, result, history)
                         if (!approved) return@runBlocking result.copy(status = RunStatus.CANCELLED, message = "已取消保存", resultSummary = "", summaryEntries = emptyList())
                     }
-                    collection.results.receipt(result.copy(collectionModelRequests = collection.requests.get()))
+                    collection.results.receipt(result.copy(message = history?.message ?: result.message, collectionModelRequests = collection.requests.get()))
                 }
             }
     }

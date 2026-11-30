@@ -194,6 +194,7 @@ class AgentLoop(
     /** Description from the enclosing workflow. Keep the original step as its route and evidence key. */
     private val workflowPurpose: String? = null,
     private val navigationTapCount: Int? = null,
+    private val retryUnconfirmedAnswer: Boolean = true,
 ) {
     init {
         require(maxSteps > 0) { "maxSteps must be positive" }
@@ -1052,7 +1053,7 @@ class AgentLoop(
                 preview = (_state.value as? TaskState.Running)?.preview)
         }
         val missing = r.unconfirmed
-        if (missing.isNotEmpty() && history != null && !gapsNudged) {
+        if (retryUnconfirmedAnswer && missing.isNotEmpty() && history != null && !gapsNudged) {
             gapsNudged = true
             TurnPolicy.unconfirmed(r.gaps, r.objections).let { history += ctx.notice(it.source, it.text) }
             return null

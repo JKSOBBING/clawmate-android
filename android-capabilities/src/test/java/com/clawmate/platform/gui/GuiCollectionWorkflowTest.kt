@@ -23,11 +23,11 @@ class GuiCollectionWorkflowTest {
 
     private fun validate(json: String) = GuiCollectionWorkflow.validate(WorkflowJsonParser.parseOrDefault(json))
 
-    @Test fun editedGraphRunsOnlyThroughTheInteractiveEntryAndPassesContext() {
+    @Test fun editedGraphRequiresPhoneSessionAndPreservesScopeAndReceipt() {
         val batch = SharedNativeWork.runWorkflow(raw)
         assertEquals(RunStatus.BLOCKED, batch.status)
-        val result = SharedNativeWork.runWorkflow(raw) { definition ->
-            val plan = GuiCollectionWorkflow.validate(definition)
+        val result = runBlocking {
+            val plan = validate(raw)
             assertEquals("com.tencent.mm", plan.target)
             assertEquals("请打开指定联系人的聊天\n请核对联系人：测试联系人", plan.instructions)
             assertEquals(3, plan.pages)

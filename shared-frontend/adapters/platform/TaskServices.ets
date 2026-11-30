@@ -33,7 +33,7 @@ export function taskServiceLabel(steps: WorkflowStep[]): string {
       const collection = (step.action || '').startsWith('collection_');
       if (collection) { localCollection = true; }
       if (!collection && step.type === 'gui_action' && step.action !== 'sleep') {
-        if (step.action === 'screenshot' || step.action === 'swipe_with_coords') { needsDisplay = true; }
+        if (step.action === 'screenshot' || step.action === 'swipe' || step.action === 'swipe_with_coords') { needsDisplay = true; }
         else { return '自动 GUI · 待接入'; }
       }
       if (step.type === 'android_accessibility' || androidGui) {

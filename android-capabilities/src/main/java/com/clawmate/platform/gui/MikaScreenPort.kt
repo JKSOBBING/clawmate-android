@@ -151,6 +151,28 @@ internal class MikaScreenPort(
         return if (stillOnFrame(before)) title else guess
     }
 
+    internal fun chatImageKey(jpeg: ByteArray, bottom: Int): String {
+        val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)) { "聊天截图解码失败" }
+        try {
+            val width = bitmap.width
+            val height = bitmap.height
+            // Sample the conversation body on the same image, excluding the header, clock and composer.
+            val crc = java.util.zip.CRC32()
+            val pixels = IntArray(width)
+            val first = height * 90 / 999
+            val last = height * (bottom - 5) / 999
+            for (y in first until last step maxOf(1, (last - first) / 180)) {
+                bitmap.getPixels(pixels, 0, width, 0, y, width, 1)
+                for (x in pixels.indices step maxOf(1, width / 128)) {
+                    val color = pixels[x]
+                    crc.update((android.graphics.Color.red(color) + 2 * android.graphics.Color.green(color) +
+                        android.graphics.Color.blue(color)) / 32)
+                }
+            }
+            return crc.value.toString(16)
+        } finally { bitmap.recycle() }
+    }
+
     private suspend fun recognize(bitmap: Bitmap): List<VisibleTextLine>? {
         val width = bitmap.width
         val height = bitmap.height
@@ -181,13 +203,108 @@ internal class MikaScreenPort(
         }
     }
 
+    private data class SendControl(val window: Int, val at: Long, val title: UiElement, val draft: UiElement, val button: UiElement, val previousBubbles: Int)
+    private var checkedSend: SendControl? = null
+    private var sentFrom: SendControl? = null
+
+    private fun VisibleTextLine.observation(ref: String, editable: Boolean = false, button: Boolean = false) =
+        UiElement(ref, if (editable) "EditText" else if (button) "Button" else "TextView", text,
+            (bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2, bounds, null, button, editable, false, focused = editable)
+
+    private fun visualText(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)
+
+    private suspend fun observedLines(frame: MikaScreenFrame): List<VisibleTextLine> =
+        (frame.screen.elements.filter { !it.secret && it.name.isNotBlank() && it.bounds.size == 4 }.map { VisibleTextLine(it.name, it.bounds) } +
+            readVisibleText().orEmpty()).filter { it.bounds.size == 4 }
+
+    /** The model chose the action. Bind its button, conversation title and exact draft to live UI evidence. */
+    internal suspend fun prepareSend(grant: PhoneSendGrant, x: Int, y: Int): Pair<Int, Int>? {
+        checkedSend = null
+        val frame = readFrame()
+        if (frame.screen.protected) return null
+        val lines = observedLines(frame)
+        val title = lines.firstOrNull { visualText(it.text) == visualText(grant.recipient) && it.bounds[3] < 170 } ?: return null
+        val send = lines.filter { it.text.trim().lowercase() in setOf("发送", "發送", "send") }.minByOrNull {
+            kotlin.math.abs((it.bounds[0] + it.bounds[2]) / 2 - x) + kotlin.math.abs((it.bounds[1] + it.bounds[3]) / 2 - y)
+        } ?: return null
+        if (x !in send.bounds[0]-100..send.bounds[2]+100 || y !in send.bounds[1]-65..send.bounds[3]+65) return null
+        val row = (send.bounds[1] + send.bounds[3]) / 2
+        val editor = frame.screen.elements.singleOrNull { it.editable && it.focused && !it.secret && it.name == grant.body }
+        val nearby = lines.filter { it.bounds[2] <= send.bounds[0] && it.bounds[3] in row-67..row+37 && it.text.isNotBlank() }
+        val exact = nearby.firstOrNull { visualText(it.text) == visualText(grant.body) }
+        val readback = editor != null || (editorWindow == frame.window && service.editorMatches(run, frame.window, grant.body))
+        if (!readback || readFrame().window != frame.window) return null
+        val draft = editor ?: (exact ?: VisibleTextLine(grant.body, listOf(0, (row-20).coerceAtLeast(0), send.bounds[0], (row+20).coerceAtMost(999)))).observation("observed-draft", editable = true).copy(name = grant.body)
+        val button = send.observation("observed-submit", button = true)
+        val count = lines.filter { it.bounds[3] < row-60 && visualText(it.text) == visualText(grant.body) }.map { it.bounds[1] / 8 }.distinct().size
+        checkedSend = SendControl(frame.window, SystemClock.elapsedRealtime(), title.observation("observed-title").copy(name = grant.recipient), draft, button, count)
+        return button.centerX to button.centerY
+    }
+
+    internal suspend fun sawSentMessage(grant: PhoneSendGrant): Boolean {
+        val before = sentFrom ?: return false
+        val frame = readFrame()
+        if (frame.screen.protected || frame.window != before.window) return false
+        val lines = observedLines(frame)
+        val title = lines.any { it.bounds[3] < 170 && visualText(it.text) == visualText(grant.recipient) }
+        val sendStillShown = lines.any { it.text.trim().lowercase() in setOf("发送", "發送", "send") && it.bounds[1] > 500 }
+        val count = lines.filter { visualText(it.text) == visualText(grant.body) && it.bounds[1] > 40 && it.bounds[3] < before.button.centerY-40 }.map { it.bounds[1] / 8 }.distinct().size
+        return title && !sendStillShown && count > 0 && count >= before.previousBubbles
+    }
+
+    /** Compare real outgoing bubbles in two reads of the same conversation window. */
+    internal suspend fun wechatSendEvidence(expected: WechatSendTarget): WechatSendEvidence? {
+        val frame = readFrame()
+        if (frame.screen.protected || frame.screen.packageName != "com.tencent.mm") return null
+        val bitmap = service.readMikaWindowImage(run, frame.window) { it.copy(Bitmap.Config.ARGB_8888, false) }
+            ?: return null
+        try {
+            val ocr = recognize(bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null) ?: return null
+            if (!stillOnFrame(frame)) return null
+            val title = ocr.any { line ->
+                line.bounds[3] <= 111 && (line.bounds[0] + line.bounds[2]) / 2 in 425..575 &&
+                    visualText(line.text) == visualText(expected.recipient)
+            } || frame.screen.elements.any { node ->
+                !node.secret && !node.editable && node.bounds.size == 4 && node.bounds[3] <= 111 &&
+                    node.centerX in 425..575 && visualText(node.name) == visualText(expected.recipient)
+            }
+            if (!title) return null
+            val sendRow = ocr.filter { it.bounds[0] >= 780 && it.bounds[1] >= 520 && it.text.trim() in setOf("发送", "發送", "Send") }
+                .minOfOrNull { it.bounds[1] - 20 }
+            val composerTop = minOf(wechatChatBodyBottom(frame.screen), sendRow ?: 999)
+            val lines = ocr.filter { it.bounds[1] >= 112 && it.bounds[3] < composerTop - 12 }.sortedBy { it.bounds[1] }
+                .map { line ->
+                    val (left, top, right, bottom) = line.bounds
+                    val text = line.text.trim()
+                    val matched = text == expected.body && left >= 550 && right in 745..950 &&
+                        looksLikeWechatOutgoing(bitmap, left, (top + bottom) / 2, right)
+                    WechatSendLine(text, matched)
+                }
+            return WechatSendEvidence(frame.window, frame.screen.width, frame.screen.height, composerTop, lines)
+        } finally { bitmap.recycle() }
+    }
+
+    private fun looksLikeWechatOutgoing(bitmap: Bitmap, left: Int, y: Int, right: Int): Boolean {
+        val samples = listOf(left - 8, right + 8).flatMap { x -> listOf(x to (y - 4), x to (y + 4)) }
+        return samples.count { (x, y) ->
+            val color = bitmap.getPixel((x * (bitmap.width - 1) / 999).coerceIn(0, bitmap.width - 1),
+                (y * (bitmap.height - 1) / 999).coerceIn(0, bitmap.height - 1))
+            wechatOutgoingGreen(android.graphics.Color.red(color), android.graphics.Color.green(color), android.graphics.Color.blue(color))
+        } >= 3
+    }
+
+    private fun receiptScreen(frame: MikaScreenFrame): ScreenSnapshot {
+        val proof = checkedSend?.takeIf { it.window == frame.window && SystemClock.elapsedRealtime()-it.at < 3500 && !frame.screen.protected } ?: return frame.screen
+        return frame.screen.copy(elements = frame.screen.elements + listOf(proof.title, proof.draft, proof.button))
+    }
+
     override suspend fun snapshot(): ScreenSnapshot {
         val frame = readFrame()
         if (lastObservedWindow != frame.window || frame.screen.protected) ids.clear()
         lastObservedWindow = frame.window
         if (!frame.screen.protected) ids.put(frame.snapshot)
         if (run.workflow?.collectingImages == true) observeWorkflowImage(frame)
-        return frame.screen
+        return receiptScreen(frame)
     }
 
     internal suspend fun captureFinalWorkflowImage() = observeWorkflowImage(readFrame())
@@ -207,10 +324,13 @@ internal class MikaScreenPort(
         error("无法取得当前目标窗口的截图")
     }
 
-    internal suspend fun workflowSwipe(x1: Int, y1: Int, x2: Int, y2: Int): ActionResult {
+    internal suspend fun workflowSwipe(x1: Int, y1: Int, x2: Int, y2: Int): ActionResult =
+        workflowSwipe(WorkflowSwipe(x1 to y1, x2 to y2))
+
+    internal suspend fun workflowSwipe(gesture: WorkflowSwipe): ActionResult {
         val before = readFrame()
         check(!before.screen.protected) { "目标窗口受保护" }
-        return service.mikaGesture(run, before.window, listOf(listOf(x1 to y1, x2 to y2)), 450).let { result ->
+        return service.mikaGesture(run, before.window, listOf(listOf(gesture.start, gesture.end)), gesture.durationMs).let { result ->
             if (result !is ActionResult.Ok) result else {
                 waitStable(1500)
                 result.copy(changed = !sameObservation(before, readFrame()))
@@ -233,7 +353,7 @@ internal class MikaScreenPort(
             } finally { it.recycle() }
         }
     }
-    override suspend fun peek() = readFrame().screen
+    override suspend fun peek() = receiptScreen(readFrame())
 
     private suspend fun readFrame(): MikaScreenFrame = awaitReadyWindow { readCurrentFrame() }
 
@@ -257,7 +377,7 @@ internal class MikaScreenPort(
         val window = service.mikaWindow(run)
         val bounds = service.mikaBounds(window)
         val root = window.root ?: throw GuiControlService.MikaWindowNotReady()
-        return MikaScreenReader.read(window, root, bounds, target, snapshotId(), includeViewIds = run.workflow?.collection != null || run.weiboQuery != null)
+        return MikaScreenReader.read(window, root, bounds, target, snapshotId(), includeViewIds = true)
     }
 
     // Adapted from Mika AndroidScreen.resolve at 9fd0be4. Compare against the freshly
@@ -372,6 +492,21 @@ internal class MikaScreenPort(
         if (before.screen.protected || lastObservedWindow?.let { it != before.window } == true) {
             return ActionResult.Failed("stale_snapshot")
         }
+        checkedSend?.let { approval ->
+            checkedSend = null
+            if (approval.window != before.window || SystemClock.elapsedRealtime()-approval.at > 3500 ||
+                kotlin.math.abs(normalize(x, before.screen.width) - approval.button.centerX) > 5 ||
+                kotlin.math.abs(normalize(y, before.screen.height) - approval.button.centerY) > 5 ||
+                !run.sendApproved || sentFrom != null) return ActionResult.Failed("send_approval_stale")
+            val point = x to y
+            val result = service.mikaGesture(run, before.window, listOf(listOf(point, point)), TAP_MS)
+            if (result is ActionResult.Ok) {
+                sentFrom = approval
+                run.confirmedSendDispatched = true
+                run.recordDispatch("confirmed_send_click", service.mikaWindow(run).displayId, true)
+            }
+            return result
+        }
         fun px(normalized: Int, size: Int): Int = (normalized * (size - 1) / 999.0).roundToInt()
         val width = before.screen.width
         val height = before.screen.height
@@ -436,14 +571,57 @@ internal class MikaScreenPort(
             }
             delay(120)
         }
-        return last
+        val frame = readFrame()
+        return if (!frame.screen.protected && run.backgroundMode && last == ActionResult.Failed("target_missing_or_ambiguous"))
+            service.typeInFocusedEditor(run, frame.window, text) else last
     }
 
     override suspend fun clearText(ref: String?, snapshotId: String?) = typeText(ref, snapshotId, "")
 
     /** 点一个点再输入:先点、等焦点就位,再走上面的输入路径(不立刻在点完的同一瞬间读树)。 */
-    override suspend fun typeAt(x: Int, y: Int, text: String): ActionResult =
-        tapXY(x, y).let { result -> if (result is ActionResult.Ok) typeText(null, null, text) else result }
+    private var editorWindow: Int? = null
+    private var lastEntered: String? = null
+
+    override suspend fun typeAt(x: Int, y: Int, text: String): ActionResult {
+        if (!MikaInput.allowed(run.goal, text)) return ActionResult.Failed("invalid_input_text")
+        val tapped = tapXY(x, y)
+        if (tapped !is ActionResult.Ok) return tapped
+        val frame = readFrame()
+        if (frame.screen.protected || lastObservedWindow != frame.window) return ActionResult.Failed("stale_snapshot")
+        editorWindow = frame.window
+        if (lastEntered == text && service.editorMatches(run, frame.window, text))
+            return ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
+        val entered = typeText(null, null, text)
+        if (entered is ActionResult.Ok) { lastEntered = text; return entered }
+        if (entered != ActionResult.Failed("no_focused_editor") && entered != ActionResult.Failed("editor_unavailable")) return entered
+        val pasted = service.pasteOnTaskDisplay(run, frame.window, text)
+        if (pasted !is ActionResult.Ok) return pasted
+        delay(180)
+        if (!service.editorMatches(run, frame.window, text)) return ActionResult.Failed(DRAFT_NOT_VERIFIED_AFTER_PASTE)
+        lastEntered = text
+        return ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
+    }
+
+    /** Position a list only when it exposes its row count, visible indices and a direct seek.
+     * Otherwise the visible page is the first capture. Never probe an edge by swiping. */
+    internal suspend fun positionCollection(last: Boolean) {
+        val frame = readFrame()
+        if (frame.screen.protected || frame.screen.changedDuringRead) return
+        val lists = frame.nodes.map { it.node }.filter { node ->
+            node.isVisibleToUser && node.isScrollable && (node.collectionInfo?.rowCount ?: 0) > 0 &&
+                node.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id }
+        }
+        val list = lists.singleOrNull() ?: return
+        val row = if (last) (list.collectionInfo?.rowCount ?: return) - 1 else 0
+        val visible = (0 until list.childCount).mapNotNull { index ->
+            list.getChild(index)?.takeIf { it.isVisibleToUser }?.collectionItemInfo?.rowIndex?.takeIf { it >= 0 }
+        }
+        if (visible.isEmpty() || row in visible) return
+        val args = Bundle().apply { putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, row) }
+        if (service.mikaAction(run, frame.window, list, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id, args) is ActionResult.Ok)
+            waitStable(700)
+    }
+
     override suspend fun scroll(ref: String?, snapshotId: String?, down: Boolean): ActionResult {
         // Mika AndroidScreen.scroll: resolve a supplied element's scrollable ancestor, or use
         // a scrollable container; a tree without one still supports a center swipe.
@@ -479,9 +657,7 @@ internal class MikaScreenPort(
         val window = service.mikaWindow(run)
         if (window.id != frame.window) return false
         val viewport = service.mikaBounds(window)
-        val area = frame.nodes.filter { it.element.scrollable && scrollCandidate(it.node, it.element.bounds).acceptsVertical }.mapNotNull { entry ->
-            Rect().also(entry.node::getBoundsInScreen).takeIf { it.intersect(viewport) }
-        }.maxByOrNull { it.width().toLong() * it.height() } ?: return false
+        val area = verticalScrollBounds(frame, viewport) ?: return false
         if (area.width().toLong() * area.height() < frame.screen.width.toLong() * frame.screen.height * 0.5) return false
         val distance = (frame.screen.height * kotlin.math.abs(fraction)).roundToInt().coerceAtMost(area.height() / 2)
         if (distance < 8) return false
@@ -492,6 +668,11 @@ internal class MikaScreenPort(
             else mid - distance / 2 to mid + distance / 2
         return service.mikaGesture(run, frame.window, listOf(listOf(x to from, x to to)), 900) is ActionResult.Ok
     }
+
+    private fun verticalScrollBounds(frame: MikaScreenFrame, clip: Rect): Rect? =
+        frame.nodes.asSequence().filter { it.element.scrollable && scrollCandidate(it.node, it.element.bounds).acceptsVertical }
+            .mapNotNull { entry -> Rect().also(entry.node::getBoundsInScreen).takeIf { it.intersect(clip) } }
+            .maxByOrNull { it.width().toLong() * it.height() }
 
     private fun scrollCandidate(node: AccessibilityNodeInfo, bounds: List<Int>): MikaScrollCandidate<AccessibilityNodeInfo> {
         val actions = node.actionList.map { it.id }

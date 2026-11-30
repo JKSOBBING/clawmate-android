@@ -213,11 +213,21 @@ private class DisplayHost(
     override fun pressKey(displayId: Int, keyCode: Int): Boolean {
         enforceOwner()
         if (display?.display?.displayId != displayId || displayId <= 0 ||
-            keyCode != KeyEvent.KEYCODE_BACK && keyCode != KeyEvent.KEYCODE_ENTER) return false
+            keyCode !in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_PASTE, KeyEvent.KEYCODE_COPY, KeyEvent.KEYCODE_DPAD_RIGHT)) return false
         val input = ProcessBuilder("/system/bin/input", "-d", displayId.toString(),
             "keyevent", keyCode.toString()).redirectErrorStream(true).start()
         return try { input.waitFor(2, TimeUnit.SECONDS) && input.exitValue() == 0 }
         finally { input.destroy() }
+    }
+
+    @Synchronized
+    override fun selectEditorText(displayId: Int): Boolean {
+        enforceOwner()
+        if (display?.display?.displayId != displayId || displayId <= 0) return false
+        val process = ProcessBuilder("/system/bin/input", "-d", displayId.toString(), "keycombination",
+            "KEYCODE_CTRL_LEFT", "KEYCODE_A").redirectErrorStream(true).start()
+        return try { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }
+        finally { process.destroy() }
     }
 
     @Synchronized

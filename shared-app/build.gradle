@@ -5,7 +5,7 @@ plugins {
 
 def experience = providers.gradleProperty('clawmateExperience').map { it.toBoolean() }.getOrElse(false)
 // Increment this number for each published experience beta. The first public sequence follows versionCode 9.
-def betaSequence = 1
+def betaSequence = 3
 def runtimeDir = file('../.arkui-x-validation/application/runtime')
 android {
     namespace 'com.clawmate.shared'

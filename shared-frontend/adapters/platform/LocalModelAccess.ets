@@ -39,6 +39,12 @@ export function localPrompt(history: ChatMessage[], question: string): LocalProm
 export class LocalModelAccess {
   private static bridge(): ESObject { return Bridge.createBridge('ClawMatePlatform'); }
 
+  static async backendMode(): Promise<string> {
+    return await LocalModelAccess.bridge().callMethod('localBackendMode') as string;
+  }
+  static async selectBackend(mode: string): Promise<string> {
+    return await LocalModelAccess.bridge().callMethod('localBackendSelect', mode) as string;
+  }
   static async list(): Promise<DownloadedModel[]> {
     let raw = await LocalModelAccess.bridge().callMethod('localModelList') as string;
     return JSON.parse(raw) as DownloadedModel[];

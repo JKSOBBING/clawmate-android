@@ -24,8 +24,8 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/DataManagerTypes.ets",
-      "gitBlob": "ab8e055786cbae3cb795e3d22f9a22088e607297",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "gitBlob": "17f2a0c9b44886612f6044492f1a135b7451b08b",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/datamanager/avatar/AvatarTypes.ets",
@@ -59,8 +59,8 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/DataPipelineModelClient.ets",
-      "gitBlob": "a0e45104ec36cbb7d0df9bb81f18877aa09ce4d8",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "gitBlob": "23918a6c113c948a123dcaed7f900c7db7d09a75",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/utils/CloudModelClient.ets",
@@ -124,8 +124,8 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/DataManagerUtils.ets",
-      "gitBlob": "9d2aa5c788c4eef32e53066cf269328378c611ae",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "gitBlob": "71732e3abc5f414cd3c135db11e439f52d5a542a",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/utils/DateUtils.ets",
@@ -164,8 +164,8 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/ConsolidationService.ets",
-      "gitBlob": "5ae99da6ad6a9b88b56cef2ad7a3244e2cf1839b",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "gitBlob": "52a245cd8365c0d4e0cf3118498bf1276feaaa48",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/utils/gallery/GalleryMemorySync.ets",
@@ -189,13 +189,13 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/IndexService.ets",
-      "gitBlob": "6081fa4effe1ee0971303b67c4e8be2dbc03d136",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "gitBlob": "467d88da2717d4fb639f6f8bf94079c3e3799991",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/datamanager/CollectionGroupingService.ets",
-      "gitBlob": "6b07d8e1b8a74e57cd35e5f105d8d9b82dc82dd4",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "gitBlob": "f06536c81b933c5c0b3c19d3c5aeb1163534ba09",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/datamanager/HomeRecommendationService.ets",

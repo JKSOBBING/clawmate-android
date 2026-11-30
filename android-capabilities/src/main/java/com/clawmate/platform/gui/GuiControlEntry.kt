@@ -19,10 +19,7 @@ import com.clawmate.app.task.model.WorkflowStep
 import com.clawmate.app.task.runner.RunStatus
 import com.clawmate.app.task.runner.WorkflowModelTool
 import com.clawmate.app.task.runner.WorkflowRunResult
-import com.clawmate.platform.display.BackgroundDisplay
-import com.clawmate.platform.display.WirelessDisplayPairing
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -36,10 +33,6 @@ object GuiControlEntry {
         return AlertDialog.Builder(activity, com.clawmate.platform.R.style.ClawMateDialog)
     }
 
-    suspend fun runWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
-        destination: String,
-    ): WorkflowRunResult = runWorkflow(activity, definition, model, destination, VirtualWorkflowCollection(activity, model))
-
     internal suspend fun runWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
         destination: String, collection: VirtualWorkflowCollection,
     ): WorkflowRunResult {
@@ -50,7 +43,7 @@ object GuiControlEntry {
         if (steps.any { it.type == WeiboGuiWorkflow.TYPE && it.action?.startsWith("weibo_") == true }) {
             return runWeiboWorkflow(activity, steps, collection)
         }
-        return runPageWorkflow(activity, definition, model, destination)
+        return WorkflowRunResult(RunStatus.BLOCKED, "无法识别公开采集节点")
     }
 
     internal fun launchers(activity: Activity, target: String? = null): List<ResolveInfo> {
@@ -69,37 +62,6 @@ object GuiControlEntry {
         return JSONArray(apps.map { (label, target) ->
             JSONObject().put("label", label).put("packageName", target)
         }).toString()
-    }
-
-    private suspend fun runPageWorkflow(activity: Activity, definition: WorkflowDefinition,
-        model: WorkflowModelTool, destination: String,
-    ): WorkflowRunResult {
-        val plan = try {
-            GuiCollectionWorkflow.validate(definition)
-        } catch (failure: IllegalArgumentException) {
-            return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "采集图配置有误")
-        }
-        if (plan.prompt != null && destination.isBlank()) {
-            return WorkflowRunResult(RunStatus.BLOCKED, "请从任务卡单独运行模型读屏并确认 Decider")
-        }
-        val pm = activity.packageManager
-        val unavailable = "找不到已安装且可打开的应用（${plan.target}）"
-        val app = launchers(activity, plan.target).firstOrNull()
-            ?: return WorkflowRunResult(RunStatus.NOT_CONFIGURED, unavailable)
-        val launch = Intent.makeMainActivity(ComponentName(plan.target, app.activityInfo.name))
-        val label = app.loadLabel(pm).toString().take(40)
-        val run = PageGuiRun(plan, model.takeIf { plan.prompt != null })
-        val range = if (plan.pages == 1) "读取当前一页" else
-            "最多读取 ${plan.pages} 页（${if (plan.direction == CollectionDirection.UP) "向上" else "向下"}翻页）"
-        val modelExplanation = plan.prompt?.let {
-            "\n点击「开始模型读屏」后，最多发送 ${plan.pages} 张目标窗口截图与提示词给 $destination。" +
-                "\n提示词：$it\n模型可决定是否继续翻页。请在本机预览中核对提取的文字。"
-        }.orEmpty()
-        return runApprovedCollection(activity, GuiControlRequest(label, launch, GuiControlTask.Pages(run)),
-            "仅允许采集 $label（${plan.target}）。\n${plan.instructions.ifBlank { "请打开要采集的页面。" }}\n" +
-                "到达页面后点浮窗开始。$range，预览确认后保存到本机。$modelExplanation",
-            unavailable, run.result, title = "采集 $label", scrollMessage = plan.prompt != null,
-        )
     }
 
     internal fun foreground(activity:Activity) {
@@ -204,11 +166,7 @@ object GuiControlEntry {
             val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(ComponentName(pkg, selected.activityInfo.name))
             if (collectOnly) {
-                controlDialog(activity).setTitle("本次允许：$label")
-                    .setMessage("仅允许读取 $pkg 的可见无障碍文字，最长120秒。到目标页面后，可主动采集当前页，或选择最多${GUI_COLLECTION_PAGE_LIMIT}页的自动向下采集。自动采集最多滚动${GUI_COLLECTION_PAGE_LIMIT - 1}次，预览确认后才保存到本机。切换应用、锁屏或到期即停止。")
-                    .setNegativeButton("取消",null).setPositiveButton("打开并开始会话"){_,_->
-                        beginAfterConfirmation(activity, GuiControlRequest(label, launch, GuiControlTask.ManualCollection))
-                    }.show()
+                beginAfterConfirmation(activity, GuiControlRequest(label, launch, GuiControlTask.ManualCollection))
             } else {
                 val grants = ManualControlGrants(activity)
                 fun start(remembered: Boolean) =
@@ -233,12 +191,7 @@ object GuiControlEntry {
             return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "微博采集图配置有误")
         }
         val run = WeiboGuiRun(steps, limit, collection)
-        val range = if (limit == 0) "逐页读取整个公开热搜榜" else "读取最多 $limit 条可见热搜"
-        return runApprovedCollection(
-            activity, GuiControlRequest("微博热搜", WeiboGuiWorkflow.launchIntent(), GuiControlTask.Weibo(run)),
-            "ClawMate 将打开微博，$range。核对数字第 1 名后打开对应话题，读取公开摘录并返回榜单。排名、热度与摘录将在本机预览。",
-            "找不到可打开热搜榜的微博，请确认微博已安装", run.result, title = "采集微博热搜",
-        )
+        return MikaPhoneEntry.runPublicAction(activity, "采集微博热搜榜", PublicWorkflowAction.Board(run))
     }
 
     private suspend fun runXhsWorkflow(activity: Activity, steps: List<WorkflowStep>, model: WorkflowModelTool,
@@ -249,77 +202,9 @@ object GuiControlEntry {
             return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "小红书 AI 采集配置有误")
         }
         val local = task == XhsGuiWorkflow.DEFAULT_PROMPT
-        if (!local && destination.isBlank()) return WorkflowRunResult(RunStatus.BLOCKED, "自定义笔记采集需要确认 Decider，请从任务卡运行")
+        if (!local && destination.isBlank()) return WorkflowRunResult(RunStatus.BLOCKED, "自定义笔记采集需要配置 Decider，请从任务卡运行")
         val run = XhsGuiRun(steps.single(), keyword, task, model, collection)
-        return runApprovedCollection(
-            activity, GuiControlRequest("小红书 AI 采集", XhsGuiWorkflow.launch(keyword), GuiControlTask.Xhs(run)),
-            if (local) "公开搜索：$keyword\n将在虚拟屏依次读取两页公开笔记，确认预览后保存。" else "公开搜索：$keyword\n提示词：$task\n\n发送提示词、可用操作和进度给 $destination。笔记摘录在本机读取。",
-            "找不到可打开公开搜索页的小红书，请检查客户端版本", run.result,
-        )
-    }
-
-    private suspend fun runApprovedCollection(
-        activity: Activity,
-        request: GuiControlRequest,
-        explanation: String,
-        unavailable: String,
-        result: Deferred<WorkflowRunResult>,
-        title: String = request.label,
-        scrollMessage: Boolean = false,
-    ): WorkflowRunResult = withContext(Dispatchers.Main.immediate) {
-        try {
-            foreground(activity)
-        } catch (failure: IllegalStateException) {
-            return@withContext WorkflowRunResult(RunStatus.BLOCKED, failure.message.orEmpty())
-        }
-        if (Build.VERSION.SDK_INT < 34) return@withContext WorkflowRunResult(RunStatus.NOT_CONFIGURED, "界面采集需要 Android 14 及以上")
-        if (request.launch.resolveActivity(activity.packageManager)?.packageName != request.target) {
-            return@withContext WorkflowRunResult(RunStatus.NOT_CONFIGURED, unavailable)
-        }
-        val service = GuiControlService.connected
-        if (service == null) {
-            GuiCollectionStyle(activity).sheet("开启无障碍服务", "请启用 ClawMate 界面控制，返回任务页后重新运行。", "去系统设置") {
-                activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-            return@withContext WorkflowRunResult(RunStatus.NOT_CONFIGURED, "请先开启 ClawMate 无障碍服务")
-        }
-        val consent = CompletableDeferred<Boolean?>()
-        val virtualOnly = request.task is GuiControlTask.Weibo || request.task is GuiControlTask.Xhs
-        if (virtualOnly && !BackgroundDisplay.available) {
-            WirelessDisplayPairing.prepareForTask(activity)?.let {
-                return@withContext WorkflowRunResult(RunStatus.BLOCKED, it)
-            }
-            foreground(activity)
-        }
-        val backgroundAvailable = BackgroundDisplay.available
-        if (virtualOnly && !backgroundAvailable) return@withContext WorkflowRunResult(RunStatus.BLOCKED, "虚拟屏助手已断开，请重新运行采集")
-        val customModel = (request.task as? GuiControlTask.Xhs)?.run?.localPolicy == false
-        val dialog = if (virtualOnly && !customModel) {
-            consent.complete(true)
-            null
-        } else GuiCollectionStyle(activity).sheet(title, explanation,
-            if (customModel) "允许本次模型采集" else "运行采集", scrollMessage = scrollMessage) { consent.complete(virtualOnly) }
-            .apply { setOnDismissListener { consent.complete(null) } }
-        try {
-            withTimeoutOrNull(105_000) {
-                val useBackground = consent.await()
-                    ?: return@withTimeoutOrNull WorkflowRunResult(RunStatus.CANCELLED, "已取消${request.label}")
-                if (dialog != null) delay(250)
-                service.startSession(request, useBackground) { foreground(activity) }
-                result.await()
-            } ?: WorkflowRunResult(RunStatus.CANCELLED, "${request.label}已超时")
-        } catch (failure: IllegalStateException) {
-            WorkflowRunResult(RunStatus.FAILED, failure.message ?: "无法开启${request.label}")
-        } catch (_: android.content.ActivityNotFoundException) {
-            WorkflowRunResult(RunStatus.NOT_CONFIGURED, unavailable)
-        } catch (_: SecurityException) {
-            WorkflowRunResult(RunStatus.NOT_CONFIGURED, "系统拒绝开启采集，请检查应用和后台屏权限")
-        } catch (_: android.os.RemoteException) {
-            WorkflowRunResult(RunStatus.NOT_CONFIGURED, "后台屏助手已断开，请重新连接")
-        } finally {
-            dialog?.dismiss()
-            service.stopSession(request, "${request.label}已结束")
-        }
+        return MikaPhoneEntry.runPublicAction(activity, "在小红书搜索「$keyword」。$task", PublicWorkflowAction.Notes(run, keyword))
     }
 
     private fun beginAfterConfirmation(activity: Activity, request: GuiControlRequest) {

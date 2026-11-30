@@ -2,7 +2,6 @@ package com.clawmate.platform.gui
 
 import com.clawmate.app.task.json.WorkflowJsonParser
 import com.clawmate.app.task.runner.RunStatus
-import com.clawmate.app.task.runner.WorkflowRunResult
 import com.clawmate.platform.SharedNativeWork
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -46,18 +45,11 @@ class WeiboGuiWorkflowTest {
         assertThrows(IllegalArgumentException::class.java) { validate(open, select, read, longWait, preview) }
     }
 
-    @Test fun onlySingleRunPathCanRequestNativeConsent() {
+    @Test fun publicWorkflowRequiresPhoneSessionAndKeepsItsDeclaredLimit() {
         val raw = graph(open, select, read, preview)
         val batch = SharedNativeWork.runWorkflow(raw)
         assertEquals(RunStatus.BLOCKED, batch.status)
         assertEquals("", batch.resultSummary)
-        var received = 0
-        val interactive = SharedNativeWork.runWorkflow(raw) { definition ->
-            received = WeiboGuiWorkflow.validate(definition.steps)
-            WorkflowRunResult(RunStatus.CANCELLED, "测试取消")
-        }
-        assertEquals(3, received)
-        assertEquals(RunStatus.CANCELLED, interactive.status)
-        assertEquals("", interactive.resultSummary)
+        assertEquals(3, WeiboGuiWorkflow.validate(WorkflowJsonParser.parseOrDefault(raw).steps))
     }
 }

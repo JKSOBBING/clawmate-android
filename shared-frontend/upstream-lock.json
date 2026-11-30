@@ -84,13 +84,13 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexChatTargetPicker.ets",
-      "ref": "ba8e250ffdb4c7b1724e04028029c9d4998b4054",
-      "gitBlob": "e0a4acfac21c503f048d72ee3ded6dd8453a3845"
+      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983",
+      "gitBlob": "a5567fa83aca0c1f085ddbcaccee22a7c08a005d"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexChatTypes.ets",
-      "ref": "4e86f6250c7739d0ea922e2379eeedad2d35d450",
-      "gitBlob": "6ba807fda0c5c429fff7710dadb0295b2e49580f"
+      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983",
+      "gitBlob": "8f13bc674ae1a35c58b03b8bc9908d1403172b6e"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexChatViews.ets",
@@ -138,9 +138,14 @@
       "gitBlob": "660461f2be46f3ad98f37a0f12c95babf264cc07"
     },
     {
+      "path": "entry/src/main/ets/pages/codex/CodexDelegationDialog.ets",
+      "gitBlob": "c925e2478b4b913ff13b1520ad8ae9036743a975",
+      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983"
+    },
+    {
       "path": "entry/src/main/ets/pages/codex/CodexSelectionDialog.ets",
-      "ref": "4e86f6250c7739d0ea922e2379eeedad2d35d450",
-      "gitBlob": "57b6fc508388c7b142135c0511431ea28879ee88"
+      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983",
+      "gitBlob": "24ea1fca79e1c16c360773d13aad63069d158602"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexTypes.ets",
@@ -149,8 +154,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/collection/CollectionGroupDetailPage.ets",
-      "gitBlob": "305d2236aa372e71cd3bebfea6e646ad6206d3ec",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
+      "gitBlob": "0efc075169ffc3ade70e0aece16a024c82c0be48",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
       "path": "entry/src/main/ets/pages/collection/CollectionPage.ets",
@@ -559,8 +564,8 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/CollectionChatIdentity.ets",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
-      "gitBlob": "0b8c1e6aa9662ce2599fbfe79a95d6ade380f7fe"
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2",
+      "gitBlob": "8ee7a5480267f590b1edacd50b16d5363cf57b07"
     },
     {
       "path": "entry/src/main/ets/datamanager/ChatMessageEvidence.ets",
@@ -589,8 +594,8 @@
     },
     {
       "path": "entry/src/main/ets/datamanager/ChatFactDedup.ets",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
-      "gitBlob": "916aee49da31f405c0f16587fc62f9c0cf5fae85"
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2",
+      "gitBlob": "df6cd3560f32aa040ae96b20aad62c93556c84dd"
     },
     {
       "path": "entry/src/main/ets/datamanager/DailyLogReferenceCompatibility.ets",
@@ -623,6 +628,11 @@
       "gitBlob": "dc71b31b14890d8538f68ae9744664e64049f72c"
     },
     {
+      "path": "entry/src/main/ets/utils/WorkflowStructuredRecovery.ets",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de",
+      "gitBlob": "3b3dd8a4734a6fccbec4a87e51f5541cce4531c4"
+    },
+    {
       "path": "entry/src/main/ets/utils/WechatSummaryConsistency.ets",
       "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
       "gitBlob": "428f931f6a36af45ea375f269a42e15f5f707059"
@@ -636,6 +646,26 @@
       "path": "entry/src/main/ets/config/TaskExecutionConfig.ets",
       "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
       "gitBlob": "7d2f457461c33b6a36372218c8cd9449ae7ff800"
+    },
+    {
+      "path": "entry/src/main/ets/datamanager/WechatCollectionPresentation.ets",
+      "gitBlob": "eee740431da3afb2a82d9e4cc063cc8c746d21f4",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
+    },
+    {
+      "path": "entry/src/main/ets/pages/collection/CollectionGroupSelection.ets",
+      "gitBlob": "73fe700fbbdc2b82ed98e06f74022a504d352944",
+      "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
+    },
+    {
+      "path": "entry/src/main/ets/pages/codex/CodexMarkdownView.ets",
+      "gitBlob": "e705f7339f8d6cb628affcc6c9f5f4baa129548d",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/ets/utils/markdown/CodexMathDocument.ets",
+      "gitBlob": "336df41a711b5a18624244a7b65df5ccd182e308",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
     }
   ]
 }

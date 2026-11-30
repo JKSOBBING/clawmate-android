@@ -357,12 +357,12 @@
     {
       "path": "entry/src/main/resources/rawfile/workflows/configs/default_weixin_chat.json",
       "gitBlob": "0833b72080f3bedc19018dc9dadb54a4645a6d14",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
     },
     {
       "path": "entry/src/main/resources/rawfile/workflows/configs/default_weixin_today_chat.json",
       "gitBlob": "24458f7ddb56f482ad68d7ff90eee18adc63f1cf",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87"
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
     },
     {
       "path": "entry/src/main/resources/rawfile/workflows/configs/default_xiaohongshu_history.json",
@@ -503,6 +503,336 @@
       "path": "entry/src/main/resources/base/media/source_mail.svg",
       "gitBlob": "dba559a097ac48c6edb892043913af329eb03a01",
       "ref": "ba8e250ffdb4c7b1724e04028029c9d4998b4054"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/LICENSE",
+      "gitBlob": "37c6433e3bedca7a97e08fe35d98582a5f7bac0c",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_AMS-Regular.ttf",
+      "gitBlob": "c6f9a5e7c03f9e64e9c7b4773a8e37ade8eaf406",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_AMS-Regular.woff",
+      "gitBlob": "b804d7b33a3fa5b2587d2d1d55006aed678e3eb2",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_AMS-Regular.woff2",
+      "gitBlob": "0acaaff03d4bb7606de02a827aeee338e5a86910",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Caligraphic-Bold.ttf",
+      "gitBlob": "9ff4a5e04421e5107f74c28e27354e0b2a4e7ef8",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Caligraphic-Bold.woff",
+      "gitBlob": "9759710d1d3e16eb10012d56babb73f2479ba9f0",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Caligraphic-Bold.woff2",
+      "gitBlob": "f390922eceffe1f6dfb81a3dc086a92d98171b02",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Caligraphic-Regular.ttf",
+      "gitBlob": "f522294ff0f3f8c52dfdaef7ebfaa06ebfcfaabf",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Caligraphic-Regular.woff",
+      "gitBlob": "9bdd534fd2beb9b878f0219da9d63ffba56677e2",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Caligraphic-Regular.woff2",
+      "gitBlob": "75344a1f98e37e2c631e178065854c3a81fb842f",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Fraktur-Bold.ttf",
+      "gitBlob": "4e98259c3b54076d684bf3459baeaeae8dbce97a",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Fraktur-Bold.woff",
+      "gitBlob": "e7730f66275c87c28f26530d89264cffecf90be0",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Fraktur-Bold.woff2",
+      "gitBlob": "395f28beac23c7b0f7f3a1e714bd8dac253dd3bc",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Fraktur-Regular.ttf",
+      "gitBlob": "b8461b275fae76efd0d21fd0f1aaa696a5b10f9a",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Fraktur-Regular.woff",
+      "gitBlob": "acab069f90b6fe6301a004e6f8beaf6a0db48bce",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Fraktur-Regular.woff2",
+      "gitBlob": "735f6948d63c8cc7f8233735bb9c8d843c83d804",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Bold.ttf",
+      "gitBlob": "4060e627dc341c1854260cbc3f7386e222a4d297",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Bold.woff",
+      "gitBlob": "f38136ac1cc2dcdc9d9b10b8521487468b1f768c",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Bold.woff2",
+      "gitBlob": "ab2ad21da6fbe6c171bb869240954d0ead8f68fd",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-BoldItalic.ttf",
+      "gitBlob": "dc007977ee709a236d9e82719cf7d4e5577a81b9",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-BoldItalic.woff",
+      "gitBlob": "67807b0bd4f867853271f5917fb3adf377f93f53",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-BoldItalic.woff2",
+      "gitBlob": "5931794de4a2a485fa70099bf2659b145976d043",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Italic.ttf",
+      "gitBlob": "0e9b0f354ad460202bba554359f5adcc8da666b7",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Italic.woff",
+      "gitBlob": "6f43b594b6c1d863a0e3f93b001f8dd503316464",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Italic.woff2",
+      "gitBlob": "b50920e138807f385d0b0359f4f0f09891f18406",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Regular.ttf",
+      "gitBlob": "dd45e1ed2e18b32c516d9b481ebed3cb8bffa711",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Regular.woff",
+      "gitBlob": "21f5812968c42392a3eaea9b0c6320870b6b8b38",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Main-Regular.woff2",
+      "gitBlob": "eb24a7ba282b03d830fa6c63ee897d92a5188736",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Math-BoldItalic.ttf",
+      "gitBlob": "728ce7a1e2cb689df32c3a6c26e1bd072dcf2acb",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Math-BoldItalic.woff",
+      "gitBlob": "0ae390d74c9f665cf8b1e5ea5483395da7513444",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Math-BoldItalic.woff2",
+      "gitBlob": "29657023adc09956249f6295746c8ce4469b50d3",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Math-Italic.ttf",
+      "gitBlob": "70d559b4e937ca1b805eb39f544cbebe3c58ca6f",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Math-Italic.woff",
+      "gitBlob": "eb5159d4c1ca83fb92b3190223698427df0e010c",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Math-Italic.woff2",
+      "gitBlob": "215c143fd7805a5c2b222bd7892a1a2b09610020",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Bold.ttf",
+      "gitBlob": "2f65a8a3a6d3628d11ea9c26c9077cef672fe427",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Bold.woff",
+      "gitBlob": "8d47c02d9408d34b2a9d566c0fe0d42bf82fb735",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Bold.woff2",
+      "gitBlob": "cfaa3bda59246b49e94298478d6de3b3208066c8",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Italic.ttf",
+      "gitBlob": "d5850df98ec19de2eee9ff922ef59586efe471d0",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Italic.woff",
+      "gitBlob": "7e02df963621a5e26d53d510f0b4992eebde1c60",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Italic.woff2",
+      "gitBlob": "349c06dc609f896392fd5bc8b364d3bc3efc9330",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Regular.ttf",
+      "gitBlob": "537279f6bd2184ed32f1a5168850609147d58ee6",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Regular.woff",
+      "gitBlob": "31b84829b42edae20d0148eeec0d922dad2108c4",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_SansSerif-Regular.woff2",
+      "gitBlob": "a90eea85f6f7bded69ff5d40114447a6d8b48cfe",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Script-Regular.ttf",
+      "gitBlob": "fd679bf374af72f2a183b97b40c9c7e9e51fbe5e",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Script-Regular.woff",
+      "gitBlob": "0e7da821eee0dd05a0a6f0b16c2c1345dc573a84",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Script-Regular.woff2",
+      "gitBlob": "b3048fc115681ee6c1bc86b0aa158cfbbf59daa3",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size1-Regular.ttf",
+      "gitBlob": "871fd7d19d8658f64d8696ed9cdfc82c821ed76d",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size1-Regular.woff",
+      "gitBlob": "7f292d91184f257054ef77cc1cd3443db757c9cc",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size1-Regular.woff2",
+      "gitBlob": "c5a8462fbfe2c39a7c1857b9e296e62500a8a8a5",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size2-Regular.ttf",
+      "gitBlob": "7a212caf91c0007e826fee2d622bf48acbd30dde",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size2-Regular.woff",
+      "gitBlob": "d241d9be2d317f7b39b401d96c8b18836acea0fa",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size2-Regular.woff2",
+      "gitBlob": "e1bccfe2403a4ed770c1697ae7c15b9e1cd9bc4e",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size3-Regular.ttf",
+      "gitBlob": "00bff3495fa9d2f98c1c9ce436add6a1bcfe87fb",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size3-Regular.woff",
+      "gitBlob": "e6e9b658dcf1cd031ac82b6b8f312444c55d4fc0",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size3-Regular.woff2",
+      "gitBlob": "249a28662218a7a17ad8bd1fe072169ecb666a49",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size4-Regular.ttf",
+      "gitBlob": "74f08921f00f71f413ca42c9d1c90202e672ef38",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size4-Regular.woff",
+      "gitBlob": "e1ec5457664f438ce5a1cc6dd8409bf60ca7804b",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Size4-Regular.woff2",
+      "gitBlob": "680c13085076a2f6c5a7e695935ec3f21cddb65f",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Typewriter-Regular.ttf",
+      "gitBlob": "c83252c5714c71a3e0ec62195884167339a0129b",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Typewriter-Regular.woff",
+      "gitBlob": "2432419f28936aff53ddfa2a732d027e6a6648fd",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/fonts/KaTeX_Typewriter-Regular.woff2",
+      "gitBlob": "771f1af705f5cef5f578b3a1e7d8eff66f9b76b0",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/index.html",
+      "gitBlob": "81349646eaf2fc6b6fb22db0096820c49c94d4be",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/katex.min.css",
+      "gitBlob": "1fd70875fabe482f22cbf4871bbb1fae89ea1cf5",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/katex.min.js",
+      "gitBlob": "c75d43c4858d75d9d3aff2783f9bb0a71c3f1430",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/message.css",
+      "gitBlob": "2c74f74aec4e643445187f18432501735c73336d",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/rawfile/codex_math/message.js",
+      "gitBlob": "a22e8be25408cf65bd290dc66bab68b7d4e2a636",
+      "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
     }
   ]
 }

@@ -80,11 +80,11 @@ class GuiControlService : AccessibilityService() {
     private val manualGrants by lazy { ManualControlGrants(this) }
     private val rememberedManual: Boolean get() = (activeRequest?.task as? GuiControlTask.ManualControl)?.remembered == true
     private val targetLabel: String get() = activeRequest?.label.orEmpty().take(40)
-    private val collectOnly: Boolean get() = activeRequest?.task !is GuiControlTask.ManualControl && mikaRun == null
+    private val collectOnly: Boolean get() = activeRequest?.task !is GuiControlTask.ManualControl && (mikaRun == null || mikaRun?.publicAction != null)
     private val collectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectionJob: Job? = null
-    private val weiboRun get() = (activeRequest?.task as? GuiControlTask.Weibo)?.run
-    private val xhsRun get() = (activeRequest?.task as? GuiControlTask.Xhs)?.run
+    private val weiboRun get() = (mikaRun?.publicAction as? PublicWorkflowAction.Board)?.run
+    private val xhsRun get() = (mikaRun?.publicAction as? PublicWorkflowAction.Notes)?.run
     private val pageRun get() = (activeRequest?.task as? GuiControlTask.Pages)?.run
     private val mikaRun get() = (activeRequest?.task as? GuiControlTask.Mika)?.run
     private var foregroundCollection: ForegroundCollectionWindow? = null
@@ -93,6 +93,7 @@ class GuiControlService : AccessibilityService() {
     private var mikaUiEventAt = 0L
     private var mikaFrameSinceNanos = 0L
     private var mikaFrameReadLogged = false
+    private var lastWindowScreenshotAt = 0L
     private var xhsCandidate: Pair<Int, Rect>? = null
     private var xhsCandidateSince = 0L
     private var checkingLaunchAd = false
@@ -107,9 +108,9 @@ class GuiControlService : AccessibilityService() {
                 check(backgroundDisplay?.connected != false) { "后台屏助手已断开" }
                 if (backgroundDisplay != null) requireTargetOffMainScreen(checkNotNull(grant).target)
                 if (mikaRun != null) MikaAppAccess.requireAllowed(this@GuiControlService, checkNotNull(grant).target)
-                if (panel != null || activeRequest?.task == GuiControlTask.Wechat && wechatWindowReady) {
+                if (panel != null) {
                     try {
-                        currentWindow(allowInputMethod = activeRequest?.task == GuiControlTask.Wechat || mikaRun != null || pageRun?.awaitingPage == true && !busy)
+                        currentWindow(allowInputMethod = mikaRun != null || pageRun?.awaitingPage == true && !busy)
                         mikaWindowMissingSince = null
                     } catch (pending: MikaWindowNotReady) {
                         val now = SystemClock.elapsedRealtime()
@@ -151,11 +152,12 @@ class GuiControlService : AccessibilityService() {
         if (displayCard?.display === frames) return
         removeDisplayCard()
         val mika = mikaRun
-        val steer = if (mika != null && mika.workflow?.collection == null) {
+        val steer = if (mika != null && mika.publicAction == null && mika.workflow?.collection == null) {
             { mikaRun?.let(::promptMikaSteer); Unit }
         } else null
         val card = MikaDisplayCard(this, targetLabel, frames, collectionScope,
-            mika?.workflow?.previewState ?: MikaPreviewState(hidden = mika != null), steer) {
+            mika?.workflow?.previewState ?: MikaPreviewState(zoomed = true, hidden = false),
+            mika?.recordPreview == true, steer) {
             if (activeRequest != null) stop("用户停止采集") else betweenSteps?.close()
         }
         card.show()
@@ -309,11 +311,6 @@ class GuiControlService : AccessibilityService() {
                 }
                 if (now - xhsCandidateSince < 900) return
             }
-            if (activeRequest?.task == GuiControlTask.Wechat) {
-                currentWindow(allowInputMethod = true)
-                wechatWindowReady = true
-                return // The host stays visible with progress and its stop button.
-            }
             currentWindow(allowInputMethod = pageRun != null || mikaRun != null)
             showPanel()
         } catch (_: Exception) { /* short launch grace only */ }
@@ -378,7 +375,6 @@ class GuiControlService : AccessibilityService() {
             }
             val now = SystemClock.elapsedRealtime()
             grant = if (manual?.remembered == true) GuiControlSession.rememberedManual(request.target, now)
-            else if (request.task == GuiControlTask.Wechat) GuiControlSession(request.target, now, 600_000, 2000)
             else GuiControlSession(request.target, now,
                 (request.task as? GuiControlTask.Mika)?.run?.budgetMs ?: 120_000,
                 if (request.task is GuiControlTask.Mika) Int.MAX_VALUE else 20)
@@ -437,7 +433,6 @@ class GuiControlService : AccessibilityService() {
         if (rememberedManual && !manualGrants.allows(request.target)) stop("手动控制授权已撤销")
     }
     fun stop(reason:String="用户停止控制会话") {
-        wechatWindowReady = false
         val active=grant!=null
         overlayOwnership.retain(emptySet())
         epoch++;grant?.stop();grant=null;handler.removeCallbacks(watchdog);busy=false
@@ -477,7 +472,7 @@ class GuiControlService : AccessibilityService() {
         panel = null
         refreshFloatingNotes()
         lastStatus=reason
-        if(active && !(interruptedMika?.openOnly == true && interruptedMika.succeeded))android.widget.Toast.makeText(this,reason,android.widget.Toast.LENGTH_LONG).show()
+        if(active && !(interruptedMika != null && reason == "Mika 手机任务已结束") && !(interruptedMika?.openOnly == true && interruptedMika.succeeded))android.widget.Toast.makeText(this,reason,android.widget.Toast.LENGTH_LONG).show()
         interruptedWeibo?.finish(RunStatus.CANCELLED, reason)
         interruptedXhs?.finish(RunStatus.CANCELLED, reason)
         interruptedPages?.finish(RunStatus.CANCELLED, reason)
@@ -487,31 +482,6 @@ class GuiControlService : AccessibilityService() {
         val display = backgroundDisplay ?: return windows
         check(display.connected) { "后台屏助手已断开" }
         return windowsOnAllDisplays.get(display.id).orEmpty()
-    }
-
-    private var wechatWindowReady = false
-    internal fun wechatWindow(request: GuiControlRequest): AccessibilityWindowInfo {
-        check(activeRequest === request && request.task == GuiControlTask.Wechat && backgroundDisplay != null) {
-            "微信采集会话已停止"
-        }
-        MikaAppAccess.requireAllowed(this, request.target)
-        return currentWindow(allowInputMethod = true)
-    }
-
-    internal suspend fun wechatSwipe(request: GuiControlRequest, id: Int, bounds: Rect, path: Path, duration: Long): Boolean {
-        check(wechatWindow(request).id == id)
-        return dispatchCollectionGesture(id, bounds, path, duration)
-    }
-
-    internal fun wechatBack(request: GuiControlRequest): Boolean {
-        wechatWindow(request)
-        return backgroundDisplay?.pressKey(android.view.KeyEvent.KEYCODE_BACK) == true
-    }
-
-    internal fun consumeWechatAction(request: GuiControlRequest) {
-        wechatWindow(request)
-        checkNotNull(grant).consume(SystemClock.elapsedRealtime(), request.target,
-            !getSystemService(KeyguardManager::class.java).isKeyguardLocked, 1)
     }
 
     private fun targetWindow(windows: List<AccessibilityWindowInfo>, target: String): AccessibilityWindowInfo? {
@@ -590,11 +560,7 @@ class GuiControlService : AccessibilityService() {
         if (display != null && Build.VERSION.SDK_INT >= 34) {
             val card = checkNotNull(displayCard)
             panel = card
-            when {
-                weibo != null -> startWeiboSteps(weibo, card.status)
-                xhs != null -> startXhsSteps(xhs, card.status)
-                mika != null -> startMikaExecution(mika, card.status)
-            }
+            if (mika != null) startMikaExecution(mika, card.status)
             return
         }
         val style = if (weibo == null && xhs == null && pages == null && mika == null) null else GuiCollectionStyle(this)
@@ -683,8 +649,6 @@ class GuiControlService : AccessibilityService() {
         panel = layout
         pages?.advance(pages.plan.read, "已打开目标应用，等待手动定位页面")
         lastStatus=if (collectOnly) "本机采集会话进行中：$targetLabel" else "手动控制进行中：$targetLabel"
-        if (weibo != null && Build.VERSION.SDK_INT >= 34) startWeiboSteps(weibo, status)
-        if (xhs != null && Build.VERSION.SDK_INT >= 34) startXhsSteps(xhs, status)
         if (mika != null && Build.VERSION.SDK_INT >= 34) {
             startMikaExecution(mika, status)
         }
@@ -692,23 +656,15 @@ class GuiControlService : AccessibilityService() {
 
     @RequiresApi(34)
     private fun startMikaExecution(mika: MikaPhoneRun, status: TextView) {
+        when (val action = mika.publicAction) {
+            is PublicWorkflowAction.Board -> return startWeiboSteps(action.run, status)
+            is PublicWorkflowAction.Notes -> return startXhsSteps(action.run, status)
+            null -> Unit
+        }
         collectionJob = collectionScope.launch {
             if (mika.openOnly) {
                 // showPanelIfReady already checked the approved target window on this display.
                 mika.complete("success", "已在虚拟屏打开 $targetLabel")
-            } else if (mika.weiboQuery != null) {
-                val port = MikaScreenPort(this@GuiControlService, mika, checkNotNull(grant).target, targetLabel)
-                try {
-                    val display = checkNotNull(backgroundDisplay)
-                    check(mikaWindow(mika).displayId == display.id && display.id > 0)
-                    mika.recordDispatch("weibo_search_window", display.id, true)
-                    val message = WeiboChatSearch.read(checkNotNull(mika.weiboQuery), port, mika::report, mika.onEvidence, mika.excerptReader())
-                    mika.complete("success", message)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    mika.complete("failed", failure.message ?: "未能读取微博搜索结果")
-                }
             } else if (mika.workflowAction != null) {
                 try {
                     val port = MikaScreenPort(this@GuiControlService, mika, checkNotNull(grant).target, targetLabel)
@@ -719,8 +675,17 @@ class GuiControlService : AccessibilityService() {
                 } catch (failure: Exception) {
                     mika.complete(if (failure is CollectionDeclined) "cancelled" else "failed", failure.message ?: "工作流界面动作失败")
                 }
-            } else mika.execute(MikaScreenPort(this@GuiControlService, mika, checkNotNull(grant).target, targetLabel), checkNotNull(grant).target) {
-                status.text = it
+            } else {
+                val flag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
+                val enableEditor = serviceInfo.flags and flag == 0
+                try {
+                    if (enableEditor) serviceInfo = serviceInfo.apply { flags = flags or flag }
+                    mika.execute(MikaScreenPort(this@GuiControlService, mika, checkNotNull(grant).target, targetLabel), checkNotNull(grant).target) {
+                        status.text = it
+                    }
+                } finally {
+                    if (enableEditor) serviceInfo = serviceInfo.apply { flags = flags and flag.inv() }
+                }
             }
             if (mikaRun === mika) stop("Mika 手机任务已结束")
         }
@@ -769,6 +734,72 @@ class GuiControlService : AccessibilityService() {
         val accepted = withContext(Dispatchers.IO) { runCatching { display.pressKey(keyCode) }.getOrDefault(false) }
         run.recordDispatch("key_$keyCode", window.displayId, accepted)
         return if (accepted) ActionResult.Ok() else ActionResult.Failed("key_rejected")
+    }
+
+    /** Fallback for apps which expose a real editor but no editable accessibility node. */
+    @RequiresApi(34)
+    internal suspend fun typeInFocusedEditor(run: MikaPhoneRun, windowId: Int, value: String): ActionResult {
+        val target = checkNotNull(grant).target
+        val window = mikaWindow(run)
+        check(window.id == windowId && window.displayId == backgroundDisplay?.id)
+        val ime = withTimeoutOrNull(1600) {
+            while (inputMethod?.currentInputEditorInfo?.packageName != target || inputMethod?.currentInputConnection == null) delay(80)
+            inputMethod
+        } ?: return ActionResult.Failed("no_focused_editor")
+        val editor = ime.currentInputEditorInfo ?: return ActionResult.Failed("no_focused_editor")
+        val connection = ime.currentInputConnection ?: return ActionResult.Failed("no_focused_editor")
+        val type = editor.inputType
+        if (type and android.text.InputType.TYPE_MASK_CLASS != android.text.InputType.TYPE_CLASS_TEXT ||
+            type and android.text.InputType.TYPE_MASK_VARIATION in setOf(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+            return ActionResult.Failed("protected_or_non_text_editor")
+        val content = connection.getSurroundingText(1000, 1000, 0) ?: return ActionResult.Failed("editor_unavailable")
+        if (content.text.toString() == value) return ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
+        if (content.offset != 0 || content.text.length >= 1000) return ActionResult.Failed("editor_unavailable")
+        if (content.text.isNotEmpty()) connection.setSelection(0, content.text.length)
+        if (ime.currentInputEditorInfo?.packageName != target || mikaWindow(run).id != windowId) return ActionResult.Failed("stale_snapshot")
+        connection.commitText(value, 1, null)
+        run.recordDispatch("focused_editor_commit", window.displayId, true)
+        val verified = withTimeoutOrNull(1200) {
+            while (connection.getSurroundingText(value.length + 1, value.length + 1, 0)?.text?.toString() != value) delay(80)
+            true
+        }
+        return if (verified == true) ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH) else ActionResult.Failed("text_not_verified_inspect_before_retry")
+    }
+
+    /** A coordinate-anchored type action may use standard paste on its own virtual display. */
+    internal suspend fun pasteOnTaskDisplay(run: MikaPhoneRun, windowId: Int, value: String): ActionResult {
+        val display = backgroundDisplay ?: return ActionResult.Failed("no_task_display")
+        val window = mikaWindow(run)
+        if (window.id != windowId || window.displayId != display.id || !MikaInput.allowed(run.goal, value))
+            return ActionResult.Failed("stale_snapshot")
+        if (!withContext(Dispatchers.IO) { display.selectEditorText() } || mikaWindow(run).id != windowId)
+            return ActionResult.Failed("editor_selection_failed")
+        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("ClawMate 输入", value))
+        return mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_PASTE)
+    }
+
+    /** Read back the selected text only in the task's focused editor. Never persist clipboard contents. */
+    internal suspend fun editorMatches(run: MikaPhoneRun, windowId: Int, expected: String): Boolean {
+        val display = backgroundDisplay ?: return false
+        val window = mikaWindow(run)
+        if (window.id != windowId || window.displayId != display.id) return false
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val nonce = "ClawMate-" + java.util.UUID.randomUUID()
+        if (!withContext(Dispatchers.IO) { display.selectEditorText() } || mikaWindow(run).id != windowId) return false
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(nonce, ""))
+        return try {
+            if (mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_COPY) !is ActionResult.Ok) return false
+            withTimeoutOrNull(850) {
+                while (clipboard.primaryClipDescription?.label?.toString() == nonce) delay(40)
+                val copied = clipboard.primaryClip
+                copied != null && copied.itemCount == 1 && copied.getItemAt(0).text?.toString() == expected &&
+                    mikaWindow(run).id == windowId
+            } == true
+        } finally {
+            if (mikaWindow(run).id == windowId) mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+            if (clipboard.primaryClipDescription?.label?.toString() == nonce) clipboard.clearPrimaryClip()
+        }
     }
 
     internal fun mikaAction(run: MikaPhoneRun, windowId: Int, node: AccessibilityNodeInfo?, action: Int,
@@ -836,6 +867,12 @@ class GuiControlService : AccessibilityService() {
         }
         val output = CompletableDeferred<T?>()
         val windowId = window.id
+        if (display == null) {
+            val remaining = lastWindowScreenshotAt + 450 - SystemClock.elapsedRealtime()
+            if (remaining > 0) delay(remaining)
+            if (mikaWindow(run).id != expectedWindow) return@withContext null
+            lastWindowScreenshotAt = SystemClock.elapsedRealtime()
+        }
         takeScreenshotOfWindow(windowId, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 if (!output.isActive) {
@@ -847,7 +884,7 @@ class GuiControlService : AccessibilityService() {
                 }.getOrNull())
             }
 
-            override fun onFailure(@Suppress("UNUSED_PARAMETER") errorCode: Int) {
+            override fun onFailure(errorCode: Int) {
                 output.complete(null)
             }
         })
@@ -1138,9 +1175,8 @@ class GuiControlService : AccessibilityService() {
                             val record = GuiCollection(XhsGuiWorkflow.PACKAGE, "${XhsGuiWorkflow.LABEL} · ${run.keyword}",
                                 System.currentTimeMillis(), if (run.collection.results.autoSave) excerpts.filter(dated::contains) else excerpts.toList(),
                                 partial = true, pages = pages, reviewDay = run.collection.results.review?.day?.toString().orEmpty())
-                            status.text = if (run.collection.results.autoSave) "正在保存" else "等待核对与保存"
-                            val saved = showCollectionPreview(record, "搜索关键词：${run.keyword}", turn, id, bounds,
-                                brandedTitle = "小红书公开笔记预览")
+                            status.text = "正在保存"
+                            val saved = saveCollection(record, turn, id, bounds)
                             if (saved) run.finish(RunStatus.SUCCESS, "已保存 ${excerpts.size} 条小红书公开笔记摘录", record.lines.joinToString("\n"))
                             else run.finish(RunStatus.CANCELLED, "已取消预览，未保存小红书记录")
                             stop("小红书 AI 采集已结束")
@@ -1181,7 +1217,7 @@ class GuiControlService : AccessibilityService() {
                         WeiboGuiWorkflow.OPEN -> "正在打开微博榜单"
                         WeiboGuiWorkflow.SELECT -> "正在切换到公开热搜"
                         WeiboGuiWorkflow.READ -> "正在读取公开主榜"
-                        WeiboGuiWorkflow.PREVIEW -> if (run.collection.results.autoSave) "正在保存" else "等待核对与保存"
+                        WeiboGuiWorkflow.PREVIEW -> "正在保存"
                         else -> "等待页面加载"
                     }
                     collectionWindow(id, bounds)
@@ -1218,8 +1254,7 @@ class GuiControlService : AccessibilityService() {
                             "读取 ${collected.lines.size} 条微博热搜"
                         }
                         WeiboGuiWorkflow.PREVIEW -> {
-                            val saved = showCollectionPreview(checkNotNull(record), "热度按微博显示保存。缺失或有冲突的名次留空。",
-                                turn, id, bounds)
+                            val saved = saveCollection(checkNotNull(record), turn, id, bounds)
                             if (!saved) {
                                 run.finish(RunStatus.CANCELLED, "已取消预览，未保存微博采集记录")
                                 stop("已取消微博采集")
@@ -1460,8 +1495,7 @@ class GuiControlService : AccessibilityService() {
                     return@launch
                 }
                 run?.readyToPreview("已读取 ${record.pages} 页、${record.lines.size} 条可见文字")
-                val title = if (run?.plan?.prompt != null) "模型采集预览" else null
-                showCollectionPreview(record, end, turn, windowId, bounds, brandedTitle = title) { saved ->
+                saveCollection(record, turn, windowId, bounds) { saved ->
                     if (run != null && turn == epoch) {
                         val message = if (saved) "已保存 ${record.lines.size} 条文字到本机采集记录" else "已取消预览，未保存采集内容"
                         run.finish(if (saved) RunStatus.SUCCESS else RunStatus.CANCELLED, message)
@@ -1539,7 +1573,7 @@ class GuiControlService : AccessibilityService() {
 
     /**
      * 用 Mika 内核的 `phone_collect` 读取当前页及后续页：
-     * 同一套工具、同一套去重与停止条件，结果先在本机预览，确认后写入本机采集记录。
+     * 同一套工具、同一套去重与停止条件，结果写入本机采集记录。
      */
     private fun collectWithMika(maxPages: Int, direction: CollectionDirection, run: PageGuiRun?, status: TextView?) {
         check(Build.VERSION.SDK_INT >= 34 && collectOnly)
@@ -1576,7 +1610,7 @@ class GuiControlService : AccessibilityService() {
                 )
                 status?.text = "Mika 已读 ${record.pages} 页 · ${lines.size} 条"
                 run?.readyToPreview("已读 ${record.pages} 页、${lines.size} 条")
-                showCollectionPreview(record, "Mika 采集 · ${collected.stoppedBecause}", turn, windowId, bounds) { saved ->
+                saveCollection(record, turn, windowId, bounds) { saved ->
                     if (saved) {
                         runCatching {
                             MikaRunLog.append(this@GuiControlService, MikaRunLog.record(
@@ -1775,12 +1809,11 @@ class GuiControlService : AccessibilityService() {
         }
     }
 
-    private suspend fun showCollectionPreview(record: GuiCollection, end: String?, turn: Int, windowId: Int, bounds: Rect,
-        brandedTitle: String? = if (record.weibo == null) null else "微博热搜预览",
+    private suspend fun saveCollection(record: GuiCollection, turn: Int, windowId: Int, bounds: Rect,
         onDismiss: (Boolean) -> Unit = {},
     ): Boolean {
         val results = weiboRun?.collection?.results ?: xhsRun?.collection?.results ?: CollectionResults()
-        val saved = results.save(this, record, brandedTitle, end) {
+        val saved = results.save(this, record) {
             check(turn == epoch) { "采集会话已结束" }
             collectionWindow(windowId, bounds)
         }

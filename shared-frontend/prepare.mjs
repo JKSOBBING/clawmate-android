@@ -69,6 +69,24 @@ const androidWorkflowFallbacks = [
 ].map(({ id, raw }) => `    if (taskId === '${id}') { return ${JSON.stringify(raw)}; }`).join('\n');
 const legacyChatSteps = pageTemplates.filter(({ legacySteps }) => legacySteps !== null)
   .map(({ id, legacySteps }) => `    if (taskId === '${id}') { return ${JSON.stringify(JSON.stringify(legacySteps))}; }`).join('\n');
+const previousChatPageLimitSteps = pageTemplates.filter(({ previousPageLimitSteps }) => previousPageLimitSteps !== undefined)
+  .map(({ id, previousPageLimitSteps }) => `    if (taskId === '${id}') { return ${JSON.stringify(JSON.stringify(previousPageLimitSteps))}; }`).join('\n');
+const fixedRecentSteps = pageTemplates.find(({ id }) => id === 'default_weixin_chat').fixedSwipeSteps;
+const previousRecentSteps = structuredClone(fixedRecentSteps);
+const blockingRecentSteps = JSON.parse(JSON.stringify(previousRecentSteps));
+blockingRecentSteps[1].steps[1].inputs.blocking = true;
+blockingRecentSteps[1].steps[1].inputs.json_schema = { summary: { type: 'string' } };
+previousRecentSteps[1].times = 5;
+delete previousRecentSteps[1].steps[1].inputs.blocking;
+delete previousRecentSteps[1].steps[1].inputs.json_schema;
+const fixedTodaySteps = pageTemplates.find(({ id }) => id === 'default_weixin_today_chat').fixedSwipeSteps;
+const previousTodaySteps = structuredClone(fixedTodaySteps);
+const oldCapture = previousTodaySteps[1];
+oldCapture.max_times = 5;
+delete oldCapture.steps[1].inputs.json_schema.continue_history;
+for (const condition of [oldCapture.break_if, oldCapture.steps[2].condition]) {
+  condition.left = '${steps.2.output.structured_output.contains_today_chat}';
+}
 for (const item of ['hvigorfile.ts', 'oh-package.json5', 'entry/oh-package.json5', 'entry/hvigorfile.ts', 'entry/src/main/module.json5']) {
   fs.copyFileSync(path.join(template, item), checkedPath(repo, '.arkui-x-validation/application/project/' + item));
 }
@@ -100,6 +118,11 @@ const overlay = (name, value) => {
   fs.writeFileSync(file, value);
 };
 // Keep the pinned Harmony collection and pagination rules; Android supplies the visible window.
+const structuredRecovery = 'utils/WorkflowStructuredRecovery.ets';
+overlay(structuredRecovery, applyPatches(read(structuredRecovery), [
+  ["import { JSON as ArkJSON } from '@kit.ArkTS';", ''],
+  ['ArkJSON.parse(', 'JSON.parse(', { all: true, expected: 2 }]
+]));
 const wechatCollector = 'utils/wechat/PhoneWechatAutoSummaryClient.ets';
 overlay(wechatCollector, applyPatches(read(wechatCollector), [
   ["import { JSON as ArkJSON } from '@kit.ArkTS';", ''],
@@ -118,9 +141,9 @@ overlay(wechatParser, applyPatches(read(wechatParser), [
 const wechatTypes = 'utils/wechat/WechatAutoSummaryTypes.ets';
 overlay(wechatTypes, replaceChecked(read(wechatTypes), '  history_mode?: string;\n}', '  history_mode?: string;\n  collection_stop_reason?: string;\n  coverage_complete?: boolean;\n}'));
 overlay('utils/WorkflowTypes.ets', replaceChecked(read('utils/WorkflowTypes.ets'), '  action?: string;\n  x?: number;',
-  '  action?: string;\n  item_limit?: number;\n  page_limit?: number;\n  ready_text?: string;\n  target_text?: string;\n  x?: number;'));
+  '  action?: string;\n  item_limit?: number;\n  page_limit?: number;\n  ready_text?: string;\n  target_text?: string;\n  duration_ms?: number;\n  swipe_basis?: string;\n  x?: number;'));
 overlay('utils/WorkflowStorage.ets', applyPatches(read('utils/WorkflowStorage.ets'), [
-  ["import { AppLogger }", "import { DataManagerStorage } from '../datamanager/DataManagerStorage';\nimport { AppLogger }"],
+  ["import { AppLogger }", "import { DataManagerStorage } from '../datamanager/DataManagerStorage';\nimport { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';\nimport { AppLogger }"],
   ["  {\n    id: 'default_xiaohongshu_history',", `  {
     id: 'default_xhs_public_notes',
     sceneId: 5,
@@ -140,20 +163,73 @@ ${legacyChatSteps}
     return '';
   }
 
-  private static migrateLegacyChatWorkflow(taskId: string, raw: string): string {
+  private static previousChatPageLimitSteps(taskId: string): string {
+${previousChatPageLimitSteps}
+    return '';
+  }
+
+  private static migrateLegacyChatWorkflow(taskId: string, raw: string, includeOlder: boolean = true): string {
     let original = WorkflowStorage.legacyChatSteps(taskId);
     if (original.length === 0) { return ''; }
     try {
       let stored = WorkflowStorage.validateWorkflowJson(raw, false);
+      WorkflowSwipeConfig.clearSavedValues(stored.steps);
       let steps = stringifyJsonCompat(stored.steps as Object);
-      if (steps !== original) {
+      let current = WorkflowStorage.validateWorkflowJson(WorkflowStorage.androidWorkflowFallback(taskId));
+      let currentSteps = stringifyJsonCompat(current.steps as Object);
+      if (steps === currentSteps || stored.steps.length === 0) { return ''; }
+      // The graphical editor makes these two default values explicit when saving a contact.
+      let open = stored.steps[0];
+      if (open.name === undefined) { open.name = ''; }
+      if (open.on_error === undefined) { open.on_error = 'stop'; }
+      let editorSteps = stringifyJsonCompat(stored.steps as Object);
+      if (editorSteps === WorkflowStorage.previousChatPageLimitSteps(taskId)) {
+        let saved = WorkflowStorage.validateWorkflowJson(raw, false);
+        saved.steps[0] = open;
+        let loop = saved.steps[1];
+        let currentLoop = current.steps[1];
+        loop.times = currentLoop.times;
+        loop.max_times = currentLoop.max_times;
+        if (loop.steps && currentLoop.steps) { loop.steps[2].condition = currentLoop.steps[2].condition; }
+        if (saved.metadata?.description === '收集指定微信用户近3页的聊天记录') {
+          saved.metadata.description = current.metadata?.description;
+        }
+        return stringifyJsonCompat(saved as Object, 2);
+      }
+      if (!includeOlder) { return ''; }
+      let fixedSwipe = taskId === 'default_weixin_chat' ? ${JSON.stringify(JSON.stringify(fixedRecentSteps))} :
+        ${JSON.stringify(JSON.stringify(fixedTodaySteps))};
+      let priorRecent = taskId === 'default_weixin_chat' ? ${JSON.stringify(JSON.stringify(previousRecentSteps))} : '';
+      let blockingRecent = taskId === 'default_weixin_chat' ? ${JSON.stringify(JSON.stringify(blockingRecentSteps))} : '';
+      let priorToday = taskId === 'default_weixin_today_chat' ? ${JSON.stringify(JSON.stringify(previousTodaySteps))} : '';
+      if (steps !== original && editorSteps !== fixedSwipe && editorSteps !== priorRecent &&
+        editorSteps !== blockingRecent && editorSteps !== priorToday && editorSteps !== currentSteps) {
         // Contact-only edits in the pre-Android upstream defaults have these exact step digests.
         let digest = taskId === 'default_weixin_chat' ? '3b9f1dfb8052fedc6051e09e3bb6586561e97c01f402c7234b257dde1b0eabe3' : '7f160813b6c9e58c3b0afb759f3094b24a83b4de042b131423156e68d496c3d5';
         if (new DataManagerStorage().sha256Text(steps) !== digest) { return ''; }
       }
-      stored.steps = WorkflowStorage.validateWorkflowJson(WorkflowStorage.androidWorkflowFallback(taskId)).steps;
+      stored.steps = current.steps;
+      if (stored.metadata?.description === '收集指定微信用户近3页的聊天记录') {
+        stored.metadata.description = current.metadata?.description;
+      }
       return stringifyJsonCompat(stored as Object, 2);
     } catch (error) { return ''; }
+  }
+
+  private static prepareSwipeJson(raw: string, workflow: WorkflowDefinition): string {
+    return WorkflowSwipeConfig.prepare(workflow) ? stringifyJsonCompat(workflow as Object, 2) : raw;
+  }
+
+  private static defaultWithSavedSwipes(template: string, saved: string): string {
+    if (!saved.includes('"swipe_basis"') || !template.includes('"swipe"')) { return template; }
+    try {
+      let workflow = WorkflowStorage.validateWorkflowJson(saved);
+      WorkflowSwipeConfig.clearSavedValues(workflow.steps);
+      if (stringifyJsonCompat(workflow as Object) === stringifyJsonCompat(WorkflowStorage.validateWorkflowJson(template) as Object)) {
+        return saved;
+      }
+    } catch (error) { }
+    return template;
   }
 
   private static defaultWorkflowJsonForConfig(filesDir: string, config: DefaultWorkflowConfig): string {`],
@@ -164,14 +240,56 @@ ${legacyChatSteps}
       try {
         let path = WorkflowStorage.configPath(filesDir, config.fileName);`],
   ['    let userModified = storedTask.isUserModified === true;', `    let userModified = storedTask.isUserModified === true;
-    let migratedChat = userModified ? WorkflowStorage.migrateLegacyChatWorkflow(defaultTask.id, storedTask.workflowJson) : '';`],
+    let migratedChat = WorkflowStorage.migrateLegacyChatWorkflow(defaultTask.id, storedTask.workflowJson, userModified);`],
   ['workflowJson: userModified ? WorkflowStorage.nonEmptyOrDefault(storedTask.workflowJson, defaultTask.workflowJson) :',
     'workflowJson: migratedChat.length > 0 ? migratedChat : userModified ? WorkflowStorage.nonEmptyOrDefault(storedTask.workflowJson, defaultTask.workflowJson) :'],
-  ['      let rawJson = WorkflowStorage.readText(WorkflowStorage.configPath(filesDir, task.configFileName));\n      let workflow =',
-    `      let currentJson = WorkflowStorage.readText(WorkflowStorage.configPath(filesDir, task.configFileName));
-      let migratedChat = WorkflowStorage.migrateLegacyChatWorkflow(task.id, currentJson);
-      let rawJson = migratedChat.length > 0 ? migratedChat : currentJson;
-      let workflow =`],
+  ['        defaultTask.workflowJson,\n      lastStatus:',
+    '        WorkflowStorage.defaultWithSavedSwipes(defaultTask.workflowJson, storedTask.workflowJson),\n      lastStatus:'],
+  [
+    `    if (WorkflowStorage.isCodeDefinedDefaultTaskId(task.id) && task.isUserModified !== true) {
+      return task;
+    }
+    if (task.configFileName.length === 0) {
+      return task;
+    }
+    try {
+      let rawJson = WorkflowStorage.readText(WorkflowStorage.configPath(filesDir, task.configFileName));
+      let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
+      let title = WorkflowStorage.titleForWorkflow(workflow);
+      let source = WorkflowStorage.sourceForWorkflow(workflow);`,
+    `    let usesIndex = (WorkflowStorage.isCodeDefinedDefaultTaskId(task.id) && task.isUserModified !== true) ||
+      task.configFileName.length === 0;
+    try {
+      let currentJson = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
+      let rawJson = WorkflowStorage.migrateLegacyChatWorkflow(task.id, currentJson) || currentJson;
+      let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
+      rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow);
+      let title = usesIndex ? task.title : WorkflowStorage.titleForWorkflow(workflow);
+      let source = usesIndex ? task.source : WorkflowStorage.sourceForWorkflow(workflow);`
+  ],
+  ['let syncedRecovered = WorkflowStorage.syncCodeDefinedDefaultTasks(filesDir, recovered);',
+    `let syncedRecovered = WorkflowStorage.syncTasksFromConfigFiles(filesDir,
+            WorkflowStorage.syncCodeDefinedDefaultTasks(filesDir, recovered));`, { all: true, expected: 2 }],
+  ['let task = WorkflowStorage.createTaskFromJson(filesDir, sceneId, rawJson, taskId);',
+    'let task = WorkflowStorage.createTaskFromJson(filesDir, sceneId, rawJson, taskId, false);'],
+  [`filesDir: string, sceneId: number, rawJson: string, existingId?: string): WorkflowTask {
+    let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);`,
+    `filesDir: string, sceneId: number, rawJson: string, existingId?: string, prepareSwipes: boolean = true): WorkflowTask {
+    let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
+    if (prepareSwipes) { rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow); }`],
+  ['static createDefaultTasks(filesDir: string): WorkflowTask[] {',
+    'static createDefaultTasks(filesDir: string, prepareSwipes: boolean = true): WorkflowTask[] {'],
+  ['WorkflowStorage.defaultWorkflowJsonForConfig(filesDir, config), config.id));',
+    'WorkflowStorage.defaultWorkflowJsonForConfig(filesDir, config), config.id, prepareSwipes));'],
+  ['let defaults = WorkflowStorage.createDefaultTasks(filesDir);\n    let deletedDefaults',
+    'let defaults = WorkflowStorage.createDefaultTasks(filesDir, false);\n    let deletedDefaults'],
+  ['let defaults = WorkflowStorage.createDefaultTasks(filesDir);\n    for (let i = 0; i < defaults.length; i++)',
+    'let defaults = WorkflowStorage.createDefaultTasks(filesDir, false);\n    for (let i = 0; i < defaults.length; i++)'],
+  ['      return WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);\n    }\n    return task;',
+    `      task = WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);
+    }
+    task.workflowJson = WorkflowStorage.prepareSwipeJson(task.workflowJson, WorkflowStorage.validateWorkflowJson(task.workflowJson, false));
+    return task;`],
   [/  static defaultWeixinWorkflow\(\): string \{[^]*?\n  \}/,
     "  static defaultWeixinWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weixin_chat'); }"],
   [/  static defaultWeixinTodayWorkflow\(\): string \{[^]*?\n  \}/,
@@ -181,6 +299,8 @@ ${legacyChatSteps}
   ["stepType === 'loop' || stepType === 'if';", "stepType === 'loop' || stepType === 'if' || stepType === 'android_accessibility';"],
   ['      title: WorkflowStorage.nonEmptyOrDefault(storedTask.title, defaultTask.title),\n      source: WorkflowStorage.nonEmptyOrDefault(storedTask.source, defaultTask.source),',
     `      title: defaultTask.id === 'default_weibo_hot_search' && !userModified ? defaultTask.title :
+        defaultTask.id === 'default_weixin_chat' && storedTask.title === '收集指定微信用户近3页的聊天记录' &&
+          (!userModified || migratedChat.length > 0) ? defaultTask.title :
         WorkflowStorage.nonEmptyOrDefault(storedTask.title, defaultTask.title),
       source: defaultTask.id === 'default_weibo_hot_search' && !userModified ? defaultTask.source :
         WorkflowStorage.nonEmptyOrDefault(storedTask.source, defaultTask.source),`]
@@ -213,8 +333,8 @@ avatarService = replaceChecked(avatarService, /  private async encodeReferencePh
 overlay('datamanager/avatar/AvatarService.ets', avatarService);
 // Keep the native setup reason with its originating receipt across chat reloads and UI copies.
 overlay('pages/chat/ChatSessionTypes.ets', applyPatches(read('pages/chat/ChatSessionTypes.ets'), [
-  ['export interface ChatMessage {', 'export interface ChatMessage {\n  readEvidence?: string;\n  setupIssue?: string;'],
-  ['        trace: message.trace.slice(),', '        readEvidence: message.readEvidence,\n        setupIssue: message.setupIssue,\n        trace: message.trace.slice(),', { all: true, expected: 2 }]
+  ['export interface ChatMessage {', 'export interface ChatMessage {\n  readEvidence?: string;\n  setupIssue?: string;\n  codexRunIds?: string[];'],
+  ['        trace: message.trace.slice(),', '        readEvidence: message.readEvidence,\n        setupIssue: message.setupIssue,\n        codexRunIds: message.codexRunIds?.slice(),\n        trace: message.trace.slice(),', { all: true, expected: 2 }]
 ]));
 overlay('utils/ChatSessionStorage.ets', applyPatches(read('utils/ChatSessionStorage.ets'), [
   ["import fs from", "import { MemoryChangeJournal } from '../datamanager/MemoryChangeJournal';\nimport { DataManagerStorage } from '../datamanager/DataManagerStorage';\nimport fs from"],
@@ -222,12 +342,24 @@ overlay('utils/ChatSessionStorage.ets', applyPatches(read('utils/ChatSessionStor
     "static saveSession(filesDir: string, session: ChatSessionRecord): void {\n    new MemoryChangeJournal(filesDir, new DataManagerStorage()).mark('chat', session.id);"],
   ['static deleteSession(filesDir: string, sessionId: string): boolean {',
     "static deleteSession(filesDir: string, sessionId: string): boolean {\n    new MemoryChangeJournal(filesDir, new DataManagerStorage()).mark('chat', sessionId);"],
-  ['        content: visibleContent,', '        content: visibleContent,\n        readEvidence: message.readEvidence,\n        setupIssue: message.setupIssue,']
+  ['        content: visibleContent,', '        content: visibleContent,\n        readEvidence: message.readEvidence,\n        setupIssue: message.setupIssue,'],
+  ['      let voiceMetadata = chatMessageVoiceMetadataForStorage(message);', `      if (Array.isArray(message.codexRunIds)) {
+        const valid = message.codexRunIds.filter((id: string): boolean => typeof id === 'string' && /^[a-zA-Z0-9-]{32,36}$/.test(id));
+        if (valid.length > 0) { normalizedMessage.codexRunIds = Array.from(new Set<string>(valid)).slice(0, 8); }
+      }
+      let voiceMetadata = chatMessageVoiceMetadataForStorage(message);`]
 ]));
 overlay('pages/chat/ChatMessageUiModel.ets', applyPatches(read('pages/chat/ChatMessageUiModel.ets'), [
-  ['export class ChatMessageDetailUiModel {', "export class ChatMessageDetailUiModel {\n  readEvidence: string = '';\n  setupIssue: string = '';"],
-  ['    if (this.content !== message.content)', "    this.readEvidence = message.readEvidence || '';\n    this.setupIssue = message.setupIssue || '';\n    if (this.content !== message.content)"],
-  ['      content: this.detail.content,', '      content: this.detail.content,\n      readEvidence: this.detail.readEvidence,\n      setupIssue: this.detail.setupIssue,']
+  ['export class ChatMessageDetailUiModel {', "export class ChatMessageDetailUiModel {\n  readEvidence: string = '';\n  setupIssue: string = '';\n  codexRunIds: string[] = [];"],
+  ['    if (this.content !== message.content)', `    this.readEvidence = message.readEvidence || '';
+    this.setupIssue = message.setupIssue || '';
+    const codexRunIds = message.codexRunIds || [];
+    if (this.codexRunIds.length !== codexRunIds.length ||
+      this.codexRunIds.some((id: string, index: number): boolean => id !== codexRunIds[index])) {
+      this.codexRunIds = codexRunIds.slice();
+    }
+    if (this.content !== message.content)`],
+  ['      content: this.detail.content,', '      content: this.detail.content,\n      readEvidence: this.detail.readEvidence,\n      setupIssue: this.detail.setupIssue,\n      codexRunIds: this.detail.codexRunIds.slice(),']
 ]));
 let messageList = replaceChecked(read('pages/chat/ChatMessageList.ets'), "import { pasteboard } from '@kit.BasicServicesKit';",
   "import { pasteboard } from '../../platform/Pasteboard';\nimport { PhoneSetupActions } from './PhoneSetupActions';\nimport { PhoneReadEvidence } from './PhoneReadEvidence';");
@@ -236,6 +368,33 @@ messageList = applyPatches(messageList, [
     '$1\n  onPhoneSetup: (id: string, retry: boolean) => void = () => {};', { expected: 5 }],
   [/((?:ChatMessageRow|ChatMessageContentBlock|ChatMessageBubbleBody|ChatBubbleView)\(\{\n)( +)message: /g,
     '$1$2onPhoneSetup: this.onPhoneSetup,\n$2message: ', { expected: 5 }],
+  ["import { PhoneReadEvidence } from './PhoneReadEvidence';", "import { PhoneReadEvidence } from './PhoneReadEvidence';\nimport { CodexChatRunCard } from '../codex/CodexChatRunCard';"],
+  [/(struct (?:ChatMessageList|ChatMessageRow|ChatMessageContentBlock) \{)/g,
+    "$1\n  @Prop codexSessionId: string = '';", { expected: 3 }],
+  [/((?:ChatMessageRow|ChatMessageContentBlock)\(\{\n)( +)onPhoneSetup: /g,
+    '$1$2codexSessionId: this.codexSessionId,\n$2onPhoneSetup: ', { expected: 3 }],
+  ['    }\n    .width(MESSAGE_BUBBLE_WIDTH)\n  }\n}\n\n@Component\nstruct ChatMessageRow', `      ChatCodexResults({ detail: this.message.detail, sessionId: this.codexSessionId })
+    }
+    .width(MESSAGE_BUBBLE_WIDTH)
+  }
+}
+
+@Component
+struct ChatCodexResults {
+  @ObjectLink detail: ChatMessageDetailUiModel;
+  @Prop sessionId: string = '';
+
+  build() {
+    if (this.sessionId) {
+      ForEach(this.detail.codexRunIds, (runId: string): void => {
+        CodexChatRunCard({ runId: runId, sessionId: this.sessionId })
+      }, (runId: string): string => this.sessionId + '/' + runId)
+    }
+  }
+}
+
+@Component
+struct ChatMessageRow`],
   ['      ChatMarkdownContentView({ detail: this.message.detail, role: this.role })',
     '      ChatMarkdownContentView({ detail: this.message.detail, role: this.role })\n      PhoneReadEvidence({ detail: this.message.detail })\n      PhoneSetupActions({ detail: this.message.detail, messageId: this.messageId, onAction: this.onPhoneSetup })'],
   ["return '上下文';", "return messageId.startsWith('assistant-') ? '回复状态' : '上下文';"],
@@ -513,6 +672,28 @@ let collectionSources = applyPatches(read('pages/collection/CollectionPage.ets')
     "        PersonalSourceEntry({ kind: 'calendar', target: 'pages/settings/CalendarSourcesPage' })\n        CollectionFormDivider()\n        PersonalSourceEntry({ kind: 'mail', target: 'pages/settings/MailSourcesPage' })"]
 ]);
 collectionSources = applyPatches(collectionSources, [
+  ["import { PersonalInfoSection }", "import { CollectionGroupSelection } from './CollectionGroupSelection';\nimport { PersonalInfoSection }"],
+  ['  @State private groupPageIndex:', '  @State private byCaptureDate: boolean = false;\n  @State private groupPageIndex:'],
+  ['  @Builder RecordsSection()', `  @Builder GroupMode(label: string, byDate: boolean) {
+    Button(label).height(36).fontSize(14).padding({ left: 12, right: 12 })
+      .backgroundColor(byDate === this.byCaptureDate ? $r('app.color.ui_soft_purple') : Color.Transparent)
+      .fontColor(byDate === this.byCaptureDate ? $r('app.color.ui_accent_purple') : $r('app.color.ui_text_secondary'))
+      .accessibilityText(label + (byDate === this.byCaptureDate ? '，已选中' : ''))
+      .onClick((): void => { this.byCaptureDate = byDate; this.groupPageIndex = 0; })
+  }
+
+  @Builder RecordsSection()`],
+  ["        Text('从记录中整理').fontSize(14).fontWeight(FontWeight.Medium)\n          .fontColor($r('app.color.ui_text_secondary')).layoutWeight(1)", `        if (this.currentView().dateGroups !== undefined) {
+          this.GroupMode('按话题', false)
+          this.GroupMode('按日期', true)
+          Blank()
+        } else {
+          Text('从记录中整理').fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ui_text_secondary')).layoutWeight(1)
+        }`],
+  ["        router.pushUrl({ url: 'pages/collection/CollectionGroupDetailPage'", `        const selected = this.domainGroups().find(item => item.id === group.id);
+        if (selected) { CollectionGroupSelection.prepare(this.collectionModule, selected); }
+        router.pushUrl({ url: 'pages/collection/CollectionGroupDetailPage'`],
   ['  onOpenMeeting: () => void = () => {};', '  onOpenMeeting: () => void = () => {};\n  onOpenLocalCaptures: () => void = () => {};'],
   ["'#AC425F', this.onOpenMeeting)", "'#AC425F', this.onOpenMeeting)\n      Divider().vertical(true).height(26).strokeWidth(0.5).color($r('app.color.ui_border'))\n      this.AnalysisShortcut('本机采集', $r('app.media.settings_collection'), '#5266AE', '#4658A0', this.onOpenLocalCaptures)"]
 ]);
@@ -520,6 +701,8 @@ collectionSources = applyPatches(collectionSources, [
   ["import { PersonalSourceEntry }", "import { FloatingArchive } from '../../platform/FloatingArchive';\nimport { PersonalSourceEntry }"],
   ['  @Prop viewModels:', '  @Prop floatingGroups: CollectionGroupViewModel[] = [];\n  @Prop viewModels:'],
   ['  private groupCount(): number {', `  private domainGroups(): CollectionGroupViewModel[] {
+    const dates = this.currentView().dateGroups;
+    if (this.byCaptureDate && dates !== undefined) { return dates; }
     return this.floatingGroups.filter((group: CollectionGroupViewModel): boolean =>
       group.domain === String(this.collectionModule)).concat(this.currentView().groups);
   }
@@ -594,7 +777,7 @@ overlay('datamanager/WorkflowRunEvidence.ets', applyPatches(read('datamanager/Wo
   if (!payload || !payload['steps']`]
 ]));
 overlay('datamanager/DataManagerTypes.ets', applyPatches(read('datamanager/DataManagerTypes.ets'), [
-  ['export interface DataManagerModelConfig {', 'export interface DataManagerModelConfig {\n  ensureActive?: () => void;']
+  ['export interface DataManagerModelConfig {', 'export interface DataManagerModelConfig {\n  ensureActive?: () => void;\n  checkpoint?: () => Promise<void>;']
 ]));
 overlay('utils/gallery/GalleryMemorySync.ets', applyPatches(read('utils/gallery/GalleryMemorySync.ets'), [
   ['  static hasNewValidResultsSince(', `  static analysedDetails(filesDir: string): CollectionGalleryDetailViewModel[] {
@@ -604,6 +787,17 @@ overlay('utils/gallery/GalleryMemorySync.ets', applyPatches(read('utils/gallery/
   static hasNewValidResultsSince(`]
 ]));
 overlay('datamanager/DataManagerFacade.ets', applyPatches(read('datamanager/DataManagerFacade.ets'), [
+  ["import { DataManagerPaths }", "import { captureDayGroups } from './CaptureDayGroups';\nimport { DataManagerPaths }"],
+  ["    let document = this.collectionGroupingService.loadGroupsDocument(tabIndex);\n    for (let group", `    if (targetGroupId.startsWith('capture-day/')) {
+      const spec = collectionTabSpecByIndex(tabIndex);
+      const events = this.indexService.query(spec.query, false).events;
+      return captureDayGroups(events, [], (event: IndexedEvent): CollectionEventViewModel => this.collectionEventView(event), targetGroupId)[0] || null;
+    }
+    let document = this.collectionGroupingService.loadGroupsDocument(tabIndex);
+    for (let group`],
+  ["      countLabel: `${totalEvents} 条`,", "      countLabel: `${totalEvents} 条`,\n      dateGroups: spec.tabId === 'chat' ? captureDayGroups(events, groups, (event: IndexedEvent): CollectionEventViewModel => this.collectionEventView(event)) : undefined,"],
+  ['let summary = normalizeFreeText(event.summary || event.normalized_fact);',
+    'let summary = event.wechat_card?.title || normalizeFreeText(event.summary || event.normalized_fact);'],
   ['      empty.avatarReferencePhotoUri = avatar.avatarReferencePhotoUri;', `      empty.avatarUri = avatar.avatarUri;
       empty.avatarForegroundUri = avatar.avatarForegroundUri;
       empty.avatarVersionId = avatar.avatarVersionId;
@@ -631,10 +825,22 @@ overlay('datamanager/DataManagerFacade.ets', applyPatches(read('datamanager/Data
   [/    GalleryMemorySync\.sync\(this\.paths\.filesDir\);\n    let chatSummary = [^]*?\.factCount\} 条相关信息` : '';/,
     `    let chatMessage = '';
     if (!collectionOnly) {
+      await modelConfig.checkpoint?.();
       GalleryMemorySync.sync(this.paths.filesDir);
+      await modelConfig.checkpoint?.();
       let chatSummary = await new ChatMemorySync(this.paths, this.storage, this.modelClient).sync(modelConfig, progress);
       if (chatSummary.processedParts > 0) { chatMessage = '已检查近 7 天未处理聊天，提取 ' + chatSummary.factCount + ' 条相关信息'; }
     }`],
+  // Gate both index-recovery paths and the final snapshot, including collection-only/local runs.
+  ...[
+    [/^( +)(let currentSnapshot = this\.buildDailyLogSnapshot\(\);)/gm, 1],
+    [/^( +)(await this\.indexService\.refreshDueProfileRollups\()/gm, 1],
+    [/^( +)(let consolidation = await this\.consolidationService\.consolidateAll\()/gm, 1],
+    [/^( +)(let index = await this\.indexService\.build\()/gm, 2],
+    [/^( +)(let (?:groups|collectionGroups) = await this\.collectionGroupingService\.buildAll\()/gm, 3],
+    [/^( +)(let recommendations(?:: HomeRecommendationBuildResult)? = await this\.homeRecommendationService\.build\()/gm, 3],
+    [/^( +)(this\.writeDailyLogSnapshot\(currentSnapshot\);)/gm, 3]
+  ].map(([phase, expected]) => [phase, '$1await modelConfig.checkpoint?.();\n$1$2', { expected }]),
   [/^import /, "import { collectionProfileNote } from './CollectionProfileNote';\nimport "],
   ['import { GalleryMemorySync }', "import { addGalleryDomainRecords } from '../platform/GalleryDomainRecords';\nimport { CollectionGalleryDetailViewModel } from './DataManagerTypes';\nimport { GalleryMemorySync }"],
   ['    return collectionTabSpecs().map((spec) => this.loadCollectionViewModel(spec.tabIndex));',
@@ -652,6 +858,8 @@ overlay('datamanager/DataManagerFacade.ets', applyPatches(read('datamanager/Data
   loadProfileMarkdown(): string {`]
 ]));
 overlay('datamanager/DataPipelineModelClient.ets', applyPatches(read('datamanager/DataPipelineModelClient.ets'), [
+  ['for (let attempt = 0; attempt < temperatures.length; attempt++) {',
+    'for (let attempt = 0; attempt < temperatures.length; attempt++) {\n        await config.checkpoint?.();'],
   ['          let result = await this.cloudClient.chatCompletionStream(options, {', '          config.ensureActive?.();\n          let result = await this.cloudClient.chatCompletionStream(options, {'],
   ['onProgress: (value: CloudChatStreamProgress): void => {', 'onProgress: (value: CloudChatStreamProgress): void => {\n              config.ensureActive?.();'],
   ['          content = result.content;', '          config.ensureActive?.();\n          content = result.content;'],
@@ -775,7 +983,7 @@ let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
   @Builder ToolEditor() {`],
   ["        this.FieldLabel('图片变量')", `        this.FieldLabel('图片引用（Android 使用本机图片）')
         Button('选择本机图片').fontSize(12).onClick(() => { this.pickAndroidWorkflowImage(); })
-        Text('使用已保存的 Decider 视觉模型；每次发送前确认。').fontSize(11).fontColor(AppTheme.text('#6F7584'))`],
+        Text('采集时自动将本次任务的截图交给已配置的 Decider。').fontSize(11).fontColor(AppTheme.text('#6F7584'))`],
   ['  private fileViewerContainsAiGeneratedContent(): boolean {',
     '  private fileViewerContainsAiGeneratedContent(): boolean {\n    if (/"source_kind"\\s*:\\s*"android_workflow"/.test(this.fileViewerText)) { return false; }'],
   ['  private pageScroller: Scroller = new Scroller();', `  @StorageProp('androidWorkflowBackRequested') @Watch('handleAndroidBack') private androidBackRequest: number = 0;
@@ -814,6 +1022,7 @@ for (const name of ['InputMethod', 'PlatformUi', 'Pasteboard']) {
 // Keep the existing IME/focus platform adaptation before applying the chat UI delta.
 const chatPageFile = path.join(project, 'entry/src/main/ets/pages/chat/ChatPage.ets');
 fs.writeFileSync(chatPageFile, applyPatches(localChatControls(buildChatAvatarPage(fs.readFileSync(chatPageFile, 'utf8'))), [
+  ['        messageScroller: this.pageScroller,', '        codexSessionId: this.activeSessionId,\n        messageScroller: this.pageScroller,'],
   ['  onToggleTaskTrace: (id: string) => void', '  onPhoneSetup: (id: string, retry: boolean) => void = () => {};\n  onToggleTaskTrace: (id: string) => void'],
   ['        onToggleTaskTrace:', '        onPhoneSetup: this.onPhoneSetup,\n        onToggleTaskTrace:'],
 ]));
@@ -845,10 +1054,13 @@ cloud = applyPatches(cloud, [
   ['    return deciderApiKey.trim();', "    return InstalledModels.key('Decider', config.deciderBaseUrl, deciderApiKey.trim());"],
   [`    let httpReq = PrivacyConsent.createHttp();
     this.registerActiveRequest(httpReq);
-    let url = this.normalizeChatUrl(options.baseUrl);`, `    let url = this.normalizeChatUrl(options.baseUrl);
+    let url = this.normalizeChatUrl(options.baseUrl);`, `    let url = this.normalizeChatUrl(options.baseUrl, options.workflowDecider === true);
     let httpReq = PrivacyConsent.createHttp();
     this.registerActiveRequest(httpReq);`, { all: true, expected: 2 }],
-  ['    return normalizeCloudChatUrl(baseUrl);', `    if (!baseUrl.trim().startsWith('https://') && !InstalledModels.isPlannerService(baseUrl)) { throw new Error('请使用内置 Planner 或 HTTPS 模型地址'); }
+  ['export interface CloudChatCompletionOptions {', 'export interface CloudChatCompletionOptions {\n  workflowDecider?: boolean;'],
+  ['  private normalizeChatUrl(baseUrl: string): string {', '  private normalizeChatUrl(baseUrl: string, workflowDecider: boolean = false): string {'],
+  ['    return normalizeCloudChatUrl(baseUrl);', `    const allowed = workflowDecider ? InstalledModels.isDeciderService(baseUrl) : InstalledModels.isPlannerService(baseUrl);
+    if (!baseUrl.trim().startsWith('https://') && !allowed) { throw new Error(workflowDecider ? '请使用内置 Decider 或 HTTPS 看图服务地址' : '请使用内置 Planner 或 HTTPS 模型地址'); }
     return normalizeCloudChatUrl(baseUrl);`],
   ['  private normalizeEmbeddingUrl(baseUrl: string): string {', `  private normalizeEmbeddingUrl(baseUrl: string): string {
     if (!baseUrl.trim().startsWith('https://')) { throw new Error('向量模型服务需要 HTTPS 地址'); }`],

@@ -84,6 +84,8 @@ function verifyWindowsAttributes(root, files) {
 export function lockedInputs(repo) {
   const files = new Map();
   const revisions = new Set();
+  const platformInput = /^(entry\/src\/main\/(ets\/.+\.ets|resources\/(base|dark)\/(element|media)\/.+|resources\/rawfile\/workflows\/configs\/default_[a-z_]+\.json)|AppScope\/resources\/base\/media\/Icon\.png)$/;
+  const codexMathResource = /^entry\/src\/main\/resources\/rawfile\/codex_math\/(?:LICENSE|index\.html|katex\.min\.(?:css|js)|message\.(?:css|js)|fonts\/KaTeX_[A-Za-z0-9-]+\.(?:woff2?|ttf))$/;
   for (const name of ['experiments/arkui-x/ui-upstream-lock.json', 'shared-frontend/upstream-lock.json', 'shared-frontend/resource-lock.json']) {
     const lock = json(path.join(repo, name));
     if (lock.repository !== 'doulujiyao12/mobiinfra-oh' || !/^[a-f0-9]{40}$/.test(lock.ref)) throw new Error('Invalid source identity');
@@ -92,7 +94,7 @@ export function lockedInputs(repo) {
       const ref = file.ref === undefined ? lock.ref : file.ref;
       if (!/^[a-f0-9]{40}$/.test(ref)) throw new Error('Invalid source revision');
       if (!/^[a-f0-9]{40}$/.test(file.gitBlob)) throw new Error('Invalid source blob');
-      if (!/^(entry\/src\/main\/(ets\/.+\.ets|resources\/(base|dark)\/(element|media)\/.+|resources\/rawfile\/workflows\/configs\/default_[a-z_]+\.json)|AppScope\/resources\/base\/media\/Icon\.png)$/.test(file.path)) throw new Error('Input outside reviewed source/resource scope');
+      if (!platformInput.test(file.path) && !codexMathResource.test(file.path)) throw new Error('Input outside reviewed source/resource scope');
       if (/Default(?:Endpoint|Account)Config\.ets$/.test(file.path)) throw new Error('Private defaults must never be staged');
       const previous = files.get(file.path);
       if (previous && (previous.gitBlob !== file.gitBlob || previous.ref !== ref)) throw new Error(`Source locks disagree on blob or revision: ${file.path}`);

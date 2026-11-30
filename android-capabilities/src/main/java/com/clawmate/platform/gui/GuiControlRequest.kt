@@ -13,15 +13,21 @@ internal class GuiControlRequest(
         "手机控制需要指定应用"
     }
     val supportsBackground: Boolean
-        get() = task is GuiControlTask.Weibo || task is GuiControlTask.Xhs || task is GuiControlTask.Mika || task is GuiControlTask.Wechat
+        get() = task is GuiControlTask.Mika
 }
 
 internal sealed interface GuiControlTask {
-    data object Wechat : GuiControlTask
     data class ManualControl(val remembered: Boolean) : GuiControlTask
     data object ManualCollection : GuiControlTask
     data class Pages(val run: PageGuiRun) : GuiControlTask
-    data class Weibo(val run: WeiboGuiRun) : GuiControlTask
-    data class Xhs(val run: XhsGuiRun) : GuiControlTask
     data class Mika(val run: MikaPhoneRun) : GuiControlTask
+}
+
+/** Explicit workflow nodes keep their result contracts inside the common phone session. */
+internal sealed class PublicWorkflowAction(
+    val launch: Intent,
+    val result: kotlinx.coroutines.Deferred<com.clawmate.app.task.runner.WorkflowRunResult>,
+) {
+    class Board(val run: WeiboGuiRun) : PublicWorkflowAction(WeiboGuiWorkflow.launchIntent(), run.result)
+    class Notes(val run: XhsGuiRun, keyword: String) : PublicWorkflowAction(XhsGuiWorkflow.launch(keyword), run.result)
 }

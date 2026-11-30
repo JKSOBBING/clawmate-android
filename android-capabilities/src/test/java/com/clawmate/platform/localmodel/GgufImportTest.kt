@@ -70,4 +70,20 @@ class GgufImportTest {
         assertThrows(IllegalArgumentException::class.java) { manager.resolveGguf(id) }
         assertTrue(manager.delete(id))
     }
+
+    @Test fun preparedTextPackageRequiresCompletionAndLeavesGgufResolutionStrict() {
+        val files = temp.newFolder()
+        val repo = File(files, "modelscope/acme__text").apply { mkdirs() }
+        File(repo, "config.json").writeText("{}")
+        File(repo, "llm.mnn.weight").writeText("weights")
+        val manager = LocalModelManager(files) { name, dir -> name == "acme/text" && dir == repo }
+        val id = "modelscope:acme/text"
+        assertFalse(manager.list().single().runnable)
+        assertThrows(IllegalArgumentException::class.java) { manager.resolveTextInput(id) }
+        File(repo, LocalModelManager.COMPLETE_FILE).writeText("done")
+        assertTrue(manager.select(id).runnable)
+        assertEquals(repo, manager.resolveTextInput(id))
+        assertThrows(IllegalArgumentException::class.java) { manager.resolveGguf(id) }
+        assertFalse(LocalModelManager(files).list().single().runnable)
+    }
 }

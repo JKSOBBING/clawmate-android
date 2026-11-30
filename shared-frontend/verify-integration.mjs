@@ -33,6 +33,27 @@ await check('memory tool emits bounded valid JSON without private IDs, paths or 
   assert.equal(parsed.events[0].event_id, 0);
   assert.equal(parsed.events[0].content_truncated, true);
 });
+await check('evidence references survive reordering, expire with the question, and skip clipped rows', () => {
+  const evidence = new Map();
+  const event = id => ({ event_id:id, event_date:'2026-11-26', summary:'同文', normalized_fact:'同文',
+    todo:{type:'',deadline:'',text:''} });
+  const read = (events, scope=evidence) => JSON.parse(MemoryQuery.response(
+    {total_events:events.length,events_truncated:false,events}, scope)).events.map(row=>row.evidence_ref);
+  assert.deepEqual(read([event('private-a'),event('private-b')]),['E1','E2']);
+  assert.deepEqual(read([]),[]);
+  assert.deepEqual(read([event('private-b'),event('private-c'),event('private-a')]),['E2','E3','E1']);
+  assert.deepEqual(read([event('private-c')],new Map()),['E1']);
+  assert.deepEqual(read([event('')]),[undefined]);
+  const many=Array.from({length:100},(_,i)=>event('private-bulk-'+i));
+  const emitted=read(many);
+  assert.ok(emitted.length<many.length);
+  assert.equal(evidence.size,3+emitted.length);
+  const receipt = events => MemoryQuery.response({total_events:events.length,events_truncated:false,events},evidence);
+  const receipts = [receipt([event('private-a'),event('private-b')]),'{"ok":false}',receipt([event('private-a')])];
+  assert.deepEqual(Array.from(MemoryQuery.citedSources('核对 [E1, E2]，又见 [E1]、[E99]',receipts)),
+    ['[E1] 2026-11-26 · 同文','[E2] 2026-11-26 · 同文']);
+  assert.deepEqual(Array.from(MemoryQuery.citedSources('无引用',receipts)),[]);
+});
 const { SharedAgent } = module('shared-frontend/adapters/platform/SharedAgent.ets', 'SharedAgent', { MemoryQuery,
   PersonalSources: { definition: kind => ({ type: 'function', function: { name: 'query_' + kind } }), query: async () => '{"ok":false,"error":"fixture denied"}' } });
 const options = () => ({ baseUrl: 'https://fixture.invalid', apiKey: '', model: 'fixture-model', messages: [{ role: 'user', content: '查询历史' }] });
@@ -187,7 +208,7 @@ const { taskServiceLabel } = module('shared-frontend/adapters/platform/TaskServi
 await check('task service labels reflect local, visual and nested automatic GUI steps', () => {
   assert.equal(taskServiceLabel([{ type: 'gui_action', action: 'sleep' }, { type: 'tool', tool_name: 'summary' }]), '本机工作流');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'vlm_qa' }]), '视觉问答 · 发送前确认');
-  assert.equal(taskServiceLabel([{ type: 'gui_task' }, { type: 'loop', steps: [{ type: 'gui_action', action: 'screenshot' }, { type: 'gui_action', action: 'swipe_with_coords' }] }]), 'Mika 虚拟屏');
+  assert.equal(taskServiceLabel([{ type: 'gui_task' }, { type: 'loop', steps: [{ type: 'gui_action', action: 'screenshot' }, { type: 'gui_action', action: 'swipe', direction: 'down' }] }]), 'Mika 虚拟屏');
   assert.equal(taskServiceLabel([{ type: 'if', else_steps: [{ type: 'loop', steps: [{ type: 'gui_task' }] }] }]), 'Mika 虚拟屏');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'python' }]), '含待适配步骤');
   assert.equal(taskServiceLabel([{ type: 'android_accessibility' }]), '虚拟屏采集');
@@ -279,6 +300,34 @@ await check('the home calendar reads only configured sources and persists comple
   await home.refresh((_calendar, _mail, items) => assert.equal(items[0].completed, true));
 });
 
+await check('contact drafts survive pauses and read back the last saved contact for each card', () => {
+  const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets','utf8');
+  function method(name) {
+    const expression = new RegExp('^  private (' + name + '\\([\\s\\S]*?^  \\})','m');
+    return runInNewContext(stripTypeScriptTypes('({' + page.match(expression)[1] + '}).' + name), {
+      setTimeout() { throw Error('editing must not replace an active input'); }
+    });
+  }
+  const cards = ['default_weixin_today_chat','default_weixin_chat'].map(id => ({id, name:'初始'}));
+  const saved = new Map(cards.map(card => [card.id,card]));
+  const view = {cardContextDrafts:{}, findTask:id=>saved.get(id),taskContextMap:task=>({contact_name:task.name}),
+    clearTaskContextSaveTimer(){},setTaskContextDraft(id,v){this.cardContextDrafts[id]=v;},
+    removeTaskContextDraft(id){delete this.cardContextDrafts[id];},isTaskExecutionBusy:()=>false,
+    persistTaskContextDraft(id,name){saved.set(id,{id,name});this.removeTaskContextDraft(id);} };
+  for (const name of ['taskContactNameOriginalText','taskContactNameDraftForTask','syncTaskContextDraft','flushTaskContextDrafts']) {
+    view[name]=method(name);
+  }
+  for (const card of cards) {
+    view.editingContactId=card.id;
+    for (const value of ['','阿','阿 '+card.id]) {
+      view.syncTaskContextDraft(card,value);
+      assert.equal(view.taskContactNameDraftForTask(card),value);
+    }
+  }
+  assert.equal(view.flushTaskContextDrafts(),true);
+  for (const card of cards) assert.equal(view.taskContactNameDraftForTask(card),'阿 '+card.id);
+});
+
 await check('all task cards use the same interactive workflow entry in phone mode', async () => {
   const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
   const entry = page.match(/^  private (async runTask\(task: WorkflowTask\): Promise<void> \{[\s\S]*?^  \})/m);
@@ -320,7 +369,16 @@ await check('all twelve bundled workflows use the shared accessibility runner an
       assert.equal(steps[1].steps[1].inputs.question, file.includes('today') ? prompts.WECHAT_TODAY_SUMMARY_PROMPT : prompts.WECHAT_SUMMARY_PROMPT);
       assert.equal(steps[0].action, 'collection_open_app');
       assert.equal(steps[1].type, 'loop');
-      assert.equal(steps[1].steps[1].tool_name, 'vlm_qa');
+      assert.equal(steps[1].max_times ?? steps[1].times, 5, file);
+      const [firstPage, readPage, nextPage] = steps[1].steps;
+      assert.equal(firstPage.action, 'screenshot');
+      assert.equal(readPage.tool_name, 'vlm_qa');
+      assert.equal(nextPage.type, 'if');
+      const [swipe] = nextPage.then_steps;
+      assert.equal(swipe.action, 'swipe');
+      assert.equal(swipe.direction, 'down', file + ' must drag downward to read older messages');
+      assert.ok(['start_x','start_y','end_x','end_y'].every(key => !(key in swipe)), file);
+      assert.deepEqual(nextPage.then_steps.slice(1).map(step => [step.action, step.seconds]), [['sleep', 1]], file);
       continue;
     }
     assert.ok(steps.every(step => step.type === 'android_accessibility'), file);
@@ -367,20 +425,29 @@ await check('all twelve bundled workflows use the shared accessibility runner an
   assert.equal(view.collectionApps[0].packageName, 'com.example.fixture');
 });
 
+const { WorkflowSwipeConfig } = module('shared-frontend/adapters/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
+
 await check('upgrading a legacy WeChat task keeps its contact and rejects replacing edited steps', () => {
   const storage = fs.readFileSync(generated + 'utils/WorkflowStorage.ets', 'utf8');
-  const methods = ['legacyChatSteps', 'androidWorkflowFallback', 'migrateLegacyChatWorkflow'].map(name => {
+  const methods = ['legacyChatSteps', 'previousChatPageLimitSteps', 'androidWorkflowFallback', 'migrateLegacyChatWorkflow'].map(name => {
     const match = storage.match(new RegExp('^  private (static ' + name + '\\([^]*?^  \\})', 'm'));
     assert.ok(match, name);
     return match[1];
   });
   const Storage = runInNewContext(stripTypeScriptTypes('class WorkflowStorage { ' + methods.join('\n') +
     ' static validateWorkflowJson(raw: string) { return JSON.parse(raw); } }; WorkflowStorage'), {
-    stringifyJsonCompat: JSON.stringify,
+    stringifyJsonCompat: JSON.stringify, WorkflowSwipeConfig,
     DataManagerStorage: class { sha256Text(value) { return createHash('sha256').update(value).digest('hex'); } }
   });
+  const sourceConfig = id => JSON.parse(fs.readFileSync('.arkui-x-validation/reference/entry/src/main/resources/rawfile/workflows/configs/' + id + '.json', 'utf8'));
+  const withFixedSwipe = (workflow, id) => {
+    const previous = structuredClone(workflow);
+    previous.steps = JSON.parse(Storage.previousChatPageLimitSteps(id));
+    previous.steps[1].steps[2].then_steps[0] = sourceConfig(id).steps[2].steps[2].then_steps[0];
+    return previous;
+  };
   const id = 'default_weixin_today_chat';
-  const graph = JSON.parse(fs.readFileSync('.arkui-x-validation/reference/entry/src/main/resources/rawfile/workflows/configs/' + id + '.json', 'utf8'));
+  const graph = sourceConfig(id);
   graph.steps = JSON.parse(Storage.legacyChatSteps(id));
   graph.context.contact_name = '已有联系人';
   const migrated = JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(graph)));
@@ -390,8 +457,129 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   assert.equal(capture.break_if.right, false);
   assert.equal(capture.steps[1].inputs.time_context, 'capture_only');
   assert.match(capture.steps[1].inputs.question, /位置、发送人、聊天对象、时间原文、原文/);
+  assert.equal(capture.max_times,5);
+  assert.equal(capture.steps[2].condition.left,'${loop.last}:' + capture.break_if.left);
+  assert.equal(capture.steps[2].condition.right,'false:true');
+  assert.match(capture.break_if.left,/continue_history/);
+  const fixedToday = withFixedSwipe(migrated, id);
+  assert.deepEqual(JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(fixedToday))), migrated);
+  fixedToday.steps[1].steps[2].then_steps[0].end_y -= 40;
+  assert.equal(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(fixedToday)), '');
+  const oldToday = withFixedSwipe(migrated, id);
+  oldToday.steps[1].max_times=5;
+  delete oldToday.steps[1].steps[1].inputs.json_schema.continue_history;
+  for(const cond of [oldToday.steps[1].break_if,oldToday.steps[1].steps[2].condition]) cond.left=capture.break_if.left.replace('continue_history','contains_today_chat');
+  const restored=JSON.parse(Storage.migrateLegacyChatWorkflow(id,JSON.stringify(oldToday)));
+  assert.equal(restored.context.contact_name,oldToday.context.contact_name);
+  assert.equal(restored.steps[1].max_times,5);
+  oldToday.steps[1].max_times=4;
+  assert.equal(Storage.migrateLegacyChatWorkflow(id,JSON.stringify(oldToday)),'');
+  const recentId = 'default_weixin_chat';
+  const recent = withFixedSwipe(JSON.parse(Storage.androidWorkflowFallback(recentId)), recentId);
+  recent.context.contact_name = '测试联系人';
+  // These fields also appear when the device editor saves only a new contact name.
+  recent.steps[0].name = '';
+  recent.steps[0].on_error = 'stop';
+  recent.steps[1].times = 5;
+  delete recent.steps[1].steps[1].inputs.blocking;
+  delete recent.steps[1].steps[1].inputs.json_schema;
+  const upgraded = JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(recent)));
+  assert.equal(upgraded.steps[1].times, 5);
+  assert.match(upgraded.metadata.description, /近5页/);
+  assert.equal(upgraded.context.contact_name, '测试联系人');
+  assert.equal(upgraded.steps[1].steps[1].inputs.blocking, undefined);
+  assert.equal(upgraded.steps[1].steps[1].inputs.json_schema, undefined);
+  const previousAndroid = withFixedSwipe(upgraded, recentId);
+  assert.deepEqual(JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(previousAndroid))), upgraded);
+  previousAndroid.steps[1].steps[1].inputs.blocking = true;
+  previousAndroid.steps[1].steps[1].inputs.json_schema = { summary: { type: 'string' } };
+  const migratedAndroid = JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(previousAndroid)));
+  assert.deepEqual(migratedAndroid, upgraded);
+  for (const [taskId, key] of [[recentId, 'times'], [id, 'max_times']]) {
+    const saved = JSON.parse(Storage.androidWorkflowFallback(taskId));
+    saved.steps = JSON.parse(Storage.previousChatPageLimitSteps(taskId));
+    saved.context.contact_name = '保留联系人';
+    if (taskId === recentId) saved.metadata.description = '收集指定微信用户近3页的聊天记录';
+    const values = { start_x: 540, start_y: 692, end_x: 540, end_y: 1680, duration_ms: 820, swipe_basis: 'fixture' };
+    Object.assign(saved.steps[1].steps[2].then_steps[0], values);
+    const updated = JSON.parse(Storage.migrateLegacyChatWorkflow(taskId, JSON.stringify(saved), false));
+    assert.equal(updated.context.contact_name, '保留联系人');
+    assert.equal(updated.steps[1][key], 5);
+    const swipe = updated.steps[1].steps[2].then_steps[0];
+    for (const field of Object.keys(values)) assert.equal(swipe[field], values[field]);
+    if (taskId === recentId) assert.match(updated.metadata.description, /近5页/);
+  }
+  recent.steps[1].times = 4;
+  assert.equal(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(recent)), '');
   graph.steps[0].task_description = '用户修改了节点';
   assert.equal(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(graph)), '');
+});
+
+await check('task creation and legacy loading persist device gestures for subsequent runs', () => {
+  const display = (width, height, densityDpi) => {
+    const viewport = { width, height, densityDpi };
+    WorkflowSwipeConfig.initialize(JSON.stringify({ standard: viewport, detailed: viewport }));
+  };
+  display(1080, 2374, 480);
+  const files = new Map();
+  const newStorage = () => {
+    const { WorkflowStorage } = module(generated + 'utils/WorkflowStorage.ets', 'WorkflowStorage', {
+      WorkflowSwipeConfig, parseJsonCompat: JSON.parse, stringifyJsonCompat: (data, space) => JSON.stringify(data, null, space),
+      fs: { accessSync: path => files.has(path) }
+    });
+    WorkflowStorage.ensureWorkspace = () => {};
+    WorkflowStorage.recoverTasksFromConfigFiles = () => [];
+    WorkflowStorage.readText = path => { if (!files.has(path)) throw new Error(path); return files.get(path); };
+    WorkflowStorage.writeText = (path, raw) => files.set(path, raw);
+    return WorkflowStorage;
+  };
+  const workDir = '/fixture';
+  const storage = newStorage();
+  const id = 'default_weixin_chat';
+  const readTask = port => port.loadTasks(workDir).find(task => task.id === id);
+  const swipe = raw => JSON.parse(raw).steps[1].steps[2].then_steps[0];
+  const params = ({ start_x, start_y, end_x, end_y, duration_ms }) => [start_x, start_y, end_x, end_y, duration_ms];
+  const original = readTask(storage);
+  const path = storage.configPath(workDir, original.configFileName);
+  assert.equal(files.get(path), original.workflowJson);
+  assert.deepEqual(params(swipe(files.get(path))), [540, 692, 540, 1680, 784]);
+  const legacy = JSON.parse(storage.defaultWeixinWorkflow());
+  legacy.context.contact_name = '已有联系人';
+  legacy.metadata.description = '收集指定微信用户近3页的聊天记录';
+  legacy.steps[1].times = 3;
+  const indexPath = storage.indexPath(workDir);
+  const index = JSON.parse(files.get(indexPath));
+  const entry = index.tasks.find(task => task.id === id);
+  entry.workflowJson = JSON.stringify(legacy);
+  entry.isUserModified = true;
+  files.set(path, entry.workflowJson);
+  files.set(indexPath, JSON.stringify(index));
+  const migrated = readTask(storage);
+  assert.equal(JSON.parse(migrated.workflowJson).context.contact_name, '已有联系人');
+  assert.equal(JSON.parse(migrated.workflowJson).steps[1].times, 5);
+  assert.match(migrated.title, /近5页/);
+  assert.equal(files.get(path), migrated.workflowJson);
+  const saved = JSON.parse(files.get(path));
+  saved.steps[1].steps[2].then_steps[0].duration_ms = 820;
+  files.set(path, JSON.stringify(saved));
+  const reopened = newStorage();
+  const current = readTask(reopened);
+  assert.deepEqual(params(swipe(reopened.readTaskWorkflowJson(workDir, current))), [540, 692, 540, 1680, 820]);
+  assert.equal(readTask(reopened).workflowJson, current.workflowJson);
+
+  display(720, 1600, 320);
+  const onOtherDevice = readTask(newStorage());
+  assert.deepEqual(params(swipe(onOtherDevice.workflowJson)), [360, 466, 360, 1132, 793]);
+  assert.equal(files.get(path), onOtherDevice.workflowJson);
+
+  const custom = storage.createTaskFromJson(workDir, 5, JSON.stringify({ steps: [
+    { id: 1, type: 'gui_action', action: 'swipe', direction: 'left' },
+    { id: 2, type: 'gui_action', action: 'swipe_with_coords', start_x: 13, start_y: 23, end_x: 40, end_y: 20 }
+  ] }), 'custom-swipe');
+  storage.upsertTask(workDir, custom);
+  const customSaved = JSON.parse(files.get(storage.configPath(workDir, custom.configFileName))).steps;
+  assert.deepEqual(params(customSaved[0]), [539, 800, 180, 800, 550]);
+  assert.deepEqual(params(customSaved[1]), [13, 23, 40, 20, undefined]);
 });
 
 await check('the generated Weibo graph exposes an editable read limit and the four native actions', () => {
@@ -423,7 +611,7 @@ await check('ordinary nested gui_task uses the authorized Mika host and preserve
       if (name === 'workflowStartCollection') {
         assert.equal(args[0], raw);
         assert.match(args[1], /^android-/);
-        assert.deepEqual(args.slice(2), [false, '']);
+        assert.deepEqual(args.slice(2), [false, '', false]);
         return 'workflow';
       }
       assert.equal(name, 'workflowPoll');
@@ -463,6 +651,29 @@ await check('virtual collection in a nested branch needs no model configuration 
   assert.equal(record.source_kind, 'android_workflow');
 });
 
+await check('stock recent and today WeChat tasks save directly while customized workflows retain their own result handling', async () => {
+  for (const id of ['default_weixin_chat', 'default_weixin_today_chat']) {
+    const stock = JSON.parse(fs.readFileSync('.arkui-x-validation/application/project/entry/src/main/resources/rawfile/workflows/configs/' + id + '.json','utf8'));
+    for (const [manual, edited, contact, expected] of [[true,false,'联系人甲',true],[true,true,'联系人甲',false],[false,false,'联系人甲',true],[true,false,'',false]]) {
+      const raw = structuredClone(stock);
+      raw.context.contact_name = contact;
+      assert.equal(WorkflowSwipeConfig.prepare(raw), true);
+      if (edited) raw.steps[0].route = ['自定义入口'];
+      let direct;
+      const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow',{
+        WorkflowSwipeConfig,
+        WorkflowStorage:{updateTaskRun(){}, readTaskWorkflowJson:()=>JSON.stringify(raw), defaultWeixinTodayWorkflow:()=>JSON.stringify(stock), defaultWeixinWorkflow:()=>JSON.stringify(stock), runsDir:()=>'/fixture'},
+        DataManagerFacade:class {storage={ensureDir(){},writeJsonAtomic(){}}; ensureReady(){}},
+        Bridge:{createBridge:()=>({async callMethod(method,...args){
+          if(method==='workflowStartCollection'){direct=args[4]; return 'run';}
+          return JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'',steps:[],resultSummary:''})});
+        }})}
+      });
+      await AndroidWorkflow.run('/fixture',{id},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},undefined,manual,!manual);
+      assert.equal(direct,expected);
+    }
+  }
+});
 await check('all installed collection templates use the same phone entry and daily-review save mode', async () => {
   const configs = '.arkui-x-validation/application/project/entry/src/main/resources/rawfile/workflows/configs/';
   const templates = fs.readdirSync(configs).filter(name => name.endsWith('.json'));
@@ -584,6 +795,206 @@ await check('memory pipeline passes saved model, suppresses response logging and
   await assert.rejects(client.callJson(config, 'chat.memory', 'system', 'input', () => { validations++; }), /cancelled/);
   assert.equal(validations, 1);
 });
+await check('a model validation retry waits for a fresh memory checkpoint before sending', async () => {
+  const resume = Promise.withResolvers();
+  let calls = 0, checkpoints = 0;
+  const client = new DataPipelineModelClient({ async chatCompletionStream() {
+    return { content: ++calls === 1 ? 'invalid' : '{"facts":[]}', finishReason: 'stop' };
+  } });
+  const pending = client.callJson({ enabled: true, baseUrl: '', apiKey: '', async checkpoint() {
+    if (++checkpoints === 2) await resume.promise;
+  } }, 'chat.memory', 'system', 'input');
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  assert.equal(checkpoints, 2);
+  resume.resolve();
+  await pending;
+  assert.equal(calls, 2);
+});
+
+function memoryRunFixture({ ready = true, refresh, begin } = {}) {
+  const state = { ready, interruptions: 0, calls: 0, open: false, cancelled: 0, listener: null };
+  const bridge = {
+    async registerMethod({ method }) { state.listener = method; },
+    async unRegisterMethod() { state.listener = null; },
+    async callMethod(name, id) {
+      if (name === 'memorySyncBegin') { await begin?.(); state.open = true; return 'fixture-run'; }
+      assert.equal(id, 'fixture-run');
+      if (name === 'memorySyncFinish') { state.open = false; return true; }
+      assert.equal(name, 'memorySyncState');
+      assert.ok(state.open);
+      return JSON.stringify({ ready: state.ready, interruptions: state.interruptions });
+    }
+  };
+  const { MemorySyncRun } = module(generated + 'platform/MemorySyncRun.ets', 'MemorySyncRun', {
+    Bridge: { createBridge: () => bridge },
+    CloudModelClient: class { cancelActiveRequests() { state.cancelled++; } },
+    DataPipelineModelClient: class {},
+    DataManagerFacade: class {
+      async refresh(config, progress, grouping, collectionOnly) {
+        state.calls++;
+        return refresh?.(config, collectionOnly) ?? { eventCount: 2 };
+      }
+    }
+  });
+  return { run: new MemorySyncRun(), state, revoke: () => MemorySyncRun.revokeCloud(),
+    resume() { state.ready = true; state.listener?.(); } };
+}
+const memoryConfig = { enabled: true, baseUrl: '', apiKey: '' };
+
+await check('a denied background window waits for foreground and preserves the collection-only scope', async () => {
+  const f = memoryRunFixture({ ready: false, refresh: async (config, collectionOnly) => {
+    assert.ok(collectionOnly); await config.checkpoint(); return { eventCount: 3 };
+  } });
+  const result = f.run.refresh('/fixture', { ...memoryConfig, enabled: false }, undefined, true);
+  await new Promise(setImmediate);
+  assert.equal(f.state.calls, 0);
+  f.resume();
+  assert.equal((await result).eventCount, 3);
+  assert.equal(f.state.open, false);
+  assert.equal(f.state.listener, null);
+});
+
+await check('an interrupted refresh resumes once from its receipts after the foreground event', async () => {
+  const completed = new Set(), sent = [];
+  const f = memoryRunFixture({ refresh: async config => {
+    for (const batch of ['a', 'b']) {
+      if (completed.has(batch)) continue;
+      await config.checkpoint();
+      if (batch === 'b' && f.state.calls === 1) {
+        f.state.ready = false; f.state.interruptions++; f.state.listener();
+        throw new Error('background connection lost');
+      }
+      sent.push(batch); completed.add(batch);
+    }
+    return { eventCount: completed.size };
+  } });
+  const pending = f.run.refresh('/fixture', memoryConfig);
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, ['a']);
+  f.resume();
+  assert.equal((await pending).eventCount, 2);
+  assert.deepEqual(sent, ['a', 'b']);
+  assert.equal(f.state.calls, 2);
+  assert.equal(f.state.open, false);
+});
+
+await check('ordinary failures surface immediately and a second suspension cannot trigger a third attempt', async () => {
+  for (const interrupted of [false, true]) {
+    const f = memoryRunFixture({ refresh() {
+      if (interrupted) f.state.interruptions++;
+      throw Error('model failed');
+    } });
+    await assert.rejects(f.run.refresh('/fixture', memoryConfig), /model failed/);
+    assert.equal(f.state.calls, interrupted ? 2 : 1);
+    assert.equal(f.state.open, false);
+  }
+});
+
+await check('cancel, revoke and changed authorization release paused runs before any model work', async () => {
+  for (const stop of ['cancel', 'revoke', 'config']) {
+    let matches = true;
+    const f = memoryRunFixture({ ready: false });
+    const pending = f.run.refresh('/fixture', { ...memoryConfig, ensureActive() {
+      if (!matches) throw Error('target changed');
+    } });
+    await new Promise(setImmediate);
+    if (stop === 'config') { matches = false; f.resume(); }
+    else if (stop === 'revoke') f.revoke();
+    else f.run.cancel();
+    await assert.rejects(pending, /停止|target changed/);
+    assert.equal(f.state.calls, 0);
+    assert.equal(f.state.open, false);
+    assert.equal(f.state.listener, null);
+  }
+});
+
+await check('a delayed native begin reply cannot revive a cancelled run', async () => {
+  const begin = Promise.withResolvers();
+  const f = memoryRunFixture({ begin: () => begin.promise });
+  const pending = f.run.refresh('/fixture', memoryConfig);
+  await new Promise(setImmediate);
+  f.run.cancel();
+  begin.resolve();
+  await assert.rejects(pending, /停止/);
+  assert.equal(f.state.open, false);
+  assert.equal(f.state.calls, 0);
+});
+
+await check('parallel sync workers waiting for the same window all stop on cancel', async () => {
+  let writes = 0;
+  const f = memoryRunFixture({ refresh: async config => {
+    f.state.ready = false;
+    const worker = async () => { await config.checkpoint(); writes++; };
+    const done = await Promise.allSettled([worker(), worker(), worker()]);
+    assert.ok(done.every(result => result.status === 'rejected'));
+    config.ensureActive();
+  } });
+  const pending = f.run.refresh('/fixture', memoryConfig);
+  await new Promise(setImmediate);
+  assert.equal(f.state.calls, 1);
+  f.run.cancel();
+  await assert.rejects(pending, /停止/);
+  assert.equal(f.state.cancelled, 1);
+  assert.equal(f.state.open, false);
+  assert.equal(writes, 0);
+});
+
+await check('manual sync survives page hide, explicit back releases the shared lock, and daily review syncs saved results only', async () => {
+  const values = new Map([['cloudPlannerBaseUrl', 'https://fixture.invalid'], ['cloudPlannerModel', 'one']]);
+  const scopes = [], active = Promise.withResolvers();
+  let confirmed = () => Promise.resolve({ index: 1 }), guard, cancelled = 0;
+  const ports = {
+    AppStorage: { get: key => values.get(key), setOrCreate: (key, value) => values.set(key, value) },
+    Scroller: class {}, getContext: () => ({ filesDir: '/fixture' }), router: { back() {} },
+    InstalledModels: { key: () => '' }, validatePlanner() {}, AiServiceAccess: { requireAllowed() {} },
+    PrivacyConsentDialog: { show: async () => true }, PrivacyConsent: { requireAccepted() {} },
+    promptAction: { showDialog: () => confirmed() }, $r: value => value, DialogAlignment: {}, ShadowStyle: {},
+    showToastSafely() {}, MemorySyncRun: class {
+      async refresh(dir, config, progress, only = false) {
+        assert.equal(dir, '/fixture'); scopes.push(only); guard = config.ensureActive; guard?.();
+        return only ? { eventCount: 2 } : active.promise;
+      }
+      cancel() { cancelled++; active.reject(Error('cancelled')); }
+    }
+  };
+  const manual = fs.readFileSync(generated + 'pages/settings/MemorySyncPage.ets', 'utf8');
+  const body = manual.slice(manual.indexOf('struct MemorySyncPage'), manual.indexOf('  @Builder Action'))
+    .replace('struct MemorySyncPage', 'class MemorySyncPage').replaceAll('@State ', '');
+  const Page = runInNewContext(stripTypeScriptTypes(body + '}\nMemorySyncPage;'), ports);
+  const page = new Page();
+  page.getUIContext = () => ({});
+  const home = fs.readFileSync(generated + 'pages/Index.ets', 'utf8');
+  const method = home.slice(home.indexOf('  private async syncTaskCollections'), home.indexOf('  private async testCloudService'));
+  const batch = runInNewContext(stripTypeScriptTypes('(class {' + method + '}).prototype.syncTaskCollections'), ports);
+  const task = { facade: { hasPublishedProfileClaims: () => false }, context: ports.getContext, reloadData() {} };
+
+  const pending = page.sync();
+  await new Promise(setImmediate);
+  page.onPageHide();
+  assert.deepEqual(scopes, [false]);
+  assert.equal(cancelled, 0);
+  values.set('cloudPlannerModel', 'two');
+  assert.throws(guard, /模型配置发生变化/);
+  await assert.rejects(batch.call(task), /正在整理/);
+  page.onBackPress();
+  await pending;
+  assert.equal(cancelled, 1);
+  assert.equal(values.get('androidMemorySyncBusy'), false);
+
+  const late = Promise.withResolvers();
+  confirmed = () => late.promise;
+  const unconfirmed = page.sync();
+  await new Promise(setImmediate);
+  page.onPageHide();
+  late.resolve({ index: 1 });
+  await unconfirmed;
+  values.delete('cloudPlannerBaseUrl');
+  await batch.call(task);
+  assert.deepEqual(scopes, [false, true]);
+  assert.equal(values.get('androidMemorySyncBusy'), false);
+});
+
 const chatTypes = module(generated + 'pages/chat/ChatSessionTypes.ets', 'splitAssistantThinkingContent,CHAT_MESSAGE_KIND_CHAT');
 const extraction = module(generated + 'datamanager/ChatMemoryExtraction.ets',
   'pendingChatMemoryInputs,chatMemoryBatches,CHAT_MEMORY_WINDOW_MS,ChatMemoryResponseError', {
@@ -675,5 +1086,76 @@ await check('collection setup offers only missing services and rechecks after th
   assert.deepEqual((await run(true, false, true, [1])).opened, ['guiWirelessAutoSetup']);
   await assert.rejects(run(false, false, true, [0]), /cancelled/);
   await assert.rejects(run(false, false, true, [], false), /Android 14/);
+});
+await check('WeChat topic and capture-day groups retain conversation boundaries and reopen from the index', async () => {
+  const data = generated + 'datamanager/';
+  const ports = { normalizeFreeText: s => s.trim(), normalizeLookupText: s => s.trim().toLowerCase(),
+    createBooleanMap: () => ({}), createNumberMap: () => ({}), createStringMap: () => ({}), sourceDisplayName: () => '微信' };
+  const identity = module(data + 'CollectionChatIdentity.ets', 'wechatConversationHeader,collectionFileContact,wechatCaptureContact', ports);
+  const { wechatCollectionCard } = module(data + 'WechatCollectionPresentation.ets', 'wechatCollectionCard', identity);
+  const { CollectionGroupingService } = module(data + 'CollectionGroupingService.ets', 'CollectionGroupingService', ports);
+  const { captureDayGroups } = module(data + 'CaptureDayGroups.ets', 'captureDayGroups', { ...identity, sourceAppDisplayName: () => '微信' });
+  const card = (contact, topic) => wechatCollectionCard({ file_name: 'com.tencent.mm__wechat_auto_summary__contact-hash.md',
+    entry_text: '## 微信联系人「' + contact + '」最近 2 天消息采集' }, { summary: '已经确认周五交付', chat_topic: topic });
+  const topic = '交付时间确认';
+  const day = '2026-11-29', next = '2026-11-30';
+  const event = (id, contact, subject) => ({ event_id: id, event_date: '2026-11-27', domains: [], sources: ['微信'],
+    source_refs: [day + '/a.md#1', day + '/a.md#2'], wechat_card: card(contact, subject) });
+  const events = [event('a', '产品组', topic), event('b', '产品组', topic), event('c', '设计/A组', topic),
+    event('d', '产品组', '日常沟通'), event('e', '产品组', '日常沟通')];
+  events[0].source_refs.push(next + '/b.md#1');
+  const legacy = { ...events[0], event_id: 'legacy', wechat_card: undefined, normalized_fact: '会话名称：原有群聊' };
+  const saved = { group_id: 'old-id', title: '旧分组', time: day, event_ids: ['legacy'] };
+  const service = Object.create(CollectionGroupingService.prototype);
+  const groups = await service.buildGroupsForTab({ tabId: 'chat', title: '聊天记录' }, [...events, legacy], {}, { groups: [saved] });
+  assert.equal(groups.length, 5);
+  assert.equal(groups.find(g => g.group_id === 'old-id'), saved);
+  assert.deepEqual(Array.from(groups.find(g => g.title === '产品组 · ' + topic).event_ids).sort(), ['a', 'b']);
+  const row = e => ({ id: e.event_id, thumbnailUri: '' });
+  const dates = captureDayGroups([...events, legacy], [], row);
+  assert.equal(dates[0].time, next);
+  assert.equal(dates.find(g => g.title === day + ' - 微信 · 产品组').eventCount, 4);
+  assert.equal(dates.find(g => g.title === day + ' - 微信 · 原有群聊').eventCount, 1);
+  const target = dates.find(g => g.title === day + ' - 微信 · 设计/A组');
+  assert.equal(target.id, 'capture-day/' + day + '/wechat/' + encodeURIComponent('设计/A组'));
+  const loaded = [];
+  const restored = captureDayGroups(events, [], e => { loaded.push(e.event_id); return row(e); }, target.id);
+  assert.deepEqual(loaded, ['c']);
+  assert.deepEqual(restored[0], target);
+});
+await check('both Codex replies use the offline renderer with native Markdown fallback', () => {
+  const parser = module(generated + 'utils/markdown/MarkdownParser.ets', 'parseMarkdown');
+  const { buildCodexMathDocument } = module(generated + 'utils/markdown/CodexMathDocument.ets',
+    'buildCodexMathDocument', parser);
+  for (const text of ['**plain Markdown**', 'price $5 and $10', '`$x$`', '```text\n$x$\n```', '\\$x$']) {
+    assert.equal(buildCodexMathDocument(text), null);
+  }
+  const doc = buildCodexMathDocument('Inline $x$ and \\(y\\).\n\n$$\\frac{1}{2}$$\n\n\\[z^2\\]\n\n' +
+    '[file](sandbox:/output/report.md) <img src="https://fixture.invalid">');
+  assert.equal((doc.html.match(/class="math-inline"/g) || []).length, 2);
+  assert.equal((doc.html.match(/class="math-block"/g) || []).length, 2);
+  assert.match(doc.html, /&lt;img /);
+  assert.match(doc.html, /href="#" data-link="0"/);
+  assert.deepEqual(Array.from(doc.links), ['sandbox:/output/report.md']);
+  const read = name => fs.readFileSync(generated + name + '.ets', 'utf8');
+  assert.match(read('pages/codex/CodexPage'), /CodexMarkdownView\(\{ text: item.text,/);
+  assert.match(read('pages/chat/ChatMessageList'), /CodexChatRunCard\(\{ runId: runId, sessionId: this.sessionId \}\)/);
+  assert.match(read('pages/codex/CodexChatRunCard'), /CodexMarkdownView\(\{ text: codexMarkdownExcerpt/);
+  assert.match(read('pages/codex/CodexMarkdownView'), /blockNetwork\(true\)[\s\S]*?MarkdownView\(\{ text: this.text,/);
+});
+await check('saved chat only restores valid Codex run references for the result card', () => {
+  const helpers = module(generated + 'pages/chat/ChatSessionTypes.ets',
+    'CHAT_MESSAGE_KIND_CHAT,chatMessageImagePath,chatMessageImagePaths,chatMessageThinkingCollapsed,' +
+    'chatMessageThinkingContent,chatMessageVoiceMetadataForStorage,splitAssistantThinkingContent',
+    { optionalChatVoiceMetadata: () => undefined });
+  const { ChatSessionStorage } = module(generated + 'utils/ChatSessionStorage.ets', 'ChatSessionStorage', helpers);
+  const legacy = { role: 'assistant', kind: 'chat', id: 'old', content: '旧回复', trace: [] };
+  const run = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const messages = ChatSessionStorage.normalizeMessages([legacy,
+    { ...legacy, id: 'new', codexRunIds: [run, '../other', run, 1] }]);
+  const restored = ChatSessionStorage.normalizeMessages(JSON.parse(JSON.stringify(messages)));
+  assert.equal(restored[0].codexRunIds, undefined);
+  assert.equal(restored[0].content, legacy.content);
+  assert.deepEqual(Array.from(restored[1].codexRunIds), [run]);
 });
 console.log(JSON.stringify({ passed, scope: 'Shared integration contracts with controlled ports; no real provider inference claim' }));

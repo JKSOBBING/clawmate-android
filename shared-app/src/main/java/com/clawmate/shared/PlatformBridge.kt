@@ -35,6 +35,7 @@ import com.clawmate.platform.voice.PcmSpeechPlayer
 import com.clawmate.platform.voice.SpeechFilePlayer
 import com.clawmate.platform.reminder.CollectionReminderEngine
 import com.clawmate.app.task.runner.WorkflowModelMailbox
+import com.clawmate.app.task.runner.WorkflowModelRequest
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.Closeable
@@ -43,9 +44,19 @@ import kotlinx.coroutines.runBlocking
 /** Android APIs only; no account, service endpoint or vendor-specific dependency. */
 class PlatformBridge(private val activity: StageActivity) :
     BridgePlugin(activity, "ClawMatePlatform", activity.bridgeManager), Closeable {
+    internal val memorySync = com.clawmate.platform.memory.MemorySyncService.session(activity) {
+        callMethod("memorySyncWindowChanged")
+    }
+    fun memorySyncBegin(): String = onUi { memorySync.begin() }
+    fun memorySyncState(id: String): String = onUi {
+        val state = checkNotNull(memorySync.state(id)) { "记忆同步已结束" }
+        JSONObject().put("ready", state.ready).put("interruptions", state.interruptions).toString()
+    }
+    fun memorySyncFinish(id: String): Boolean = onUi { memorySync.finish(id); true }
     fun legacyImportStatus(): String = LegacyDataImport.status(activity.applicationContext)
     private val modelProfile by lazy { com.clawmate.platform.mika.MikaEndpoints.experienceProfile(activity) }
     fun installedModelDefaults(): String = modelProfile.toString()
+    fun workflowDisplayProfiles(): String = SharedNativeWork.workflowDisplayProfiles(activity.applicationContext)
     private val plannerTransport by lazy { ExperiencePlannerTransport(modelProfile.optString("cloudPlannerBaseUrl")) }
     fun plannerRequestStart(url: String, key: String, body: String, timeout: Int): String =
         plannerTransport.start(url, key, body, timeout)
@@ -88,26 +99,6 @@ class PlatformBridge(private val activity: StageActivity) :
     fun acceptJAccountLinkFromActivity(url: String): Boolean = acceptJAccountLink(url)
     fun sourceAuthActivityResult(code: Int, result: Int, data: Intent?): Boolean = sourceAuth.activityResult(code, result, data)
     private val sourceJobs = NativeOperations<String>(1)
-    private val wechat = com.clawmate.platform.gui.WechatCollectionDevice(activity)
-    private val wechatSteps = NativeOperations<String>(1)
-
-    fun wechatStepStart(token: String, action: String): String {
-        if (JSONObject(action).getString("action") == "open") onUi { wechat.reserve(token) }
-        return wechatSteps.start {
-            try {
-                JSONObject().put("text", runBlocking { wechat.step(token, action) }).toString()
-            } catch (error: Exception) {
-                JSONObject().put("error", error.message ?: "微信窗口操作失败").toString()
-            }
-        }
-    }
-
-    fun wechatStepPoll(id: String): String {
-        val step = wechatSteps.poll(id)
-        return JSONObject().put("state", step.state).put("result", step.value.orEmpty()).toString()
-    }
-
-    fun wechatStop(token: String) = onUi { wechat.stop(token); true }
     private var awaitingCalendarPermission = false
     private fun calendarPermissions(write: Boolean) = if (write)
         arrayOf(android.Manifest.permission.READ_CALENDAR, android.Manifest.permission.WRITE_CALENDAR)
@@ -182,10 +173,16 @@ class PlatformBridge(private val activity: StageActivity) :
         .toString()
     // 本地模型下载到应用私有目录：进程内单任务，支持断点续传、SHA256 校验、暂停/取消与删除。
     private val modelDownloader by lazy { com.clawmate.platform.localmodel.download.ModelDownloadRegistry.of(activity.filesDir) }
-    private val modelManager by lazy { com.clawmate.platform.localmodel.LocalModelManager(activity.filesDir) }
+    private val modelManager by lazy { com.clawmate.platform.localmodel.LocalModelManager(activity.filesDir, com.clawmate.inference.Mobi2bText::recognizes) }
     private val ggufPicker by lazy { GgufPicker(activity, modelManager) }
-    private val localInference = LocalInferenceJobs({ modelManager.resolveGguf(it) }) { model, messages, threads, cancelled, onText ->
-        MobiInferTextEngine.generate(model, messages, 512, threads, cancelled, onText)
+    private val hexagon by lazy { com.clawmate.inference.HexagonRuntime(activity.applicationContext) }
+    fun localBackendMode(): String = hexagon.mode()
+    fun localBackendSelect(mode: String): String = hexagon.select(mode)
+
+    private val localInference = LocalInferenceJobs({ modelManager.resolveTextInput(it) }) { model, messages, threads, cancelled, onText ->
+        val backend = hexagon.selectedDirectory()
+        val text = if (model.isDirectory) com.clawmate.inference.Mobi2bText.prepare(activity, model, cancelled) else model
+        MobiInferTextEngine.generate(text, messages, 512, threads, backend, cancelled, onText)
     }
 
     fun localModelImport(): String = onUi { ggufPicker.start() }
@@ -290,6 +287,7 @@ class PlatformBridge(private val activity: StageActivity) :
 
     fun codexRunTaskStart(raw: String): String = codex.codexRunTaskStart(raw)
     fun codexRunTaskPoll(id: String): String = codex.codexRunTaskPoll(id)
+    fun codexRunCard(id: String, sessionId: String): String = codex.codexRunCard(id, sessionId)
     fun codexRunTaskCancel(id: String): Boolean = codex.codexRunTaskCancel(id)
 
     /** Routes a picker result back to the waiting Codex call; true when consumed. */
@@ -407,9 +405,9 @@ class PlatformBridge(private val activity: StageActivity) :
     fun workflowDeciderHttpAllowed(url: String): Boolean = com.clawmate.platform.mika.MikaVisionConfig.run {
         permitsWorkflowHttp(url, workflowHttpOrigin(activity))
     }
-    fun workflowStartCollection(raw: String, runName: String, autoSave: Boolean, destination: String): String {
+    fun workflowStartCollection(raw: String, runName: String, autoSave: Boolean, destination: String, directChatCapture: Boolean = false): String {
         require(destination.length <= 240 && destination.none(Char::isISOControl))
-        return startWorkflow(raw, interactive = true, collectionRun = runName, autoSave = autoSave, destination = destination)
+        return startWorkflow(raw, interactive = true, collectionRun = runName, autoSave = autoSave, destination = destination, directChatCapture = directChatCapture)
     }
     fun workflowStartInteractive(raw: String): String = startWorkflow(raw, interactive = true)
     fun workflowStartGui(raw: String, destination: String): String {
@@ -424,19 +422,19 @@ class PlatformBridge(private val activity: StageActivity) :
     }
 
     private fun startWorkflow(raw: String, interactive: Boolean, destination: String = "",
-        mika: com.clawmate.platform.gui.MikaWorkflowSession? = null, collectionRun: String? = null, autoSave: Boolean = false): String {
+        mika: com.clawmate.platform.gui.MikaWorkflowSession? = null, collectionRun: String? = null, autoSave: Boolean = false, directChatCapture: Boolean = false): String {
         require(raw.length <= 256000) { "工作流配置过长" }
-        val mailbox = WorkflowModelMailbox()
-        val session = mika ?: collectionRun?.let {
+        val parallelHistory = directChatCapture && !autoSave && Regex("\"continue_history\"\\s*:").containsMatchIn(raw)
+        val mailbox = WorkflowModelMailbox(if (parallelHistory) 2 else 1)
+        val session = mika ?: (collectionRun ?: "android-" + System.currentTimeMillis()).takeIf { interactive }?.let {
             com.clawmate.platform.gui.MikaWorkflowSession(activity, "", "", "", null, it, mailbox, autoSave, destination,
-                java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { b -> "%02x".format(b) })
+                java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { b -> "%02x".format(b) },
+                directChatCapture, parallelHistory)
         }
         return try {
             val id = workflowJobs.start {
                 try {
-                    if (interactive) SharedNativeWork.runWorkflow(raw, mailbox, session) { definition ->
-                        com.clawmate.platform.gui.GuiControlEntry.runWorkflow(activity, definition, mailbox, destination)
-                    } else SharedNativeWork.runWorkflow(raw, mailbox)
+                    SharedNativeWork.runWorkflow(raw, mailbox, session)
                 } finally { session?.close(); mailbox.close() }
             }
             workflowModels.keys.filter { it != id }.forEach { workflowModels.remove(it)?.close() }
@@ -450,6 +448,7 @@ class PlatformBridge(private val activity: StageActivity) :
         val detail = if (result == null) "" else JSONObject()
             .put("status", result.status.name.lowercase())
             .put("message", result.message).put("resultSummary", result.resultSummary)
+            .put("hasSummaryReadFailure", result.hasSummaryReadFailure)
             .put("collectionModelRequests", result.collectionModelRequests)
             .put("summaryEntries", JSONArray(result.summaryEntries.map { JSONObject().put("day", it.day).put("text", it.text) }))
             .put("steps", JSONArray(result.steps.map { step ->
@@ -457,23 +456,33 @@ class PlatformBridge(private val activity: StageActivity) :
                     .put("message", step.note).put("detail", step.detail)
                     .put("output", step.output?.let { JSONObject(it.toString()) })
             })).toString()
-        val tool = workflowModels[id]?.peek()
+        val tools = workflowModels[id]?.requests().orEmpty()
         if (operation.state != "running") workflowModels.remove(id)?.close()
         return JSONObject().put("v", 1).put("status", operation.state).put("result", detail)
-            .put("tool", tool?.let { JSONObject().put("id", it.id).put("mode", it.mode).put("question", it.question)
-                .put("captureOnly", it.captureOnly).put("captureDay", it.captureDay).put("image", it.image).put("schema", it.schema?.let { schema -> JSONObject(schema.toString()) }) }).toString()
+            .put("tool", tools.firstOrNull()?.let(::workflowModelJson))
+            .put("tools", tools.takeIf { it.any(WorkflowModelRequest::orderedHistory) }?.let { JSONArray(it.map(::workflowModelJson)) })
+            .toString()
     }
+    private fun workflowModelJson(request: WorkflowModelRequest): JSONObject = JSONObject()
+        .put("id", request.id).put("mode", request.mode).put("question", request.question)
+        .put("chatPage", request.chatPage?.let { JSONObject(it.toString()) })
+        .put("resultImages", request.resultImages.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
+        .put("captureOnly", request.captureOnly).put("captureDay", request.captureDay).put("image", request.image)
+        .put("schema", request.schema?.let { JSONObject(it.toString()) }).put("orderedHistory", request.orderedHistory)
+    fun workflowValidateSummary(id: String, request: String, response: String): String =
+        checkNotNull(workflowModels[id]) { "摘要所属任务已结束" }.summaryValidationError(request, response)
+
     fun workflowToolReply(id: String, request: String, raw: String): Boolean {
         require(raw.length <= 100000) { "模型结果超出限制" } // JSON escaping can expand the bounded 16K response.
         val mailbox = workflowModels[id] ?: return false
-        if (mailbox.peek()?.id != request) return false
+        if (mailbox.peek(request) == null) return false
         val reply = JSONObject(raw)
         require(reply.keys().asSequence().all { it in setOf("response", "error") } &&
             (!reply.has("response") || reply.get("response") is String) && (!reply.has("error") || reply.get("error") is String)) { "模型回复格式无效" }
         return mailbox.reply(request, reply.optString("response"), reply.optString("error"))
     }
     fun workflowToolPending(id: String, request: String): Boolean = onUi {
-        val pending = workflowModels[id]?.peek()?.takeIf { it.id == request } ?: return@onUi false
+        val pending = workflowModels[id]?.peek(request) ?: return@onUi false
         if (pending.mode == "xhs_public_choice") {
             com.clawmate.platform.gui.GuiControlService.connected?.xhsModelWindowReady() == true
         } else if (pending.mode == "screen_collection") {
@@ -882,7 +891,7 @@ class PlatformBridge(private val activity: StageActivity) :
     }
 
     override fun close() {
-        wechatSteps.close(); onUi { wechat.close() }
+        memorySync.close()
         localInference.close(); ggufPicker.close()
         if (codexBridge.isInitialized()) codex.close()
         if (codexPickers.isInitialized()) pickers.close()

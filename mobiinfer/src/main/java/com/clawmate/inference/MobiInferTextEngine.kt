@@ -6,7 +6,7 @@ import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.CancellationException
 
-/** Synchronous, CPU-backed GGUF inference. The caller owns scheduling and message storage. */
+/** Synchronous GGUF inference on CPU or a selected Hexagon DSP. The caller owns scheduling and message storage. */
 object MobiInferTextEngine {
     @Synchronized
     fun generate(
@@ -16,6 +16,12 @@ object MobiInferTextEngine {
         threads: Int,
         cancelled: () -> Boolean,
         onText: (String) -> Unit,
+    ) = generate(model, messages, maxTokens, threads, null, cancelled, onText)
+
+    @Synchronized
+    fun generate(
+        model: File, messages: List<Pair<String, String>>, maxTokens: Int, threads: Int,
+        hexagonDirectory: File?, cancelled: () -> Boolean, onText: (String) -> Unit,
     ) {
         require(model.isFile && model.canRead()) { "无法读取 GGUF 模型，请重新选择模型。" }
         require(messages.lastOrNull()?.first == "user") { "最后一条消息必须来自用户。" }
@@ -27,7 +33,7 @@ object MobiInferTextEngine {
             if (cancelled()) throw CancellationException("本地生成已取消")
         }
         checkActive()
-        val handle = NativeGguf.open(model.absolutePath.toByteArray(), threads, ::checkActive)
+        val handle = NativeGguf.open(model.absolutePath.toByteArray(), threads, ::checkActive, hexagonDirectory?.absolutePath?.toByteArray())
         try {
             val history = messages.toMutableList()
             var available: Int
@@ -84,7 +90,8 @@ object MobiInferTextEngine {
 
 internal object NativeGguf {
     init { System.loadLibrary("clawmate_llama") }
-    external fun open(model: ByteArray, threads: Int, checkActive: Runnable): Long
+    external fun open(model: ByteArray, threads: Int, checkActive: Runnable, hexagonDirectory: ByteArray?): Long
+    external fun prepareMobi2b(dir: ByteArray, output: ByteArray, checkActive: Runnable)
     external fun prompt(handle: Long, roles: Array<ByteArray>, texts: Array<ByteArray>): Int
     external fun prefillBatch(handle: Long): Boolean
     external fun next(handle: Long): ByteArray?

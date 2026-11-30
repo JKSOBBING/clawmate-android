@@ -6,12 +6,19 @@ import com.clawmate.app.task.runner.StepOutcome
 import com.clawmate.app.task.runner.WorkflowGuiTask
 import com.clawmate.platform.display.BackgroundDisplay
 import com.clawmate.platform.mika.MikaRunStore
+import com.clawmate.platform.mika.MikaEndpoints
+import com.wangzan101.mika.core.model.Capabilities
+import com.wangzan101.mika.core.model.ChatModel
+import com.wangzan101.mika.core.model.OpenAiCompatModel
+import com.clawmate.app.task.runner.WorkflowModelRequest
 import com.clawmate.platform.mika.MikaVisionConfig
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
@@ -31,7 +38,20 @@ class MikaWorkflowSession(
     autoSave: Boolean = false,
     private val destination: String = "",
     reviewTask: String = "",
+    directChatCapture: Boolean = false,
+    internal val parallelHistory: Boolean = false,
 ) : WorkflowGuiTask, Closeable {
+    internal suspend fun routingModel(): ChatModel? {
+        val mailbox = modelAccess ?: return null
+        val client = collection?.http ?: return null
+        val reply = mailbox.evaluate(WorkflowModelRequest("", "planner_config", "", "", null))
+        val config = org.json.JSONObject(reply)
+        val origin = MikaEndpoints.experienceProfile(activity).optString("cloudPlannerBaseUrl")
+        val base = MikaEndpoints.planner(config.getString("url"), origin)?.second ?: return null
+        return OpenAiCompatModel(base, config.optString("key").ifBlank { null }, config.getString("model"),
+            Capabilities(toolCalls = false, vision = false, contextTokens = 16_000, reasoning = false), client)
+    }
+
     internal var purpose: String? = null
         private set
     internal var navigationTaps: Int? = null
@@ -51,11 +71,11 @@ class MikaWorkflowSession(
     }
 
     internal val collection = modelAccess?.let { VirtualWorkflowCollection(activity, it, if (autoSave) DailyReview.at(
-        runName.removePrefix("android-").substringBefore('-').toLongOrNull() ?: System.currentTimeMillis(), reviewTask) else null) }
+        runName.removePrefix("android-").substringBefore('-').toLongOrNull() ?: System.currentTimeMillis(), reviewTask) else null, directChatCapture) }
     internal suspend fun runPublic(definition: com.clawmate.app.task.model.WorkflowDefinition) =
         GuiControlEntry.runWorkflow(activity, definition, requireNotNull(modelAccess), destination, requireNotNull(collection))
 
-    internal val previewState = MikaPreviewState(hidden = collection == null)
+    internal val previewState = MikaPreviewState(zoomed = true, hidden = false)
     internal var packageName = ""
     internal var appName = ""
     internal var runId = ""
@@ -138,7 +158,9 @@ class MikaWorkflowSession(
 
     internal suspend fun performAction(step: WorkflowStep, port: MikaScreenPort) = when (step.action) {
         "screenshot" -> {
+            collection?.requireCapturePage(port)
             val (jpeg, width, height) = port.standaloneScreenshot()
+            val chatContext = collection?.chatFrameContext(port, jpeg, parallelHistory)
             val requested = (step.raw["file_name"] as? JsonPrimitive)?.content ?: "screenshot.jpg"
             val stem = requested.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifEmpty { "screenshot" }
             val name = "$stem.jpg"
@@ -148,6 +170,7 @@ class MikaWorkflowSession(
                 val path = images.publish(name).single()
                 buildJsonObject {
                     put("action", "screenshot"); put("display_id", displayId); put("package_name", packageName)
+                    chatContext?.let { put("chat_frame_context", it) }
                     put("file_name", name); put("width", width); put("height", height)
                     put("image_path", path); put("image_b64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
                     put("reused_screenshot", false); put("source_screenshot", "mika_window")
@@ -155,13 +178,20 @@ class MikaWorkflowSession(
                 }
             }
         }
-        "swipe_with_coords" -> {
-            fun coord(key: String) = (step.raw[key] as? JsonPrimitive)?.intOrNull ?: error("滑动缺少坐标 $key")
-            val result = port.workflowSwipe(coord("start_x"), coord("start_y"), coord("end_x"), coord("end_y"))
+        "swipe", "swipe_with_coords" -> {
+            val automatic = step.action == "swipe"
+            val gesture = savedWorkflowSwipe(step.raw, automatic)
+            val result = port.workflowSwipe(gesture)
             check(result is com.wangzan101.mika.core.uistate.ActionResult.Ok) { "滑动未完成: $result" }
             buildJsonObject {
-                put("action", "swipe_with_coords"); put("display_id", displayId); put("package_name", packageName)
+                put("action", step.action); put("display_id", displayId); put("package_name", packageName)
                 put("result", "ok"); put("changed", result.changed)
+                if (automatic) {
+                    put("direction", (step.raw["direction"] as? JsonPrimitive)?.content?.trim()?.lowercase().orEmpty())
+                    put("duration_ms", gesture.durationMs)
+                    put("start_x", gesture.start.first); put("start_y", gesture.start.second)
+                    put("end_x", gesture.end.first); put("end_y", gesture.end.second)
+                }
             }
         }
         else -> {
@@ -202,9 +232,13 @@ class MikaWorkflowSession(
             MikaPhoneEntry.runCloud(activity, goal, url, model, key,
                 visionConfig = vision, workflow = this, openOnly = openOnly, maxSteps = step.maxSteps?.toInt())
         }
+        var extractionError = ""
         val paths = if (result.status == "success" && extract) {
             try { withContext(Dispatchers.IO) { images.publish() } }
-            catch (error: IOException) { return StepOutcome.Failure("无法保存本次工作流截图") }
+            catch (error: IOException) {
+                extractionError = "无法保存本次工作流截图"
+                emptyList()
+            }
         } else emptyList()
         return when (result.status) {
             "success" -> StepOutcome.Success(buildJsonObject {
@@ -218,11 +252,14 @@ class MikaWorkflowSession(
                 if (openOnly) put("planner_task_description", goal) else {
                     put("response", (result.workflowOutput?.get("response") as? JsonPrimitive)?.content ?: result.message)
                     put("run_id", runId)
+                    result.workflowOutput?.get("final_decider_reasoning")?.let { put("final_decider_reasoning", it) }
                     if (paths.isNotEmpty()) {
                         put("result_screenshot_path", paths.last())
                         put("result_screenshot_paths", buildJsonArray { paths.forEach { add(JsonPrimitive(it)) } })
                         put("result_extraction_screenshot_count", paths.size)
-                    } else if (extract) put("result_extraction_error", "当前目标窗口无法提供可核验的结果截图")
+                    } else if (extract) {
+                        put("result_extraction_error", extractionError.ifEmpty { "当前目标窗口无法提供可核验的结果截图" })
+                    }
                 }
             })
             "cancelled" -> StepOutcome.Cancelled(result.message)

@@ -10,6 +10,7 @@ import { HomeComfortChatStore } from '../pages/home/HomeComfortChatStore';
 import { FloatingArchive } from '../platform/FloatingArchive';
 import { CollectionPage } from '../pages/collection/CollectionPage';
 import { TaskPage } from '../pages/task/TaskPage';
+import { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';
 import { PERSONAL_INFO_MEMORY_SCENE_ID } from '../utils/WorkflowSceneConfig';
 import { ChatPage } from '../pages/chat/ChatPage';
 import { CodexPage } from '../pages/codex/CodexPage';
@@ -28,6 +29,7 @@ import { PrivacyConsentDialog } from '../components/PrivacyConsentDialog';
 import { AiServiceAccess } from '../utils/AiServiceAccess';
 import { showToastSafely } from '../utils/PromptSafe';
 import { SettingsStore } from '../platform/SettingsStore';
+import { MemorySyncRun } from '../platform/MemorySyncRun';
 import { DataManagerFacade, createEmptyHomeProfileViewModel, createEmptyCollectionViewModels } from '../datamanager/DataManagerFacade';
 import { DataManagerModelConfig, HomeProfileViewModel, CollectionViewModel, CollectionGroupViewModel, IndexedEvent } from '../datamanager/DataManagerTypes';
 import { HomeTaskSuggestion, buildHomeTaskSuggestionPrompt, parseHomeTaskSuggestions } from '../pages/home/HomeTaskSuggestion';
@@ -150,6 +152,7 @@ struct Index {
   private modelTimer: number = -1;
   private client: CloudModelClient = new CloudModelClient();
   private facade: DataManagerFacade | null = null;
+  private taskMemorySync: MemorySyncRun | null = null;
   private activeRecord: ChatSessionRecord | null = null;
   private generation: number = 0;
   private mikaEvidenceMessageId: string = '';
@@ -184,6 +187,7 @@ struct Index {
   onPageShow(): void { this.resumeModelPolling(); CollectionReminderService.setWindowReady(true); this.startRuntime(); if (this.ready) { this.reloadData(); CollectionReminderService.refresh().catch(() => {}); } }
   onPageHide(): void { this.stopWechat(); CollectionReminderService.setWindowReady(false); this.stopModelPolling(); if (!this.mikaStarting && this.mikaRunId.length === 0) { this.cancelChat(); } this.stopRuntime(); this.stopVoice(); this.stopAsr(); this.saveSettings(); this.persistChat(); }
   aboutToDisappear(): void {
+    this.taskMemorySync?.cancel();
     Bridge.createBridge('ClawMatePlatform').unRegisterMethod('floatingArchiveChanged').catch(() => {});
     Bridge.createBridge('ClawMatePlatform').unRegisterMethod('floatingNoteHomeArrived').catch(() => {});
     this.wirelessTicket = '';
@@ -226,6 +230,7 @@ struct Index {
       SettingsStore.importLegacy(context, await migration.callMethod('legacySettings') as string);
     }
     SettingsStore.initialize(context, await migration.callMethod('installedModelDefaults') as string);
+    WorkflowSwipeConfig.initialize(await migration.callMethod('workflowDisplayProfiles') as string);
     CollectionReminderService.initialize(context);
     await migration.registerMethod({ name: 'floatingArchiveChanged', method: (): boolean => { this.refreshFloatingArchive(); return true; } });
     await migration.registerMethod({ name: 'floatingNoteHomeArrived', method: (): boolean => {
@@ -247,6 +252,7 @@ struct Index {
       state: (id: string, status: VoiceInteractionStatus): void => { this.voiceMessageId = id; this.voiceStatus = status; },
       authorize: async (): Promise<void> => { await this.authorizeCloud(); } });
     PrivacyConsent.setRevokeHandler((): void => {
+      MemorySyncRun.revokeCloud();
       this.stopWechat();
       if (this.cloudSpeech?.ownsVoice()) { this.stopVoice(); }
       if (this.mikaStarting || this.mikaRunId.length > 0) { this.cancelChat(); }
@@ -498,6 +504,8 @@ struct Index {
     if (this.facade === null) { throw new Error('汇总尚未就绪，请重试'); }
     if (AppStorage.get<boolean>('androidMemorySyncBusy') === true) { throw new Error('正在整理资料，请稍后重试'); }
     AppStorage.setOrCreate('androidMemorySyncBusy', true);
+    let run = new MemorySyncRun();
+    this.taskMemorySync = run;
     try {
       let config: DataManagerModelConfig = { baseUrl: '', apiKey: '', enabled: false };
       if ((AppStorage.get<string>('cloudPlannerBaseUrl') || '').trim()) {
@@ -519,10 +527,10 @@ struct Index {
       } else if (this.facade.hasPublishedProfileClaims()) {
         throw new Error('采集结果已保留，请先配置画像模型再同步，以保留已有画像');
       }
-      let result = await this.facade.refresh(config, undefined, undefined, true);
+      let result = await run.refresh(this.context().filesDir, config, undefined, true);
       this.reloadData();
       showToastSafely('采集结果已同步到汇总，当前可检索 ' + result.eventCount + ' 条记录', 2600);
-    } finally { AppStorage.setOrCreate('androidMemorySyncBusy', false); }
+    } finally { this.taskMemorySync = null; AppStorage.setOrCreate('androidMemorySyncBusy', false); }
   }
   private async testCloudService(): Promise<void> {
     try {
@@ -907,13 +915,26 @@ struct Index {
                   { role: 'user', content: result.message + '\n' + result.guidance }] }, { onContentDelta: onDelta });
             } else { onDelta(result.message || '手机任务已结束'); }
           } else {
+            const evidence = new Map<string, string>();
+            const receipts: string[] = [];
             await SharedAgent.run(this.client, options, (raw: string): string => {
               this.ensureGeneration(generation);
               if (this.facade === null) { return '{"ok":false,"error":"数据管理器未就绪"}'; }
-              return MemoryQuery.execute(this.facade, raw);
+              const result = MemoryQuery.execute(this.facade, raw, evidence);
+              receipts.push(result);
+              return result;
             }, (): boolean => generation === this.generation, onDelta, addTrace,
-            allowCodex ? this.codexDelegation(text, generation) : undefined, DEFAULT_SHARED_AGENT_BUDGETS,
+            allowCodex ? this.codexDelegation(text, generation, this.sessionId, (runId: string): void => {
+              if (this.activeRecord !== record || generation !== this.generation) { return; }
+              const existing = assistant.codexRunIds || [];
+              if (!existing.includes(runId)) {
+                assistant.codexRunIds = existing.concat([runId]);
+                this.messages = this.messages.slice();
+                this.scheduleChatSave();
+              }
+            }) : undefined, DEFAULT_SHARED_AGENT_BUDGETS,
             (raw: string): Promise<string> => CollectedMemory.share(raw, options, (): boolean => generation === this.generation), phone, memory);
+            for (const note of MemoryQuery.citedSources(assistant.content, receipts)) { addTrace(note); }
           }
         }
         ensureActive();
@@ -1083,7 +1104,7 @@ struct Index {
           method, JSON.stringify({ url: deciderUrl, model: deciderModel, key: deciderKey }), memoryId) as string;
       } else if (method === 'mikaPhoneStart' && (/^https:\/\/[^/?#@\s]+(?::\d+)?(?:\/[^?#\s]*)?$/.test(deciderUrl) ||
         (deciderUrl.startsWith('http://') && await bridge.callMethod('workflowDeciderHttpAllowed', deciderUrl) === true)) && deciderModel.length <= 180) {
-        trace((deciderUrl.startsWith('http://') ? 'Mika · 原文筛选 ' : 'Mika · 使用看图模型 ') + (deciderModel || '服务端默认 Decider'));
+        trace('Mika · 手机界面由 Decider 执行 ' + (deciderModel || '服务端默认 Decider'));
         id = await bridge.callMethod('mikaPhoneStartWithVision', goal, options.baseUrl, options.model || '', options.apiKey || '',
           deciderUrl, deciderModel, deciderKey) as string;
       } else {
@@ -1126,7 +1147,8 @@ struct Index {
    * usable tool result: throwing here would abort the whole agent turn, and a run whose
    * outcome is unknown is reported as such so the model does not resend it.
    */
-  private codexDelegation(question: string, generation: number, delegationSession: string = this.sessionId): CodexDelegation {
+  private codexDelegation(question: string, generation: number, delegationSession: string = this.sessionId,
+    onResult: (runId: string) => void = (_runId: string): void => {}): CodexDelegation {
     return {
       run: async (request: CodexToolRequest): Promise<CodexRunOutcome> => {
         let fallback: CodexRunOutcome = {
@@ -1140,6 +1162,8 @@ struct Index {
           let expectedOrigin = '';
           let connectionId = '';
           let workspaceId = '';
+          let model = '';
+          let effort = '';
           if (request.continueRunId.length === 0) {
             fallback.status = 'unavailable';
             const target = await pickCodexChatTarget(this.getUIContext(), task, 0, delegationSession.startsWith('home-'));
@@ -1153,6 +1177,8 @@ struct Index {
             const computer = saved.find(item => item.id === target.connectionId);
             if (computer === undefined) { throw new Error('电脑连接已移除，请重新配对'); }
             connectionId = target.connectionId; workspaceId = target.workspaceId;
+            model = target.settings?.model || '';
+            effort = target.settings?.effort || '';
             expectedOrigin = computer.origin;
             task = await CollectedMemory.attachForCodex(question, task, this.context().filesDir,
               (computer.name || 'Codex 电脑') + '（' + computer.origin + '）', (): boolean => generation === this.generation);
@@ -1161,7 +1187,7 @@ struct Index {
           fallback.status = 'disconnected';
           const started = JSON.parse(await bridge.callMethod('codexRunTaskStart', JSON.stringify({
             task: task, continueRunId: request.continueRunId, sessionId: session, expectedOrigin: expectedOrigin,
-            connectionId: connectionId, workspaceId: workspaceId
+            connectionId: connectionId, workspaceId: workspaceId, model: model, effort: effort
           })) as string) as CodexStarted;
           if (!started || !started.id) {
             fallback.status = 'unavailable';
@@ -1177,7 +1203,10 @@ struct Index {
             if (typeof raw === 'string' && raw.length > 0) {
               const parsed = JSON.parse(raw) as CodexRunOutcome;
               const runId = parsed && typeof parsed.runId === 'string' ? parsed.runId : '';
-              if (runId.length > 0) { AppStorage.setOrCreate('androidCodexLastRunId', runId); }
+              if (runId.length > 0) {
+                AppStorage.setOrCreate('androidCodexLastRunId', runId);
+                if (parsed.answer || (Array.isArray(parsed.files) && parsed.files.length > 0)) { onResult(runId); }
+              }
               return {
                 ok: parsed.ok === true,
                 status: parsed.status || 'failed',
@@ -1444,22 +1473,17 @@ struct Index {
   private async runWechat(request: WechatAutoSummaryRequest): Promise<void> {
     if (this.wechatRunning || this.sending || this.thinking) { showToastSafely('已有任务正在运行，请先完成或停止'); return; }
     const run = new AndroidWechatCollection();
-    const pc = AppStorage.get<string>('androidTaskControlMode') === 'pc';
-    const base = (AppStorage.get<string>('hdcServerIp') || '').trim();
     this.wechat = run; this.wechatRunning = true; this.wechatCanStop = false;
-    this.wechatStatus = '等待确认采集范围';
+    this.wechatStatus = '正在准备采集';
     try {
-      const scope = request.mode === 'target_contact' ? '指定会话「' + request.target_contact + '」' :
-        '最近最多 ' + request.max_contacts + ' 个会话';
-      const answer = await promptAction.showDialog({ title: '采集微信消息？',
-        message: scope + '，最近 ' + request.days + ' 天。' +
-          (pc ? '由已配置的电脑桥 ' + base + ' 执行。' : '从本机微信界面读取。') +
-          '实际读到的消息保存在 ClawMate，可在汇总页同步整理。',
-        buttons: [{ text: '取消', color: '#65718B' }, { text: '确认采集', color: '#4F68FF' }] });
-      if (answer.index !== 1) { this.wechatStatus = '已取消，未开始采集'; return; }
-      this.wechatCanStop = !pc;
-      this.wechatStatus = pc ? '正在通过电脑采集微信消息' : '正在准备微信窗口';
-      await run.collect(this.context().filesDir, request, pc, base, (message: string): void => { this.wechatStatus = message; });
+      this.wechatCanStop = true;
+      this.wechatStatus = '正在准备手机任务';
+      await this.authorizeCloud();
+      const options = this.cloudOptions();
+      await run.collect(this.context().filesDir, request,
+        (goal: string, checkActive: () => void, trace: (message: string) => void): Promise<string> =>
+          this.runMikaPhoneTask(goal, options, checkActive, 'mikaPhoneStart', trace, ''),
+        (message: string): void => { this.wechatStatus = message; });
       this.wechatStatus = '采集完成，已保存 ' + run.saved + ' 个会话的记录，可点击同步整理。';
       CollectionReminderService.recordSuccessfulCollection().catch(() => {});
     } catch (error) {

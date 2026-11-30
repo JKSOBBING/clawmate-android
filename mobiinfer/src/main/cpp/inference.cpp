@@ -1,4 +1,11 @@
 #include "llama.h"
+#include "ggml-hexagon.h"
+#include "gguf.h"
+#include <functional>
+#include <android/log.h>
+#include <cstdlib>
+#include <cstring>
+#include <sys/system_properties.h>
 
 #include <jni.h>
 #include <algorithm>
@@ -8,6 +15,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+void prepare_mobi2b(const std::string &, const std::string &, const std::function<bool()> &);
 
 namespace {
 constexpr int CONTEXT_LIMIT = 4096;
@@ -84,7 +93,7 @@ void decode(Session & session, llama_token * tokens, int count) {
     }
 }
 
-// v0.4.5 calls progress synchronously on the loading thread, between tensor
+// MobiInfer calls progress synchronously on the loading thread, between tensor
 // reads. open() owns this JNI frame until llama_model_load_from_file returns.
 struct LoadProgress {
     JNIEnv * env;
@@ -103,13 +112,56 @@ struct LoadProgress {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_clawmate_inference_NativeGguf_open(JNIEnv * env, jobject, jbyteArray path, jint threads,
-                                            jobject check_active) {
+                                            jobject check_active, jbyteArray htp_directory) {
     return checked(env, jlong(0), [&] {
         static std::once_flag initialized;
-        std::call_once(initialized, llama_backend_init);
+        std::call_once(initialized, [] {
+            llama_backend_init();
+            auto log = [](ggml_log_level level, const char * message, void *) {
+                if (level == GGML_LOG_LEVEL_DEBUG && !std::strstr(message, "profile-op OPBATCH")) return;
+                __android_log_write(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO,
+                                    "ClawMateInference", message);
+            };
+            llama_log_set(log, nullptr);
+            ggml_log_set(log, nullptr);
+        });
         auto session = std::make_unique<Session>();
         auto params = llama_model_default_params();
+        ggml_backend_dev_t devices[] = {nullptr, nullptr};
+        params.devices = devices;
         params.n_gpu_layers = 0;
+        if (htp_directory != nullptr) {
+            const auto model_path = bytes(env, path);
+            std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(
+                gguf_init_from_file(model_path.c_str(), {true, nullptr}), gguf_free);
+            if (!metadata) throw std::runtime_error("无法读取 GGUF 元数据");
+            bool has_q8 = false;
+            for (int64_t i = 0; i < gguf_get_n_tensors(metadata.get()); ++i) {
+                const auto type = gguf_get_tensor_type(metadata.get(), i);
+                if (type == GGML_TYPE_Q8_0) has_q8 = true;
+                else if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16)
+                    throw std::runtime_error("此模型含 " + std::string(ggml_type_name(type)) +
+                                             " 张量。请切换 CPU，或为 Hexagon 选择 Q8_0 模型。");
+            }
+            if (!has_q8) throw std::runtime_error("此设备的 Hexagon 文字后端需要 Q8_0 模型");
+            static std::once_flag hexagon;
+            const auto dir = bytes(env, htp_directory);
+            std::call_once(hexagon, [&] {
+                setenv("GGML_HEXAGON_LIBHTP_DIR", dir.c_str(), 1);
+                setenv("ADSP_LIBRARY_PATH", dir.c_str(), 1);
+                setenv("GGML_HEXAGON_DEVICES", "1", 1);
+                char profiling[PROP_VALUE_MAX] = {};
+                __system_property_get("debug.clawmate.htp_profile", profiling);
+                if (!std::strcmp(profiling, "1")) setenv("GGML_HEXAGON_PROFILE", "1", 1);
+                auto reg = ggml_backend_hexagon_reg();
+                if (!reg || !ggml_backend_reg_dev_count(reg))
+                    throw std::runtime_error("MobiInfer 无法打开 Hexagon DSP。请检查设备驱动，或选择 CPU。");
+                ggml_backend_register(reg);
+            });
+            devices[0] = ggml_backend_dev_by_name("HTP0");
+            if (!devices[0]) throw std::runtime_error("Hexagon HTP0 不可用");
+            params.n_gpu_layers = -1;
+        }
         jclass runnable = env->FindClass("java/lang/Runnable");
         if (!runnable) return jlong(0);
         LoadProgress progress{env, check_active, env->GetMethodID(runnable, "run", "()V")};
@@ -136,6 +188,22 @@ Java_com_clawmate_inference_NativeGguf_open(JNIEnv * env, jobject, jbyteArray pa
         llama_sampler_chain_add(session->sampler, llama_sampler_init_temp(0.7f));
         llama_sampler_chain_add(session->sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
         return reinterpret_cast<jlong>(session.release());
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_clawmate_inference_NativeGguf_prepareMobi2b(JNIEnv * env, jobject, jbyteArray path,
+                                                    jbyteArray output, jobject check_active) {
+    checked(env, false, [&] {
+        auto cls = env->FindClass("java/lang/Runnable");
+        if (!cls) return false;
+        auto run = env->GetMethodID(cls, "run", "()V");
+        if (!run) return false;
+        prepare_mobi2b(bytes(env, path), bytes(env, output), [&] {
+            env->CallVoidMethod(check_active, run);
+            return !env->ExceptionCheck();
+        });
+        return true;
     });
 }
 

@@ -9,6 +9,10 @@ export class InstalledModels {
     return InstalledModels.matchesService(InstalledModels.profile.cloudPlannerBaseUrl, value);
   }
 
+  static isDeciderService(value: string): boolean {
+    return InstalledModels.matchesService(InstalledModels.profile.cloudDeciderBaseUrl, value);
+  }
+
   private static matchesService(origin: string, value: string): boolean {
     return !!origin && [origin, origin + '/v1', origin + '/v1/chat/completions'].includes(value.trim().replace(/\/$/, ''));
   }

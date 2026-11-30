@@ -88,10 +88,16 @@ internal class ChatCollectionEvidence(val goal: String, val fields: List<String>
         }
 
         suspend fun plan(goal: String, ask: suspend (String, String) -> String): ChatCollectionEvidence? {
+            // A single screen operation has its own completion receipt. Only collection or
+            // multi-field lookup needs a second, asynchronous evidence reviewer.
+            val research = Regex("采集|收集|搜集|汇总|整理|对比|比较|调研|调查|摘录|collect|compare|research|summari[sz]e", RegexOption.IGNORE_CASE)
+            val multiField = Regex("(?:查|找|读|搜|列出|look up|read|find).*(?:、|以及|和|及|,| and )", RegexOption.IGNORE_CASE)
+            val operation = Regex("打开|进入|点击|点按|切换|计算|发送|输入|滑动|open|launch|tap|click|calculate|swipe|send", RegexOption.IGNORE_CASE)
+            if (operation.containsMatchIn(goal) && !research.containsMatchIn(goal) && !multiField.containsMatchIn(goal)) return null
             val answer = request { ask(PLAN, goal) } ?: return null
             val array = answer["fields"] as? JsonArray ?: return null
             val fields = array.mapNotNull { (it as? JsonPrimitive)?.takeIf { v -> v.isString }?.content?.trim() }
-                .filter { it.length in 1..100 && it.none(Char::isISOControl) }.distinct().take(8)
+                .filter { it.length in 1..100 && it.none(Char::isISOControl) && it != goal.trim() }.distinct().take(8)
             return fields.takeIf { it.isNotEmpty() }?.let { ChatCollectionEvidence(goal, it) }
         }
 

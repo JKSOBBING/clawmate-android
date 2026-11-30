@@ -25,9 +25,74 @@ export function adaptCodexArtifactCard(source) {
   return out;
 }
 
+// Android's Web pins its height from the measured local HTML. FIT_CONTENT is Harmony-only.
+export function adaptCodexMathView(source) {
+  let out = replaceChecked(source, "import { APP_DARK_MODE_KEY } from '../../utils/AppTheme';",
+    "import { APP_DARK_MODE_KEY } from '../../utils/AppTheme';\nimport { codexMathRenderScript } from './CodexMathRender';");
+  out = replaceChecked(out, '  open(index: number, revision: number): void {',
+    `  onResize: (height: number, revision: number) => void = () => {};
+
+  resize(height: number, revision: number): void { this.onResize(height, revision); }
+
+  open(index: number, revision: number): void {`);
+  out = replaceChecked(out, "  @State private mathFailed: boolean = false;",
+    `  @State private mathFailed: boolean = false;
+  @State private mathHeight: number = 24;
+  private mounted: boolean = false;
+  private loadTimer: number = -1;`);
+  out = replaceChecked(out, '    this.refreshContent();',
+    `    this.linkProxy.onResize = (height: number, revision: number): void => {
+      if (!this.mounted || !this.pageReady || revision !== this.revision || !Number.isFinite(height) || height < 1) { return; }
+      this.clearLoadTimer();
+      this.mathHeight = Math.ceil(height) + 1;
+    };
+    this.mounted = true;
+    this.refreshContent();`);
+  out = replaceChecked(out, '  aboutToDisappear(): void {\n    this.pageReady = false;',
+    '  aboutToDisappear(): void {\n    this.mounted = false;\n    this.clearLoadTimer();\n    this.pageReady = false;');
+  out = replaceChecked(out, /  private updatePage\(\): void \{[^]+?(?=  build\(\) \{)/,
+    `  private clearLoadTimer(): void {
+    if (this.loadTimer !== -1) { clearTimeout(this.loadTimer); this.loadTimer = -1; }
+  }
+
+  private updatePage(): void {
+    const revision = ++this.revision;
+    this.clearLoadTimer();
+    if (!this.mounted || !this.mathHtml || this.mathFailed) { return; }
+    this.loadTimer = setTimeout((): void => {
+      if (this.mounted && revision === this.revision) { this.useNativeFallback(); }
+    }, 5000);
+    if (!this.pageReady) { return; }
+    this.controller.runJavaScript(codexMathRenderScript(this.mathHtml, revision, this.dark)).catch((): void => {
+      if (this.mounted && revision === this.revision) { this.useNativeFallback(); }
+    });
+  }
+
+  private useNativeFallback(): void {
+    this.clearLoadTimer();
+    this.pageReady = false;
+    this.mathFailed = true;
+  }
+
+`);
+  out = replaceChecked(out, "        .width('100%').backgroundColor(Color.Transparent)\n        .layoutMode(WebLayoutMode.FIT_CONTENT).overScrollMode(OverScrollMode.NEVER)\n        .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_CONTENT)",
+    "        .width('100%').height(this.mathHeight).backgroundColor(Color.Transparent)");
+  out = replaceChecked(out, ', renderMode: RenderMode.SYNC_RENDER', '');
+  out = replaceChecked(out, '.javaScriptAccess(true).fileAccess(false).blockNetwork(true)',
+    '.javaScriptAccess(true).blockNetwork(true)');
+  out = replaceChecked(out, "methodList: ['open']", "methodList: ['open', 'resize']");
+  out = replaceChecked(out, "        .onRenderExited((): void => { this.useNativeFallback(); })\n", '');
+  return out;
+}
+
 /** Applies every CodexPage adaptation. */
 export function adaptCodexPage(source) {
   let out = source;
+
+  out = replaceChecked(out, "import { MarkdownView } from '../../components/MarkdownView';",
+    "import { CodexMarkdownView } from './CodexMarkdownView';");
+  out = replaceChecked(out, "MarkdownView({ text: item.text, variant: 'chat_assistant',",
+    'CodexMarkdownView({ text: item.text,');
 
   // 1. Imports: drop the Kits that do not exist under ArkUI-X.
   out = replaceChecked(out,

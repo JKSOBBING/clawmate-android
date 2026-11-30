@@ -2,12 +2,13 @@ package com.clawmate.shared
 
 import android.content.Context
 import android.util.AtomicFile
-import com.clawmate.platform.codex.CodexAuthException
+import com.clawmate.platform.codex.ChatArtifact
 import com.clawmate.platform.codex.ChatBackendUnavailableException
 import com.clawmate.platform.codex.ChatHandlers
 import com.clawmate.platform.codex.ChatRequest
 import com.clawmate.platform.codex.ChatRunResult
 import com.clawmate.platform.codex.CodexArtifactStore
+import com.clawmate.platform.codex.CodexAuthException
 import com.clawmate.platform.codex.CodexBackend
 import com.clawmate.platform.codex.CodexConnection
 import com.clawmate.platform.codex.CodexCredentialStore
@@ -15,6 +16,7 @@ import com.clawmate.platform.codex.CodexHttpException
 import com.clawmate.platform.codex.CodexNetworkException
 import com.clawmate.platform.codex.CodexRunException
 import com.clawmate.platform.codex.CodexTransport
+import com.clawmate.platform.codex.CodexTypes
 import com.clawmate.platform.codex.EncryptedCodexSecretStorage
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -28,6 +30,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 // codexRequest is one bounded HTTP exchange, so blocking the bridge thread is acceptable
 // there; a delegation is not, and uses start/poll instead.
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -271,9 +274,11 @@ class CodexPlatformBridge(private val context: Context) {
         val continueRunId = request.text("continueRunId")
         val sessionId = request.text("sessionId").ifEmpty { "chat" }
         val expectedOrigin = request.text("expectedOrigin")
-        val target = CodexBackend.Target(request.text("connectionId"), request.text("workspaceId"))
+        val target = CodexBackend.Target(request.text("connectionId"), request.text("workspaceId"),
+            request.text("model"), request.text("effort"))
         if (continueRunId.isNotEmpty() && (expectedOrigin.isNotEmpty() ||
-                target.connectionId.isNotEmpty() || target.workspaceId.isNotEmpty())) {
+                target.connectionId.isNotEmpty() || target.workspaceId.isNotEmpty() ||
+                target.model.isNotEmpty() || target.effort.isNotEmpty())) {
             return buildJsonObject { put("id", ""); put("failure", "请在 Codex 直接提问以附加新的本机记录") }.toString()
         }
         val runId = java.util.UUID.randomUUID().toString()
@@ -311,6 +316,19 @@ class CodexPlatformBridge(private val context: Context) {
         }
     }
 
+    /** Loads only a local result owned by the conversation displaying the card. */
+    fun codexRunCard(id: String, sessionId: String): String {
+        if (!CodexTypes.isValidRunId(id) || sessionId.isEmpty()) return ""
+        val run = runStore.load(id)?.takeIf { it.sessionId == sessionId && it.id == id } ?: return ""
+        return buildJsonObject {
+            put("status", run.status)
+            put("answer", run.answer)
+            put("error", run.error)
+            put("workspaceName", run.workspaceName)
+            put("files", json.encodeToJsonElement(ListSerializer(ChatArtifact.serializer()), run.files))
+        }.toString()
+    }
+
     /** Abandons a delegation; the remote task keeps running and must be resynced. */
     fun codexRunTaskCancel(id: String): Boolean {
         codexRuns.remove(id)
@@ -342,7 +360,7 @@ class CodexPlatformBridge(private val context: Context) {
                     else credentials.list().firstOrNull { it.id == target.connectionId }
                         ?: throw ChatBackendUnavailableException("电脑连接已移除，请重新配对")
                 check(expectedOrigin.isEmpty() || selected.origin == expectedOrigin) { "Codex 电脑已变化，本机记录未发送" }
-                CodexBackend.Target(selected.id, target.workspaceId)
+                target.copy(connectionId = selected.id)
             }
             runStore = store
             defaultWorkspace = { envelope -> envelope.workspaces.firstOrNull()?.id.orEmpty() }

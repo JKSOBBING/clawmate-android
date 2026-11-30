@@ -123,7 +123,7 @@ class ConfirmDecision(
             if (decision != "allowed" || risk.level.outward || risk.payment) recorder?.approval(origin, tool, asked, risk, decision)
         }
         when (ApprovalPolicy.decide(risk, provenance)) {
-            Approval.Allow -> return null.also { audit("allowed") }
+            Approval.Allow -> if (hit?.action != IrrevAction.send || confirmations?.requireSendApproval != true) return null.also { audit("allowed") }
             Approval.Deny -> return Decision.Denied(asked).also { audit("denied") }
             Approval.Ask -> Unit
         }

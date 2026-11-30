@@ -83,12 +83,16 @@ interface ChatHandlers {
 }
 
 /** A file offered to the user after a run. */
+@kotlinx.serialization.Serializable
 data class ChatArtifact(
     val id: String,
     val name: String,
     val mimeType: String,
     val size: Long,
     val localPath: String = "",
+    val sha256: String = "",
+    val turnId: String = "",
+    val createdAt: Long = 0,
 )
 
 /** A pending remote operation that needs an explicit decision. */

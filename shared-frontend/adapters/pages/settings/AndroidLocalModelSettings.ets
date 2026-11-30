@@ -1,7 +1,7 @@
-import { DownloadedModel } from '../../platform/LocalModelAccess';
+import { DownloadedModel, LocalModelAccess } from '../../platform/LocalModelAccess';
 import { AppTheme } from '../../utils/AppTheme';
 import { DEFAULT_MODELSCOPE_MNN_REPO } from '../../config/ModelDownloadConfig';
-import { SettingInput, SettingsGroupCard, SettingsOutputPanel } from './SettingsCenterControls';
+import { SettingInput, SettingsGroupCard } from './SettingsCenterControls';
 import { SETTINGS_BUTTON_HEIGHT, SETTINGS_CONTROL_RADIUS, SETTINGS_SECONDARY_TEXT_COLOR, settingsActionColor } from './SettingsCenterTheme';
 import { SettingsActionKind } from './SettingsCenterTypes';
 
@@ -22,6 +22,21 @@ export struct AndroidLocalModelSettings {
   onDownload: () => Promise<void> = async () => {};
   onCloseInputs: () => void = () => {};
   @BuilderParam progress: () => void = this.EmptyProgress;
+
+  @State backend: string = 'cpu-only';
+  @State backendError: string = '';
+
+  aboutToAppear(): void {
+    LocalModelAccess.backendMode().then((mode: string) => { this.backend = mode; })
+      .catch(() => { this.backendError = '无法读取本地推理设置'; });
+  }
+
+  private async chooseBackend(mode: string): Promise<void> {
+    try {
+      this.backend = await LocalModelAccess.selectBackend(mode);
+      this.backendError = '';
+    } catch (_) { this.backendError = '无法切换本地推理后端'; }
+  }
 
   @Builder EmptyProgress() {}
 
@@ -54,32 +69,24 @@ export struct AndroidLocalModelSettings {
     }, (item: DownloadedModel) => item.id + ':' + item.label + ':' + item.statusText + ':' + item.sizeText)
   }
 
-  @Builder Mode(label: string, available: boolean) {
-    Button(label).height(SETTINGS_BUTTON_HEIGHT).width('31%').fontSize(12).borderRadius(SETTINGS_CONTROL_RADIUS)
-      .fontColor(AppTheme.text(available ? Color.White : SETTINGS_SECONDARY_TEXT_COLOR))
-      .backgroundColor(available ? AppTheme.filledBackground(settingsActionColor(SettingsActionKind.Primary)) : $r('app.color.ui_surface_soft'))
-      .enabled(available)
+  @Builder Mode(label: string, mode: string) {
+    Button(label).height(SETTINGS_BUTTON_HEIGHT).layoutWeight(1).fontSize(12).borderRadius(SETTINGS_CONTROL_RADIUS)
+      .fontColor(AppTheme.text((this.backend === mode || (mode === 'cpu' && this.backend === 'cpu-only')) ? Color.White : SETTINGS_SECONDARY_TEXT_COLOR))
+      .backgroundColor((this.backend === mode || (mode === 'cpu' && this.backend === 'cpu-only')) ? AppTheme.filledBackground(settingsActionColor(SettingsActionKind.Primary)) : $r('app.color.ui_surface_soft'))
+      .enabled(mode === 'cpu' || this.backend !== 'cpu-only')
+      .onClick(async (): Promise<void> => { await this.chooseBackend(mode); })
   }
 
   @Builder LocalModelGroup() {
     this.Models()
     Text('本地推理运行方式').fontSize(13).width('100%').margin({ top: 8, bottom: 6 })
     Row({ space: 8 }) {
-      this.Mode('全 CPU', true)
-      this.Mode('在线 NPU', false)
-      this.Mode('离线NPU', false)
-    }.width('100%').justifyContent(FlexAlign.SpaceBetween)
-    Row() { this.Mode('全图 NPU', false) }.width('100%').margin({ top: 8 })
-    Text('Android 使用 CPU 运行单文件 GGUF 文字模型。').fontSize(12)
-      .fontColor(AppTheme.text(SETTINGS_SECONDARY_TEXT_COLOR)).width('100%').margin({ top: 8, bottom: 4 })
-    Text('在线 NPU 编图缓存').fontSize(13).width('100%').margin({ top: 8, bottom: 6 })
-    Row({ space: 8 }) {
-      Button('查看 chunk OM').height(SETTINGS_BUTTON_HEIGHT).layoutWeight(1).fontSize(12)
-        .borderRadius(SETTINGS_CONTROL_RADIUS).backgroundColor(AppTheme.background('#A9B0BE')).enabled(false)
-      Button('删除 chunk OM').height(SETTINGS_BUTTON_HEIGHT).layoutWeight(1).fontSize(12)
-        .borderRadius(SETTINGS_CONTROL_RADIUS).backgroundColor(AppTheme.background('#A9B0BE')).enabled(false)
-    }.width('100%').margin({ top: 8 })
-    SettingsOutputPanel({ title: '当前模型 chunk OM', content: 'Android 的 CPU 推理不产生 NPU 编图缓存。' })
+      this.Mode('CPU', 'cpu')
+      this.Mode('Hexagon NPU', 'hexagon')
+    }.width('100%')
+    Text(this.backendError || (this.backend === 'hexagon' ? '本地文字生成使用 MobiInfer HTP0，支持 Q8_0 权重。' :
+      this.backend === 'cpu-only' ? '此设备使用 CPU 运行本地文字模型。' : '本地文字生成使用 CPU。'))
+      .fontSize(12).width('100%').margin({ top: 8, bottom: 4 })
     SettingInput({ label: 'CPU 线程数', value: this.threads, placeholder: '1–8，默认 4', inputType: InputType.Number,
       onValueChange: (value: string): void => { this.threads = value; } })
     Button(this.importing ? '取消导入' : '导入 GGUF 模型').width('100%').height(SETTINGS_BUTTON_HEIGHT)
@@ -93,7 +100,7 @@ export struct AndroidLocalModelSettings {
       onInputFocus: (): void => { this.onCloseInputs(); },
       onValueChange: (value: string): void => { this.repo = value; } })
     if (this.repo.trim() === DEFAULT_MODELSCOPE_MNN_REPO) {
-      Text('默认仓库提供 MNN 模型包。Android 本地聊天需要单文件 GGUF 文字模型。')
+      Text('下载后可切换至 Mobi 2B。本地首次聊天会准备文字权重，需约 2.2 GB 额外空间。')
         .fontSize(12).fontColor(AppTheme.text(SETTINGS_SECONDARY_TEXT_COLOR)).width('100%')
     }
     Button(this.pausedRepo.length > 0 && this.pausedRepo === this.repo.trim() ? '继续下载' : '从 ModelScope 下载')

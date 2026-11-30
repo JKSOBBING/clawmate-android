@@ -49,6 +49,30 @@ internal object OrderTitleInk {
         }
     }
 
+    private val digitShapes by lazy {
+        val bitmap = Bitmap.createBitmap(62, 64, Bitmap.Config.ARGB_8888)
+        val mask = Mask(IntArray(62 * 64), 62, 64)
+        try {
+            ('0'..'9').associateWith { digit ->
+                bitmap.eraseColor(Color.WHITE)
+                Canvas(bitmap).drawText(digit.toString(), 4f, 52f, font())
+                bitmap.getPixels(mask.pixels, 0, 62, 0, 0, 62, 64)
+                requireNotNull(mask.shape(0, 62))
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    /** An isolated digit needs a close outline and a clear margin over the next candidate. */
+    fun isolatedDigit(bitmap: Bitmap): String? {
+        val mask = Mask(IntArray(bitmap.width * bitmap.height), bitmap.width, bitmap.height)
+        bitmap.getPixels(mask.pixels, 0, mask.w, 0, 0, mask.w, mask.h)
+        val shape = mask.shape(0, mask.w) ?: return null
+        val ranked = digitShapes.map { (digit, ref) -> digit to distance(shape, ref, Int.MAX_VALUE) }.sortedBy { it.second }
+        val unit = SIZE * 120 * 120
+        return ranked.first().first.toString().takeIf { ranked[0].second < unit * .09 &&
+            ranked[1].second - ranked[0].second > unit * .035 }
+    }
+
     private val glyphs: Map<Char, ByteArray> by lazy {
         val glyphMap = linkedMapOf<Char, ByteArray>()
         val bitmap = Bitmap.createBitmap(62, 64, Bitmap.Config.ARGB_8888)

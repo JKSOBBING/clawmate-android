@@ -8,7 +8,8 @@ import { DataManagerFacade } from '../../datamanager/DataManagerFacade';
 import { DataPipelineModelClient } from '../../datamanager/DataPipelineModelClient';
 import { DataManagerModelConfig, DataManagerProgress } from '../../datamanager/DataManagerTypes';
 import { IndexService } from '../../datamanager/IndexService';
-import { CloudModelClient } from '../../utils/CloudModelClient';
+import { MemorySyncRun } from '../../platform/MemorySyncRun';
+import { PrivacyConsent } from '../../utils/PrivacyConsent';
 import { AiServiceAccess } from '../../utils/AiServiceAccess';
 import { PrivacyConsentDialog } from '../../components/PrivacyConsentDialog';
 import { AppTheme } from '../../utils/AppTheme';
@@ -23,14 +24,13 @@ struct MemorySyncPage {
   @State progress: number = 0;
   private active: boolean = false;
   private generation: number = 0;
-  private client: CloudModelClient = new CloudModelClient();
-  private facade: DataManagerFacade | null = null;
+  private run: MemorySyncRun | null = null;
   private ensureActive(): void { if (!this.active) { throw new Error('用户取消记忆同步；已提交的批次保留，下次可继续'); } }
   private config(): DataManagerModelConfig {
     let baseUrl = (AppStorage.get<string>('cloudPlannerBaseUrl') || '').trim();
     let model = (AppStorage.get<string>('cloudPlannerModel') || '').trim();
     validatePlanner(baseUrl, model);
-    return { baseUrl: baseUrl, model: model, apiKey: InstalledModels.key('Planner', baseUrl, AppStorage.get<string>('cloudPlannerApiKey') || AppStorage.get<string>('cloudApiKey') || ''), enabled: true, ensureActive: (): void => { this.ensureActive(); } };
+    return { baseUrl: baseUrl, model: model, apiKey: InstalledModels.key('Planner', baseUrl, AppStorage.get<string>('cloudPlannerApiKey') || AppStorage.get<string>('cloudApiKey') || ''), enabled: true };
   }
   private async sync(): Promise<void> {
     if (this.busy || AppStorage.get<boolean>('androidMemorySyncBusy') === true) { return; }
@@ -39,23 +39,28 @@ struct MemorySyncPage {
     try {
       AiServiceAccess.requireAllowed(); let config = this.config();
       if (!await PrivacyConsentDialog.show(this.getUIContext())) { return; }
+      if (generation !== this.generation) { return; }
       let choice = await promptAction.showDialog({ title: '同步聊天长期记忆？',
         message: '将向 ' + config.baseUrl + ' 的模型 ' + config.model + ' 发送近7天未处理的云端及本地聊天文字、有限上下文，以及待整理日志。排除工具记录和推理。提取结果写入本机长期记忆；删除聊天不会删除已保存记忆。可取消并保留已完成批次。',
         buttons: [{ text: '取消', color: '#65718B' }, { text: '确认同步', color: '#4F68FF' }] });
       if (choice.index !== 1) { return; }
       if (generation !== this.generation) { throw new Error('页面已关闭，同步未执行'); }
-      let latest = this.config();
-      if (latest.baseUrl !== config.baseUrl || latest.model !== config.model || latest.apiKey !== config.apiKey) { throw new Error('模型配置发生变化，请重新确认'); }
+      config.ensureActive = (): void => {
+        this.ensureActive();
+        AiServiceAccess.requireAllowed(); PrivacyConsent.requireAccepted();
+        let latest = this.config();
+        if (latest.baseUrl !== config.baseUrl || latest.model !== config.model || latest.apiKey !== config.apiKey) { throw new Error('模型配置发生变化，请重新确认'); }
+      };
       this.active = true; this.progress = 0; this.status = '正在检查待同步记录';
       let context = getContext(this) as common.UIAbilityContext;
-      let facade = new DataManagerFacade(context.filesDir, new DataPipelineModelClient(this.client));
-      this.facade = facade;
-      let result = await facade.refresh(config, (value: DataManagerProgress): void => {
+      let run = new MemorySyncRun();
+      this.run = run;
+      let result = await run.refresh(context.filesDir, config, (value: DataManagerProgress): void => {
         this.ensureActive(); this.status = value.stage + '：' + value.message; this.progress = value.percent;
       });
       this.ensureActive(); this.status = result.message + '\n索引事件：' + result.eventCount.toString(); this.progress = 100;
     } catch (error) { this.status = (error as Error).message; }
-    finally { this.active = false; this.busy = false; AppStorage.setOrCreate('androidMemorySyncBusy', false); }
+    finally { this.run = null; this.active = false; this.busy = false; AppStorage.setOrCreate('androidMemorySyncBusy', false); }
   }
   private async rebuildLocal(): Promise<void> {
     if (this.busy || AppStorage.get<boolean>('androidMemorySyncBusy') === true) { return; }
@@ -72,8 +77,8 @@ struct MemorySyncPage {
     } catch (error) { this.status = (error as Error).message; }
     finally { this.busy = false; AppStorage.setOrCreate('androidMemorySyncBusy', false); }
   }
-  private cancel(): void { this.generation += 1; this.active = false; this.client.cancelActiveRequests(); }
-  onPageHide(): void { this.cancel(); }
+  private cancel(): void { this.generation += 1; this.active = false; this.run?.cancel(); }
+  onPageHide(): void { if (!this.active) { this.cancel(); } }
   aboutToDisappear(): void { this.cancel(); }
   onBackPress(): boolean { this.cancel(); router.back(); return true; }
   @Builder Action($$: PageAction) {

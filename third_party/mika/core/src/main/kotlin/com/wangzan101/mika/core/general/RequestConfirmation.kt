@@ -38,12 +38,12 @@ internal object RequestConfirmation : SurfaceAware {
     override val def = ToolDef("request_confirmation",
         Prompts.tool("request_confirmation"),
         mapOf(
-            "action" to str("Kind of action that spends the money (order for placing an order or booking).", CONFIRM_ACTIONS),
-            "target" to str("Who or where the money goes (shop, seller, service), as shown on screen. At most $CONFIRM_FIELD_MAX characters."),
-            "content" to str("What is bought: item, spec, quantity. At most $CONFIRM_FIELD_MAX characters."),
-            "amount" to str("Amount and currency the user will pay, as shown on screen."),
+            "action" to str("Use send for a message or order for a purchase or booking.", CONFIRM_ACTIONS),
+            "target" to str("Recipient or seller, exactly as shown on screen. At most $CONFIRM_FIELD_MAX characters."),
+            "content" to str("Exact message draft or purchase details. At most $CONFIRM_FIELD_MAX characters."),
+            "amount" to str("For a purchase, the amount and currency shown. Omit for send."),
             "app" to str(APP_NOTE),
-        ), listOf("action", "target", "content", "amount", "app"))
+        ), listOf("action", "target", "content", "app"))
 
     /** app 参数写什么按本任务的屏说:一块屏时写那块的写法,几块屏时各写一句。 */
     override fun def(ctx: ToolContext): ToolDef {
@@ -66,7 +66,7 @@ internal object RequestConfirmation : SurfaceAware {
             return fail("payment_requires_takeover", HINT_PAYMENT_TAKEOVER)
         }
         // 只有花钱要问:写不出金额的操作不用申请,直接做
-        if (a.str("amount")?.any(Char::isDigit) != true) throw ArgError("amount",
+        if (kind != IrrevAction.send && a.str("amount")?.any(Char::isDigit) != true) throw ArgError("amount",
             "required: the total the user will pay, as shown on screen. An action that spends no money needs no approval: do it directly")
         val app = ctx.confirmTarget(a.str("app")!!.trim())
         val req = ConfirmationRequest(
