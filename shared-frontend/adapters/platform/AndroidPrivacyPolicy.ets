@@ -1,15 +1,24 @@
 import { UIContext } from '@kit.ArkUI';
+import Bridge from '@arkui-x.bridge';
 import { PRIVACY_DECLARATION } from '../components/PrivacyConsentDialog';
 import { AiServiceAccess, HUAWEI_ACCOUNT_SESSION_KEY } from '../utils/AiServiceAccess';
 import { PrivacyConsent } from '../utils/PrivacyConsent';
 import { showToastSafely } from '../utils/PromptSafe';
 import { SettingsStore } from './SettingsStore';
 
+const PRIVACY_POLICY_URL: string =
+  'https://agreement-drcn.hispace.dbankcloud.cn/index.html?ver=2&lang=zh-Hans-CN&agreementId=2069956295837932224';
+
 export class AndroidPrivacyPolicy {
-  static open(ui: UIContext): void {
+  static async open(): Promise<void> {
+    try { await Bridge.createBridge('ClawMatePlatform').callMethod('openUrl', PRIVACY_POLICY_URL); }
+    catch (error) { showToastSafely('暂时无法打开隐私政策，请稍后重试'); }
+  }
+
+  static reviewConsent(ui: UIContext): void {
     const allowed = AiServiceAccess.isAllowed() && PrivacyConsent.isAccepted();
     ui.showAlertDialog({
-      title: '隐私政策',
+      title: '云端处理授权',
       message: PRIVACY_DECLARATION,
       autoCancel: true,
       primaryButton: { value: '关闭', action: () => {} },

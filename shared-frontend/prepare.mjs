@@ -551,8 +551,23 @@ let debug = applyPatches(read('utils/DebugSettings.ets'), [
 overlay('utils/DebugSettings.ets', debug);
 let settings = applyPatches(read('pages/settings/SettingsCenterPage.ets'), [
   ["import { AppTheme }", "import { InstalledModels } from '../../platform/InstalledModels';\nimport { AppTheme }"],
-  ["placeholder: 'Planner 服务密钥'", "defaultPreviewText: InstalledModels.key('Planner', this.cloudPlannerBaseUrl) ? '已使用体验版默认凭据' : '未配置', placeholder: 'Planner 服务密钥'"],
-  ["placeholder: 'Decider 服务密钥'", "defaultPreviewText: InstalledModels.key('Decider', this.cloudDeciderBaseUrl) ? '已使用体验版默认凭据' : '未配置', placeholder: 'Decider 服务密钥'"],
+  ...['Planner', 'Decider'].flatMap(role => [
+    [new RegExp(`DEFAULT_ENDPOINT_CONFIG\\.cloud${role}BaseUrl(?=[,)])`, 'g'), `InstalledModels.defaultBaseUrl('${role}')`],
+    [`defaultValue: DEFAULT_ENDPOINT_CONFIG.cloud${role}ApiKey,`,
+      `defaultValue: InstalledModels.key('${role}', this.cloud${role}BaseUrl),`],
+    [`this.cloud${role}BaseUrl = value;`, `this.cloud${role}BaseUrl = value.trim() ? value : InstalledModels.defaultBaseUrl('${role}');`],
+    [`this.cloud${role}BaseUrl = next.${role.toLowerCase()}BaseUrl;`,
+      `this.cloud${role}BaseUrl = next.${role.toLowerCase()}BaseUrl.trim() ? next.${role.toLowerCase()}BaseUrl : InstalledModels.defaultBaseUrl('${role}');`]
+  ]),
+  ['  @Builder UnifiedCloudModelGroup() {', `  private usesSeparateCloudSettings(): boolean {
+    const defaults = defaultChatCloudConfig();
+    defaults.plannerBaseUrl = InstalledModels.defaultBaseUrl('Planner');
+    defaults.deciderBaseUrl = InstalledModels.defaultBaseUrl('Decider');
+    return cloudSettingsUseSeparateValues(this.storedCloudSettings(), defaults);
+  }
+
+  @Builder UnifiedCloudModelGroup() {`],
+  ['if (cloudSettingsUseSeparateValues(this.storedCloudSettings(), defaultChatCloudConfig()))', 'if (this.usesSeparateCloudSettings())'],
   ['        this.DebugSwitch()', `        this.DebugSwitch()
         SettingsListDivider()
         FloatingNotesSwitch()`],
@@ -565,7 +580,21 @@ let settings = applyPatches(read('pages/settings/SettingsCenterPage.ets'), [
     'setTimeout((): void => {$1\n    }, 32);'],
   [/^import .*?(?:StartupSourceSync|CalendarMemoryPanel|MailSettingsPanel).*;\n/gm, ''],
   ["import { HuaweiPrivacyAccess } from '../../utils/HuaweiPrivacyAccess';", "import { AndroidPrivacyPolicy } from '../../platform/AndroidPrivacyPolicy';"],
-  ['HuaweiPrivacyAccess.openPolicy(this.getUIContext());', 'AndroidPrivacyPolicy.open(this.getUIContext());'],
+  ['HuaweiPrivacyAccess.openPolicy(this.getUIContext());', 'AndroidPrivacyPolicy.open();'],
+  ["import { PRIVACY_STATE_KEY } from '../../utils/PrivacyConsent';\n", ''],
+  ["  @StorageProp(PRIVACY_STATE_KEY) privacyConsentState: string = 'unselected';\n", ''],
+  [/^import \{ PERSONAL_MEMORY_A2A_STATE_KEY, PersonalMemoryAccess \}[^\n]*\n/m, ''],
+  [/^  @StorageLink\(PERSONAL_MEMORY_A2A_STATE_KEY\)[^\n]*\n/m, ''],
+  [/^    PersonalMemoryAccess\.isEnabled\([^]*?\n    \}\);\n/m, ''],
+  [/      SettingsGroupCard\(\{\n        title: '小艺读取个人记忆',[^]*?\n      \}\)/,
+    `      SettingsGroupCard({
+        title: '云端处理授权',
+        contentBuilder: () => {
+          CollectionFormAction({ label: '管理云端处理授权',
+            onAction: (): void => { AndroidPrivacyPolicy.reviewConsent(this.getUIContext()); } })
+        }
+      })`],
+  [/  @Builder XiaoyiPersonalMemoryGroup\(\) \{[^]*?(?=  @Builder PrivacyDeclarationEntry)/, ''],
   ["import { HUAWEI_ACCOUNT_SESSION_KEY } from '../../utils/AiServiceAccess';\n", ''],
   ['  @StorageLink(HUAWEI_ACCOUNT_SESSION_KEY) private huaweiAccountSessionActive: boolean = false;\n', ''],
   [/^  .*STARTUP_SOURCE_SYNC_ENABLED_KEY.*\n/gm, ''],
@@ -649,8 +678,7 @@ if (start < 0 || end < 0) throw new Error('Privacy declaration boundary changed'
 privacy = privacy.slice(0, start) + 'export const PRIVACY_DECLARATION: string = ' + JSON.stringify(
   '聊天、配置和索引保存在此应用的本地存储。仅在你主动使用云端功能并同意后，相关输入和上下文才会发送至所选模型服务。体验版内置的鸿蒙 Planner 和 Decider 使用 HTTP 明文传输请求内容和服务凭据。可在“我的 → 模型与智能体”改用 HTTPS 服务。\n\n' +
   '服务提供方的数据保留规则由该服务决定，本应用无法保证其删除或不留存。不要向不信任的服务发送隐私信息。\n\n' +
-  'Android 版暂未接入华为账号和小艺读取个人记忆。\n\n' +
-  '拒绝后仍可浏览和编辑本地内容。可在“我的 → 个人与隐私 → 隐私政策”撤回云端处理授权。应用将停止新的云端请求，并尝试取消进行中的请求。已发送的数据无法收回。相册和麦克风权限会在使用对应功能时另行申请。\n\n') +
+  '拒绝后仍可浏览和编辑本地内容。可在“我的 → 个人与隐私 → 管理云端处理授权”撤回授权。应用将停止新的云端请求，并尝试取消进行中的请求。已发送的数据无法收回。相册和麦克风权限会在使用对应功能时另行申请。\n\n') +
   " + '声明版本：' + PRIVACY_VERSION;\n\n" + privacy.slice(end);
 overlay('components/PrivacyConsentDialog.ets', privacy);
 overlay('components/AiLoginGuard.ets', replaceChecked(read('components/AiLoginGuard.ets'), "title: '请先登录'", "title: '请先授权云服务'"));

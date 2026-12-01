@@ -3,11 +3,6 @@
   "ref": "cd69b68bf16b9ed352be5073939eb24d042de583",
   "files": [
     {
-      "path": "entry/src/main/ets/agent/PersonalMemoryAccess.ets",
-      "gitBlob": "099c984844e2870ba1728352e7e924e898598430",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
       "path": "entry/src/main/ets/components/AiLoginGuard.ets",
       "gitBlob": "592a9faca8fdf9f710d4807c056f03059c25a019",
       "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"

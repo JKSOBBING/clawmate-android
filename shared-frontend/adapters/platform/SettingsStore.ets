@@ -33,25 +33,19 @@ export class SettingsStore {
   static initialize(context: common.Context, profileJson: string = '{}'): void {
     let store = preferences.getPreferencesSync(context, { name: 'shared_frontend_settings' });
     SettingsStore.store = store;
-    if (profileJson !== '{}') {
-      const profile = JSON.parse(profileJson) as Record<string, string>;
-      InstalledModels.configure(profile);
-      if (!store.hasSync('experienceModelDefaultsApplied')) {
-        ['Planner', 'Decider'].forEach((role: string): void => {
-          const prefix = 'cloud' + role;
-          const customized = ['BaseUrl', 'Model', 'ApiKey'].some((suffix: string): boolean =>
-            String(store.getSync(prefix + suffix, '')).trim().length > 0);
-          if (!customized && !String(store.getSync('cloudApiKey', '')).trim()) {
-            store.putSync(prefix + 'BaseUrl', profile[prefix + 'BaseUrl']);
-            store.putSync(prefix + 'Model', profile[prefix + 'Model']);
-          }
-        });
-        store.putSync('experienceModelDefaultsApplied', true);
-        store.flushSync();
-      }
-    }
+    InstalledModels.configure(JSON.parse(profileJson) as Record<string, string>);
     SETTINGS_STRING_KEYS.forEach((key: string): void => {
       if (store.hasSync(key)) { AppStorage.setOrCreate(key, String(store.getSync(key, ''))); }
+    });
+    ['Planner', 'Decider'].forEach((role: string): void => {
+      const prefix = 'cloud' + role;
+      const defaultUrl = InstalledModels.defaultBaseUrl(role);
+      if (defaultUrl && !String(store.getSync(prefix + 'BaseUrl', '')).trim()) {
+        AppStorage.setOrCreate(prefix + 'BaseUrl', defaultUrl);
+      }
+      if (defaultUrl && !store.hasSync(prefix + 'Model')) {
+        AppStorage.setOrCreate(prefix + 'Model', '');
+      }
     });
     SETTINGS_BOOLEAN_KEYS.forEach((key: string): void => {
       if (store.hasSync(key)) { AppStorage.setOrCreate(key, store.getSync(key, false) === true); }

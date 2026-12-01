@@ -5,12 +5,16 @@ export class InstalledModels {
 
   static configure(profile: Record<string, string>): void { InstalledModels.profile = profile; }
 
+  static defaultBaseUrl(role: string): string {
+    return InstalledModels.profile['cloud' + role + 'BaseUrl'] || '';
+  }
+
   static isPlannerService(value: string): boolean {
-    return InstalledModels.matchesService(InstalledModels.profile.cloudPlannerBaseUrl, value);
+    return InstalledModels.matchesService(InstalledModels.defaultBaseUrl('Planner'), value);
   }
 
   static isDeciderService(value: string): boolean {
-    return InstalledModels.matchesService(InstalledModels.profile.cloudDeciderBaseUrl, value);
+    return InstalledModels.matchesService(InstalledModels.defaultBaseUrl('Decider'), value);
   }
 
   private static matchesService(origin: string, value: string): boolean {

@@ -33,20 +33,33 @@ check('every declared route exists and was included in staging', () => {
   }
 });
 
-check('personal privacy keeps the upstream cards and opens the Android privacy policy', () => {
+check('personal privacy opens the web policy, keeps cloud consent and removes Xiaoyi', () => {
   const settingsPath = 'entry/src/main/ets/pages/settings/SettingsCenterPage.ets';
-  const upstream = read(path.join(repo, '.arkui-x-validation/reference', settingsPath));
   const generated = read(path.join(project, settingsPath));
-  const section = source => source.match(/  @Builder PrivacySection\(\) \{[^]*?\n  \}/)[0];
-  assert.equal(section(generated), section(upstream));
-  assert.ok(generated.includes('AndroidPrivacyPolicy.open(this.getUIContext())'));
+  assert.ok(generated.includes('this.AgentConfirmPolicyGroup()'));
+  assert.ok(generated.includes('AndroidPrivacyPolicy.open()'));
+  assert.ok(generated.includes('AndroidPrivacyPolicy.reviewConsent(this.getUIContext())'));
+  assert.doesNotMatch(generated, /xiaoyi|小艺|PersonalMemoryAccess/i);
+  assert.ok(!fs.existsSync(path.join(project, 'entry/src/main/ets/agent/PersonalMemoryAccess.ets')));
+});
+
+check('the unified and advanced model settings hide both installed endpoint values', () => {
+  const settingsPath = 'entry/src/main/ets/pages/settings/SettingsCenterPage.ets';
+  const generated = read(path.join(project, settingsPath));
+  for (const role of ['Planner', 'Decider']) {
+    const defaultUrl = `InstalledModels.defaultBaseUrl('${role}')`;
+    assert.ok(generated.includes(`hiddenDefaultSettingEditorValue(this.cloud${role}BaseUrl, ${defaultUrl})`));
+    assert.ok(generated.includes(`defaultValue: InstalledModels.key('${role}', this.cloud${role}BaseUrl)`));
+  }
+  assert.match(generated, /value: sharedCloudSettingEditorValue\(this\.cloudPlannerBaseUrl, this\.cloudDeciderBaseUrl,\s*InstalledModels\.defaultBaseUrl\('Planner'\), InstalledModels\.defaultBaseUrl\('Decider'\)\)/);
 });
 
 // Exercise the buttons through the same handler the generated settings page opens.
 const policySource = read(path.join(here, 'adapters/platform/AndroidPrivacyPolicy.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class', 'class');
-let granted = false, accepted = false, saved = false, dialog;
+let granted = false, accepted = false, saved = false, dialog, opened;
 const policy = runInNewContext(stripTypeScriptTypes(policySource) + '\nAndroidPrivacyPolicy;', {
+  Bridge: { createBridge: name => ({ callMethod: async (method, url) => { opened = [name, method, url]; } }) },
   AiServiceAccess: { isAllowed: () => granted }, PRIVACY_DECLARATION: 'policy',
   PrivacyConsent: { isAccepted: () => accepted, choose: async value => { accepted = value; } },
   HUAWEI_ACCOUNT_SESSION_KEY: 'androidCloudAccessGranted',
@@ -54,13 +67,20 @@ const policy = runInNewContext(stripTypeScriptTypes(policySource) + '\nAndroidPr
   SettingsStore: { save: () => { saved = granted; } }, showToastSafely() {}
 });
 const ui = { showAlertDialog: value => { dialog = value; } };
+await policy.open();
+check('policy uses the Android browser bridge without changing consent', () => {
+  assert.deepEqual(opened, ['ClawMatePlatform', 'openUrl',
+    'https://agreement-drcn.hispace.dbankcloud.cn/index.html?ver=2&lang=zh-Hans-CN&agreementId=2069956295837932224']);
+  assert.equal(granted, false);
+  assert.equal(dialog, undefined);
+});
 for (const initial of [false, true]) {
   accepted = initial; granted = initial; saved = initial;
-  policy.open(ui);
+  policy.reviewConsent(ui);
   dialog.primaryButton.action();
   assert.equal(granted, initial);
   assert.equal(accepted, initial);
-  policy.open(ui);
+  policy.reviewConsent(ui);
   assert.equal(dialog.secondaryButton.value, initial ? '撤回云端处理授权' : '同意云端处理');
   dialog.secondaryButton.action();
   await new Promise(resolve => setImmediate(resolve));
@@ -88,6 +108,7 @@ const platformStore = {
 const source = read(path.join(here, 'adapters/platform/SettingsStore.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class SettingsStore', 'class SettingsStore');
 const SettingsStore = runInNewContext(stripTypeScriptTypes(source) + '\nSettingsStore;', {
+  InstalledModels: { configure() {}, defaultBaseUrl: () => '' },
   ...keys, preferences: { getPreferencesSync: () => platformStore },
   AppStorage: { get: key => memory.get(key), setOrCreate: (key, value) => memory.set(key, value) },
   setTimeout, clearTimeout, showToastSafely: () => {}
