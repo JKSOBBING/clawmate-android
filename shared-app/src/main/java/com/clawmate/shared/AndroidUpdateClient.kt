@@ -62,7 +62,7 @@ internal class AndroidUpdateClient(
         }
     }
 
-    suspend fun download(update: AndroidUpdate): File = runInterruptible(Dispatchers.IO) {
+    suspend fun download(update: AndroidUpdate, onProgress: (Long) -> Unit = {}): File = runInterruptible(Dispatchers.IO) {
         val dir = File(context.cacheDir, UPDATE_CACHE_DIR)
         dir.mkdirs()
         dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - DAY_MS }?.forEach { it.delete() }
@@ -77,6 +77,7 @@ internal class AndroidUpdateClient(
                 body.byteStream().use { input ->
                     file.outputStream().buffered().use { output ->
                         var total = 0L
+                        var reportedPercent = 0L
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -85,11 +86,17 @@ internal class AndroidUpdateClient(
                             total += count
                             if (total > update.size) throw IOException("下载文件大小不一致")
                             output.write(buffer, 0, count)
+                            val percent = total * 100 / update.size
+                            if (percent > reportedPercent && percent < 100) {
+                                reportedPercent = percent
+                                onProgress(total)
+                            }
                         }
                         check(total == update.size) { "下载不完整" }
                     }
                 }
             }
+            onProgress(update.size)
             val apk = manager.getPackageArchiveInfo(file.path, signatureFlag) ?: error("无法读取 APK")
             val installed = installedPackage()
             val currentSigners = installed.signers

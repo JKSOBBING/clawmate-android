@@ -6,11 +6,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.format.Formatter
+import android.view.LayoutInflater
+import android.widget.ProgressBar
+import android.widget.TextView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -82,8 +88,9 @@ internal class AndroidAppUpdates(
     }
 
     private fun offer(update: AndroidUpdate) {
-        val message = listOf("版本 ${update.versionName}", update.notes).filter { it.isNotBlank() }.joinToString("\n\n")
-        dialog = AlertDialog.Builder(activity)
+        val version = "版本 ${update.versionName}\n安装包 ${Formatter.formatShortFileSize(activity, update.size)}"
+        val message = listOf(version, update.notes).filter { it.isNotBlank() }.joinToString("\n\n")
+        dialog = dialogBuilder()
             .setTitle("发现 ClawMate 新版本")
             .setMessage(message)
             .setNegativeButton("稍后", null)
@@ -92,17 +99,37 @@ internal class AndroidAppUpdates(
     }
 
     private fun download(offered: AndroidUpdate) {
-        val progress = AlertDialog.Builder(activity).setTitle("正在下载 ClawMate")
-            .setMessage("下载完成后将打开系统安装界面。").create()
+        val builder = dialogBuilder()
+        val content = LayoutInflater.from(builder.context).inflate(R.layout.clawmate_update_progress, null)
+        val bar = content.findViewById<ProgressBar>(R.id.update_progress_bar)
+        val percent = content.findViewById<TextView>(R.id.update_progress_percent)
+        val size = content.findViewById<TextView>(R.id.update_progress_size)
+        val status = content.findViewById<TextView>(R.id.update_progress_status)
+        val totalSize = Formatter.formatShortFileSize(activity, offered.size)
+        val received = MutableStateFlow(0L)
+        val progress = builder.setTitle("正在下载 ClawMate").setView(content).create()
         dialog = progress
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val renderProgress = launch {
+                received.collect { bytes ->
+                    val value = (bytes * 100 / offered.size).toInt()
+                    bar.progress = value
+                    percent.text = activity.getString(R.string.update_progress_percent, value)
+                    size.text = activity.getString(
+                        R.string.update_progress_size, Formatter.formatShortFileSize(activity, bytes), totalSize
+                    )
+                    if (bytes == offered.size) status.setText(R.string.update_progress_verifying)
+                }
+            }
             try {
                 val current = client.check()
                 when {
                     current == null -> whenResumed { showError("当前没有可用的新版。") }
-                    current.versionCode != offered.versionCode -> whenResumed { offer(current) }
+                    current.versionCode != offered.versionCode || current.size != offered.size -> {
+                        whenResumed { offer(current) }
+                    }
                     else -> {
-                        val file = client.download(current)
+                        val file = client.download(current) { received.value = it }
                         downloaded = file
                         whenResumed { requestInstall(file) }
                     }
@@ -112,12 +139,15 @@ internal class AndroidAppUpdates(
             } catch (_: Exception) {
                 whenResumed { showError("下载或验证失败。请检查网络后重试。") { download(offered) } }
             } finally {
+                renderProgress.cancel()
+                if (dialog === progress) dialog = null
                 progress.dismiss()
             }
         }
         progress.setButton(AlertDialog.BUTTON_NEGATIVE, "取消") { _, _ -> job.cancel() }
         progress.setOnCancelListener { job.cancel() }
         progress.show()
+        job.start()
     }
 
     private fun requestInstall(file: File) {
@@ -152,7 +182,7 @@ internal class AndroidAppUpdates(
     }
 
     private fun showError(message: String, action: (() -> Unit)? = null) {
-        val builder = AlertDialog.Builder(activity).setTitle("ClawMate 更新").setMessage(message)
+        val builder = dialogBuilder().setTitle("ClawMate 更新").setMessage(message)
         if (action != null) {
             builder.setNegativeButton("关闭", null).setPositiveButton("重试") { _, _ -> action() }
         } else {
@@ -160,6 +190,8 @@ internal class AndroidAppUpdates(
         }
         dialog = builder.show()
     }
+
+    private fun dialogBuilder() = AlertDialog.Builder(activity, com.clawmate.platform.R.style.ClawMateDialog)
 
     private companion object {
         const val INSTALL_PERMISSION_REQUEST = 7292

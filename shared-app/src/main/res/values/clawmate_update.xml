@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_progress_percent">%1$d%%</string>
+    <string name="update_progress_size">已下载 %1$s / 共 %2$s</string>
+    <string name="update_progress_status">下载完成后将验证安装包。</string>
+    <string name="update_progress_verifying">正在验证安装包…</string>
+</resources>
