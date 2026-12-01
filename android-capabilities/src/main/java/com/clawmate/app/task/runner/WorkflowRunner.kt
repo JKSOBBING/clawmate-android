@@ -558,8 +558,10 @@ class WorkflowRunnerImpl(
             }
             val outcome = evaluateModel(port, request, deadline)
             val fields = (outcome as? StepOutcome.Success)?.output?.get("structured_output") as? JsonObject
-            if (mode == "summary" && outcome is StepOutcome.Success &&
-                (!request.captureOnly || fields?.get("contains_today_chat") != JsonPrimitive(false) && fields?.get("unchanged_page") != JsonPrimitive(true))) {
+            val canSaveCapture = fields?.get("unchanged_page") != JsonPrimitive(true) &&
+                (fields?.get("contains_today_chat") != JsonPrimitive(false) ||
+                    fields?.get("verified_today_summary") == JsonPrimitive(true))
+            if (mode == "summary" && outcome is StepOutcome.Success && (!request.captureOnly || canSaveCapture)) {
                 appendSummary(session, day, stringOf(outcome.output["response"]).orEmpty())
             }
             outcome

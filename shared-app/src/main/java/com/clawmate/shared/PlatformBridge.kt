@@ -410,11 +410,16 @@ class PlatformBridge(private val activity: StageActivity) :
         mika: com.clawmate.platform.gui.MikaWorkflowSession? = null, collectionRun: String? = null, autoSave: Boolean = false, directChatCapture: Boolean = false): String {
         require(raw.length <= 256000) { "工作流配置过长" }
         val parallelHistory = directChatCapture && !autoSave && Regex("\"continue_history\"\\s*:").containsMatchIn(raw)
-        val mailbox = WorkflowModelMailbox(if (parallelHistory) 2 else 1)
+        val recentChat = directChatCapture && !Regex("\"contains_today_chat\"\\s*:").containsMatchIn(raw)
+        val mailbox = WorkflowModelMailbox(when {
+            parallelHistory -> 2
+            recentChat -> 5
+            else -> 1
+        })
         val session = mika ?: (collectionRun ?: "android-" + System.currentTimeMillis()).takeIf { interactive }?.let {
             com.clawmate.platform.gui.MikaWorkflowSession(activity, "", "", "", null, it, mailbox, autoSave, destination,
                 java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { b -> "%02x".format(b) },
-                directChatCapture, parallelHistory)
+                directChatCapture, parallelHistory, readChatDates = directChatCapture && !recentChat)
         }
         return try {
             val id = workflowJobs.start {
@@ -441,11 +446,13 @@ class PlatformBridge(private val activity: StageActivity) :
                     .put("message", step.note).put("detail", step.detail)
                     .put("output", step.output?.let { JSONObject(it.toString()) })
             })).toString()
-        val tools = workflowModels[id]?.requests().orEmpty()
+        val mailbox = workflowModels[id]
+        val tools = mailbox?.requests().orEmpty()
+        val summaries = if (mailbox != null && mailbox.parallelism > 1) tools.filter { it.mode == "summary" } else emptyList()
         if (operation.state != "running") workflowModels.remove(id)?.close()
         return JSONObject().put("v", 1).put("status", operation.state).put("result", detail)
             .put("tool", tools.firstOrNull()?.let(::workflowModelJson))
-            .put("tools", tools.takeIf { it.any(WorkflowModelRequest::orderedHistory) }?.let { JSONArray(it.map(::workflowModelJson)) })
+            .put("tools", summaries.takeIf { it.isNotEmpty() }?.let { JSONArray(it.map(::workflowModelJson)) })
             .toString()
     }
     private fun workflowModelJson(request: WorkflowModelRequest): JSONObject = JSONObject()

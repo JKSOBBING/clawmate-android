@@ -17,7 +17,10 @@ import fs from '@ohos.file.fs';
 
 const GUI_SUMMARY_READ_TIMEOUT_MS: number = 10000;
 const MAX_GUI_RESULT_IMAGES: number = 8;
-interface TodayWechatSummary { summary: string; contains_today_chat: boolean; }
+interface TodayWechatSummary {
+  summary: string; contains_today_chat: boolean; verified_today_summary?: boolean;
+  continue_history?: boolean; history_end?: string;
+}
 interface WechatPageContext { body_key?: string; time_labels?: string[]; }
 interface WechatTranscript { summary: string; older: boolean; }
 
@@ -54,8 +57,20 @@ function chatTranscript(text: string, day: string): WechatTranscript | null {
 
 function workflowObject(value: WorkflowJsonValue | undefined): WorkflowJsonMap | null {
   if (typeof value === 'string') {
-    try { value = JSON.parse(WorkflowJsonRepair.normalizeJsonText(value)) as WorkflowJsonValue; }
-    catch (error) { return null; }
+    const normalized = WorkflowJsonRepair.normalizeJsonText(value);
+    try { value = JSON.parse(normalized) as WorkflowJsonValue; }
+    catch (error) {
+      value = undefined;
+      for (const candidate of WorkflowJsonRepair.repairCandidates(normalized)) {
+        try {
+          const parsed = JSON.parse(candidate) as WorkflowJsonValue;
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            value = parsed;
+            break;
+          }
+        } catch (invalid) { continue; }
+      }
+    }
   }
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as WorkflowJsonMap : null;
 }
@@ -117,11 +132,11 @@ export class WorkflowVlm {
   }
   private directChatCapture: boolean;
   captureRequests: number = 0;
-  private activeHistoryReads: number = 0;
-  private historyReadStart: number = 0;
-  private finishedHistoryReadMillis: number = 0;
-  get historyReadMillis(): number {
-    return this.finishedHistoryReadMillis + (this.activeHistoryReads > 0 ? Math.max(0, Date.now() - this.historyReadStart) : 0);
+  private activeCaptureReads: number = 0;
+  private captureReadStartedAt: number = 0;
+  private completedCaptureReadMillis: number = 0;
+  get captureReadMillis(): number {
+    return this.completedCaptureReadMillis + (this.activeCaptureReads > 0 ? Math.max(0, Date.now() - this.captureReadStartedAt) : 0);
   }
   private lastChatImage: string = '';
   private lastBodyKey: string = '';
@@ -143,21 +158,21 @@ export class WorkflowVlm {
   }
 
   private client: CloudModelClient = new CloudModelClient();
-  private historyClients: Set<CloudModelClient> = new Set<CloudModelClient>();
+  private parallelClients: Set<CloudModelClient> = new Set<CloudModelClient>();
   private stopped: boolean = false;
   cancel(): void {
     this.stopped = true;
     this.client.cancelActiveRequests();
-    this.historyClients.forEach((client: CloudModelClient): void => { client.cancelActiveRequests(); });
+    this.parallelClients.forEach((client: CloudModelClient): void => { client.cancelActiveRequests(); });
   }
 
-  private async readTranscript(client: CloudModelClient, config: CloudChatCompletionOptions, history: boolean): Promise<string> {
-    if (!history) { return client.chatCompletionText(config); }
-    if (this.activeHistoryReads++ === 0) { this.historyReadStart = Date.now(); }
+  private async readTranscript(client: CloudModelClient, config: CloudChatCompletionOptions, capture: boolean): Promise<string> {
+    if (!capture) { return client.chatCompletionText(config); }
+    if (this.activeCaptureReads++ === 0) { this.captureReadStartedAt = Date.now(); }
     try { return await client.chatCompletionText(config); }
     finally {
-      if (--this.activeHistoryReads === 0) {
-        this.finishedHistoryReadMillis += Math.max(0, Date.now() - this.historyReadStart);
+      if (--this.activeCaptureReads === 0) {
+        this.completedCaptureReadMillis += Math.max(0, Date.now() - this.captureReadStartedAt);
       }
     }
   }
@@ -275,7 +290,7 @@ export class WorkflowVlm {
     }
   }
   async execute(run: string, request: WorkflowVlmRequest, cancelled: () => boolean, authorize: () => Promise<void>,
-    filesDir: string = '', runName: string = ''): Promise<string> {
+    filesDir: string = '', runName: string = '', concurrent: boolean = false): Promise<string> {
     let bridge = Bridge.createBridge('ClawMatePlatform');
     let ensure = async (): Promise<void> => {
       if (this.stopped || cancelled()) { throw new Error('视觉问答已取消'); }
@@ -354,11 +369,12 @@ export class WorkflowVlm {
         return JSON.stringify({ summary: '', contains_today_chat: false, unchanged_page: true,
           continue_history: retry, history_end: retry ? '' : 'no_movement' });
       }
-      this.stalledSwipes = 0;
       if (today && sameFrame && this.lastChatPage !== null) {
-        return JSON.stringify({ summary: this.lastChatPage.summary, contains_today_chat: this.lastChatPage.contains_today_chat,
-          unchanged_page: true });
+        const retry = ++this.stalledSwipes < 2;
+        return JSON.stringify({ summary: '', contains_today_chat: this.lastChatPage.contains_today_chat,
+          unchanged_page: true, continue_history: retry, history_end: retry ? '' : 'no_movement' });
       }
+      this.stalledSwipes = 0;
       config.readTimeout = this.captureReadTimeout;
     }
     let parts: CloudContentPart[] = [];
@@ -375,8 +391,9 @@ export class WorkflowVlm {
     }
     if (summary) { config.repetition_penalty = 1.1; }
     config.messages = [{ role: 'user', content: parts }];
-    const client = request.orderedHistory === true ? new CloudModelClient() : this.client;
-    if (request.orderedHistory === true) { this.historyClients.add(client); }
+    const parallelRead = concurrent || request.orderedHistory === true;
+    const client = parallelRead ? new CloudModelClient() : this.client;
+    if (parallelRead) { this.parallelClients.add(client); }
     let watching = false;
     let timer = setInterval((): void => {
       if (watching) { return; }
@@ -386,7 +403,7 @@ export class WorkflowVlm {
         AiServiceAccess.requireAllowed(); PrivacyConsent.requireAccepted();
         if (current.baseUrl !== config.baseUrl || current.model !== config.model || current.apiKey !== config.apiKey) { throw new Error('配置已变化'); }
       }).catch((): void => {
-        if (request.orderedHistory === true) { client.cancelActiveRequests(); }
+        if (parallelRead) { client.cancelActiveRequests(); }
         else { this.cancel(); }
       }).finally((): void => { watching = false; });
     }, 250);
@@ -409,7 +426,7 @@ export class WorkflowVlm {
         if (ownFrame && this.automaticFrames) { this.captureRequests++; }
         let received = false;
         try {
-          const response = (await this.readTranscript(client, config, history && currentCapture)).trim();
+          const response = (await this.readTranscript(client, config, currentCapture)).trim();
           received = true;
           await checkDestination();
           if (!response || response.length > 16000) { throw new Error('视觉模型结果为空或超出限制'); }
@@ -458,7 +475,15 @@ export class WorkflowVlm {
           const older = olderOnScreen || transcript?.older === true;
           const conflictingDate = !older && !parsedSummary.contains_today_chat && !!transcript?.summary;
           const text = conflictingDate ? '' : transcript?.summary || '';
-          const value: TodayWechatSummary = { summary: text, contains_today_chat: text.length > 0 };
+          const value: TodayWechatSummary = {
+            summary: text,
+            contains_today_chat: history ? text.length > 0 : !older && parsedSummary.contains_today_chat
+          };
+          if (!history) {
+            if (older && text.length > 0) { value.verified_today_summary = true; }
+            value.continue_history = value.contains_today_chat;
+            value.history_end = older ? 'older_date' : value.contains_today_chat ? '' : 'no_today_messages';
+          }
           this.lastChatImage = images[0];
           this.lastBodyKey = request.chatPage?.body_key || '';
           this.lastChatPage = value;
@@ -482,7 +507,7 @@ export class WorkflowVlm {
           config.temperature = Math.min(2, (config.temperature || 0) + 0.2);
         }
       }
-      if (history && currentCapture) {
+      if (today && currentCapture) {
         this.lastChatImage = images[0];
         this.lastBodyKey = request.chatPage?.body_key || '';
         this.lastChatPage = { summary: '', contains_today_chat: false };
@@ -492,7 +517,7 @@ export class WorkflowVlm {
       throw new Error('截图读取失败（已尝试 ' + attempts.toString() + ' 次）：' + lastFailure.slice(0, 340) + '。截图与已完成的采集内容已保留');
     } finally {
       clearInterval(timer);
-      if (request.orderedHistory === true) { this.historyClients.delete(client); }
+      if (parallelRead) { this.parallelClients.delete(client); }
     }
   }
 }

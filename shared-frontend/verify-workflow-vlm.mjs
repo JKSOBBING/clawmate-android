@@ -135,7 +135,7 @@ await check('a page with no messages for today is a valid stop with no transcrip
   const result = JSON.parse(await h.model.execute('job', {...h.request, mode:'summary',captureOnly:true,
     captureDay:'2026-11-30',chatPage:{contact:'测试联系人',rows:[]},schema:{summary:{type:'string'},contains_today_chat:{type:'boolean'}},
     image:'workflows/runs/'+run+'/shot-2/page.jpg'},()=>false,h.authorize,'/private',run));
-  assert.deepEqual(result,{summary:'',contains_today_chat:false});
+  assert.deepEqual(result,{summary:'',contains_today_chat:false,continue_history:false,history_end:'no_today_messages'});
   assert.equal(h.model.captureRequests,1);
 });
 await check('today capture sends the workflow prompt with the screenshot and keeps long bubbles', async () => {
@@ -149,14 +149,15 @@ await check('today capture sends the workflow prompt with the screenshot and kee
     schema:{summary:{type:'string'},contains_today_chat:{type:'boolean'}},image:'workflows/runs/'+run+'/shot-1/page.jpg'};
   const read = async () => JSON.parse(await h.model.execute('job',req,()=>false,h.authorize,'/private',run));
   const result = await read();
-  assert.deepEqual(result,{summary:[record('09:30','9'),record('09:30',large)].join('\n'),contains_today_chat:true});
+  assert.deepEqual(result,{summary:[record('09:30','9'),record('09:30',large)].join('\n'),
+    contains_today_chat:false,verified_today_summary:true,continue_history:false,history_end:'older_date'});
   assert.equal(h.model.captureRequests,1);
   assert.match(h.state.requests[0].messages[0].content[1].text,/fixture question/);
   assert.equal(h.state.requests[0].readTimeout,10000);
   assert.equal(h.state.requests[0].maxTokens,4096);
   h.state.prepare = async () => ['data:image/jpeg;base64,/9j/next'];
   h.state.response = async () => record('昨天 22:00','旧消息');
-  assert.deepEqual(await read(),{summary:'',contains_today_chat:false});
+  assert.deepEqual(await read(),{summary:'',contains_today_chat:false,continue_history:false,history_end:'older_date'});
 });
 await check('the Decider may wrap the same five fields across lines or separate them with commas', () => {
   const parse=module('shared-frontend/adapters/platform/WorkflowVlm.ets','chatTranscript',{nonTodayWechatTimeLabel});
@@ -168,12 +169,30 @@ await check('the Decider may wrap the same five fields across lines or separate 
     assert.equal(parse(records,'2026-11-30').summary,expected);
   }
 });
-await check('an unreadable screenshot with no candidates cannot be reported as an empty chat', async () => {
+await check('serialized today reads repair a quoted transcript with a literal newline', async () => {
+  const h=harness(true), run='android-88-4';
+  const line='位置：右侧｜发送人：我｜聊天对象：测试｜时间原文：09:12｜原文：第一行';
+  h.state.response=async()=>JSON.stringify({summary:line+'\n第二行',contains_today_chat:true}).replace('\\n','\n');
+  const result=JSON.parse(await h.model.execute('job',{...h.request,mode:'summary',captureOnly:true,captureDay:'2026-11-30',
+    schema:{summary:{type:'string'},contains_today_chat:{type:'boolean'}},
+    image:'workflows/runs/'+run+'/shot-1/page.jpg'},()=>false,h.authorize,'/private',run));
+  assert.equal(result.summary,line+'\n第二行');
+  assert.equal(result.continue_history,true);
+  assert.equal(h.state.requests.length,1);
+});
+await check('an unreadable page continues only until a verified earlier date', async () => {
   const h=harness(true), run='android-88-2';
   h.state.response=async ()=>'UNREADABLE';
-  await assert.rejects(h.model.execute('job',{...h.request,mode:'summary',captureOnly:true,captureDay:'2026-11-30',
-    chatPage:{contact:'测试',rows:[]},schema:{summary:{type:'string'},contains_today_chat:{type:'boolean'}},
-    image:'workflows/runs/'+run+'/shot-1/page.jpg'},()=>false,h.authorize,'/private',run),/截图读取失败/);
+  const read = async (page, labels) => {
+    h.state.prepare=async()=>['data:image/jpeg;base64,frame'+page];
+    return JSON.parse(await h.model.execute('job',{...h.request,mode:'summary',captureOnly:true,captureDay:'2026-11-30',
+      chatPage:{body_key:String(page),time_labels:labels},schema:{summary:{type:'string'},contains_today_chat:{type:'boolean'}},
+      image:'workflows/runs/'+run+'/shot-'+page+'/page.jpg'},()=>false,h.authorize,'/private',run));
+  };
+  assert.deepEqual(await read(1,[]),{summary:'',contains_today_chat:false,unreadable_page:true,
+    read_timeout_count:0,continue_history:true,history_end:''});
+  assert.deepEqual(await read(2,['昨天 22:00']),{summary:'',contains_today_chat:false,unreadable_page:true,
+    read_timeout_count:0,continue_history:false,history_end:'older_date'});
 });
 await check('today history advances past five pages, empty and unreadable frames until an older date appears', async () => {
   const h=harness(true), run='android-88-3';
@@ -659,10 +678,10 @@ await check('a full day log still leaves a terminal receipt for a saved named We
   assert.equal(updates.at(-1)[0],'success');
   assert.match(updates.at(-1)[1],/当日日志已满，采集结果见本机采集/);
 });
-await check('the host starts both ordered page reads and replies to each once', async () => {
+await check('the host starts concurrent page reads and replies to each once', async () => {
   const firstMayFinish = Promise.withResolvers();
   const started = [], replied = [];
-  const tools = ['first','second'].map(id => ({ id, orderedHistory: true, mode: 'summary' }));
+  const tools = ['first','second'].map(id => ({ id, mode: 'summary' }));
   let receipt;
   const raw = '{"steps":[{"type":"android_accessibility","action":"collection_open_app","package_name":"com.tencent.mm"}]}';
   const AndroidWorkflow = module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow', {
@@ -670,9 +689,10 @@ await check('the host starts both ordered page reads and replies to each once', 
     WorkflowStorage: { readTaskWorkflowJson: () => raw, updateTaskRun() {}, runsDir: () => '/fixture' },
     WorkflowVlm: class {
       captureRequests = 2;
-      historyReadMillis = 12;
+      captureReadMillis = 12;
       cancel() {}
-      async execute(_run, tool) {
+      async execute(_run, tool, _cancelled, _authorize, _filesDir, _runName, concurrent) {
+        assert.equal(concurrent, true);
         started.push(tool.id);
         if (tool.id === 'first') await firstMayFinish.promise;
         else firstMayFinish.resolve();

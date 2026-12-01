@@ -201,15 +201,15 @@ class WorkflowModelToolTest {
 
     @Test fun captureOnlySummaryKeepsTheImageDateAndExcludesTheStoppingPage() = runBlocking {
         val inputs = """{"mode":"summary","time_context":"capture_only","question":"q","image":"chat.jpg","json_schema":{"summary":{"type":"string"},"contains_today_chat":{"type":"boolean"}}}"""
-        for (today in listOf(true, false)) {
+        for ((today, verifiedToday) in listOf(true to false, false to false, false to true)) {
             val runner = WorkflowRunnerImpl(runDateProvider = { "2026-11-20" }, modelTool = WorkflowModelTool { request ->
                 assertTrue(request.captureOnly)
                 assertEquals("2026-11-20", request.captureDay)
-                """{"summary":"合成记录","contains_today_chat":$today}"""
+                """{"summary":"合成记录","contains_today_chat":$today,"verified_today_summary":$verifiedToday}"""
             })
             val result = runner.run(definition(inputs))
             assertEquals(RunStatus.SUCCESS, result.status)
-            assertEquals(if (today) "合成记录" else "", result.resultSummary)
+            assertEquals(if (today || verifiedToday) "合成记录" else "", result.resultSummary)
             val output = requireNotNull(result.steps.single().output)
             assertEquals("chat.jpg", output.getValue("image").jsonPrimitive.content)
             assertEquals("2026-11-20", output.getValue("capture_day").jsonPrimitive.content)

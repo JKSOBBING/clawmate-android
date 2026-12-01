@@ -94,7 +94,7 @@ export class AndroidWorkflow {
           for (const tool of poll.tools) {
             if (historyReads.has(tool.id)) { continue; }
             historyReads.add(tool.id);
-            reader.execute(id, tool, (): boolean => cancellation.isCancelled(), authorize, filesDir, runName)
+            reader.execute(id, tool, (): boolean => cancellation.isCancelled(), authorize, filesDir, runName, true)
               .then((response: string): Promise<boolean> => cancellation.isCancelled() ? Promise.resolve(false) :
                 bridge.callMethod('workflowToolReply', id, tool.id, JSON.stringify({ response: response, error: '' })) as Promise<boolean>,
               (failure: Error): Promise<boolean> => cancellation.isCancelled() ? Promise.resolve(false) :
@@ -157,7 +157,7 @@ export class AndroidWorkflow {
             result.resultSummary = verified.map((entry: WorkflowSummaryEntry): string => entry.text).join('\n');
           }
           let savedSummary = maySave && result.resultSummary.trim().length > 0;
-          const readMillis = model?.historyReadMillis || 0;
+          const readMillis = model?.captureReadMillis || 0;
           let record: SharedRunRecord = { source_kind: source, workflow_file: task.configFileName, run_dir: runDir,
             status: result.status, message: message, collection_model_requests: result.collectionModelRequests,
             elapsed_ms: result.collectionModelRequests !== undefined ? Date.now() - started.getTime() : undefined,

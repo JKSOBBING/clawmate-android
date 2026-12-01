@@ -78,7 +78,18 @@ blockingRecentSteps[1].steps[1].inputs.json_schema = { summary: { type: 'string'
 previousRecentSteps[1].times = 5;
 delete previousRecentSteps[1].steps[1].inputs.blocking;
 delete previousRecentSteps[1].steps[1].inputs.json_schema;
-const fixedTodaySteps = pageTemplates.find(({ id }) => id === 'default_weixin_today_chat').fixedSwipeSteps;
+const todayTemplate = pageTemplates.find(({ id }) => id === 'default_weixin_today_chat');
+const fixedTodaySteps = todayTemplate.fixedSwipeSteps;
+const previousAndroidToday = structuredClone(todayTemplate.previousPageLimitSteps);
+previousAndroidToday[1].max_times = 5;
+const previousAndroidNextPage = previousAndroidToday[1].steps[2];
+previousAndroidNextPage.condition = {
+  left: '${loop.last}:' + previousAndroidNextPage.condition.left, operator: '==', right: 'false:true'
+};
+const serialTrialToday = structuredClone(JSON.parse(todayTemplate.raw).steps);
+const serialTrialCapture = serialTrialToday[1];
+serialTrialCapture.break_if.left = '${steps.2.output.structured_output.contains_today_chat}';
+serialTrialCapture.steps[2].condition.left = '${loop.last}:' + serialTrialCapture.break_if.left;
 const previousTodaySteps = structuredClone(fixedTodaySteps);
 const oldCapture = previousTodaySteps[1];
 oldCapture.max_times = 5;
@@ -182,14 +193,21 @@ ${previousChatPageLimitSteps}
       if (open.name === undefined) { open.name = ''; }
       if (open.on_error === undefined) { open.on_error = 'stop'; }
       let editorSteps = stringifyJsonCompat(stored.steps as Object);
-      if (editorSteps === WorkflowStorage.previousChatPageLimitSteps(taskId)) {
+      const previousAndroid = taskId === 'default_weixin_today_chat' ? ${JSON.stringify(JSON.stringify(previousAndroidToday))} : '';
+      const previousTrial = taskId === 'default_weixin_today_chat' ? ${JSON.stringify(JSON.stringify(serialTrialToday))} : '';
+      if (editorSteps === WorkflowStorage.previousChatPageLimitSteps(taskId) || editorSteps === previousAndroid ||
+        editorSteps === previousTrial) {
         let saved = WorkflowStorage.validateWorkflowJson(raw, false);
         saved.steps[0] = open;
         let loop = saved.steps[1];
         let currentLoop = current.steps[1];
         loop.times = currentLoop.times;
         loop.max_times = currentLoop.max_times;
-        if (loop.steps && currentLoop.steps) { loop.steps[2].condition = currentLoop.steps[2].condition; }
+        loop.break_if = currentLoop.break_if;
+        if (loop.steps && currentLoop.steps) {
+          loop.steps[1].inputs = currentLoop.steps[1].inputs;
+          loop.steps[2].condition = currentLoop.steps[2].condition;
+        }
         if (saved.metadata?.description === '收集指定微信用户近3页的聊天记录') {
           saved.metadata.description = current.metadata?.description;
         }

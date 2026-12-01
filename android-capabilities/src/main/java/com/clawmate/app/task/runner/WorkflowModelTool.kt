@@ -98,7 +98,7 @@ internal fun workflowStructuredOutput(response: String, schema: JsonObject, requ
 }
 
 /** A per-run mailbox with a bounded number of outstanding requests. */
-class WorkflowModelMailbox(parallelism: Int = 1) : WorkflowModelTool, Closeable {
+class WorkflowModelMailbox(val parallelism: Int = 1) : WorkflowModelTool, Closeable {
     private data class Pending(val request: WorkflowModelRequest, val reply: CompletableDeferred<String>)
     private val turns = Semaphore(parallelism)
     private val pending = LinkedHashMap<String, Pending>()

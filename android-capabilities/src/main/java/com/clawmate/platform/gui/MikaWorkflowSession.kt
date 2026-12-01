@@ -40,6 +40,7 @@ class MikaWorkflowSession(
     reviewTask: String = "",
     directChatCapture: Boolean = false,
     internal val parallelHistory: Boolean = false,
+    private val readChatDates: Boolean = parallelHistory,
 ) : WorkflowGuiTask, Closeable {
     internal suspend fun routingModel(): ChatModel? {
         val mailbox = modelAccess ?: return null
@@ -160,7 +161,7 @@ class MikaWorkflowSession(
         "screenshot" -> {
             collection?.requireCapturePage(port)
             val (jpeg, width, height) = port.standaloneScreenshot()
-            val chatContext = collection?.chatFrameContext(port, jpeg, parallelHistory)
+            val chatContext = collection?.chatFrameContext(port, jpeg, readChatDates)
             val requested = (step.raw["file_name"] as? JsonPrimitive)?.content ?: "screenshot.jpg"
             val stem = requested.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifEmpty { "screenshot" }
             val name = "$stem.jpg"

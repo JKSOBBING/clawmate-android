@@ -70,6 +70,8 @@ export function androidPageTemplates(readLockedWorkflow) {
         workflow.metadata.description = '收集指定微信用户近5页的聊天记录';
       } else {
         capture.max_times = 5;
+        // Android adds the continuation decision after validating the model's two fields.
+        delete capture.steps[1].inputs.json_schema.continue_history;
         nextPage.condition = { left: '${loop.last}:' + nextPage.condition.left, operator: '==', right: 'false:true' };
       }
       return { id, raw: JSON.stringify(workflow, null, 2), legacySteps: previousSteps, fixedSwipeSteps, previousPageLimitSteps };

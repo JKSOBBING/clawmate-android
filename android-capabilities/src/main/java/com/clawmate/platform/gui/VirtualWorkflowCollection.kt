@@ -57,6 +57,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         val reason = when (pages.last()["history_end"]?.jsonPrimitive?.contentOrNull) {
             "older_date" -> "已翻到今天以前的消息"
             "no_movement" -> "连续两次向前翻页后画面未移动"
+            "no_today_messages" -> "当前页未确认有今天的消息"
             else -> ""
         }
         val partial = missed > 0 || reason.isEmpty() || result.status != com.clawmate.app.task.runner.RunStatus.SUCCESS
