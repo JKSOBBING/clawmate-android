@@ -548,6 +548,7 @@ let debug = applyPatches(read('utils/DebugSettings.ets'), [
 overlay('utils/DebugSettings.ets', debug);
 let settings = applyPatches(read('pages/settings/SettingsCenterPage.ets'), [
   ["import { AppTheme }", "import { InstalledModels } from '../../platform/InstalledModels';\nimport { AppTheme }"],
+  ["SettingsNavigationRow({ title: '手机 HDC',", "SettingsNavigationRow({ title: '手机控制',"],
   ...['Planner', 'Decider'].flatMap(role => [
     [new RegExp(`DEFAULT_ENDPOINT_CONFIG\\.cloud${role}BaseUrl(?=[,)])`, 'g'), `InstalledModels.defaultBaseUrl('${role}')`],
     [`defaultValue: DEFAULT_ENDPOINT_CONFIG.cloud${role}ApiKey,`,
@@ -903,6 +904,7 @@ overlay('datamanager/DataPipelineModelClient.ets', applyPatches(read('datamanage
   ['logResponseContent: profileRequest ? false : undefined', "logResponseContent: profileRequest || kind === 'chat.memory' ? false : undefined"]
 ]));
 let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
+  ['我的 > 手机 HDC', '我的 > 手机控制'],
   ["import { AppTheme }", "import { AUTO_SYNC_AFTER_BATCH_TASKS } from '../../config/TaskExecutionConfig';\nimport { AppTheme }"],
   ["showToastSafely('任务执行中断：' + err.message, 2500);\n          }\n          break;", "showToastSafely('任务未完成：' + err.message, 2500);\n          }\n          if (stoppedByCancel) { break; }"],
   ['  private async runSelectedWorkflow(', `  private async syncSavedCollections(): Promise<void> {

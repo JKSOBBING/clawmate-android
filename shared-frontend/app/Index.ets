@@ -889,7 +889,7 @@ struct Index {
               // Use the verified setup state only. No chat history, ports, pairing codes or tools.
               await this.client.chatCompletionStream({ baseUrl: options.baseUrl, apiKey: options.apiKey,
                 model: options.model, maxTokens: 180, readTimeout: 12000, chatTemplateKwargs: { enable_thinking: false },
-                messages: [{ role: 'system', content: '当前是手机应用操作任务。用回执的原词（例如“虚拟屏助手未连接”）简短说明暂停原因，引导点击下方按钮。手机提供详细步骤。配对码只在手机本地填写，不能向用户索取。' },
+                messages: [{ role: 'system', content: '当前是手机应用操作任务。用回执的原词（例如“虚拟屏助手未连接”）简短说明暂停原因，引导点击下方按钮。手机提供详细步骤。配对码只在手机本地处理，不能向用户索取。' },
                   { role: 'user', content: result.message + '\n' + result.guidance }] }, { onContentDelta: onDelta });
             } else { onDelta(result.message || '手机任务已结束'); }
           } else {

@@ -709,13 +709,19 @@ class PlatformBridge(private val activity: StageActivity) :
     }
     fun guiCollectionQuery(raw: String): String = com.clawmate.platform.gui.GuiCollectionSearch.query(activity.applicationContext, raw)
     fun guiControlStop(): Boolean = onUi { com.clawmate.platform.gui.GuiControlService.connected?.stop();true }
-    fun guiControlStatus(): String = JSONObject().put("v",1)
-        .put("supported",android.os.Build.VERSION.SDK_INT>=34)
-        .put("connected",com.clawmate.platform.gui.GuiControlService.connected!=null)
-        .put("floating",com.clawmate.platform.gui.FloatingNotes.enabled(activity))
-        .put("helperAvailable",com.clawmate.platform.display.BackgroundDisplay.available)
-        .put("message", com.clawmate.platform.gui.GuiControlService.lastStatus + "\n" +
-            if (com.clawmate.platform.display.BackgroundDisplay.available) "后台屏助手已连接" else "后台屏助手未连接").toString()
+    fun guiControlStatus(): String {
+        val pairing = com.clawmate.platform.display.WirelessDisplayPairing
+        val state = pairing.status(activity)
+        return JSONObject().put("v", 1)
+            .put("supported", state.supported)
+            .put("connected", com.clawmate.platform.gui.GuiControlService.connected != null)
+            .put("floating", com.clawmate.platform.gui.FloatingNotes.enabled(activity))
+            .put("helperAvailable", state.helperAvailable)
+            .put("wirelessPaired", state.paired)
+            .put("wirelessDebugging", pairing.wirelessDebuggingEnabled(activity) ?: JSONObject.NULL)
+            .put("message", com.clawmate.platform.gui.GuiControlService.lastStatus + "\n" +
+                if (state.helperAvailable) "后台屏助手已连接" else "后台屏助手未连接").toString()
+    }
     fun guiScreenshotCancel(id: String): Boolean { screenshotJobs.cancel(id); return true }
     fun guiScreenshotDetach() { screenshotEpoch++ }
     fun capturePoll(id: String): String = onUi { (activity as SharedActivity).pollCapture(id) }

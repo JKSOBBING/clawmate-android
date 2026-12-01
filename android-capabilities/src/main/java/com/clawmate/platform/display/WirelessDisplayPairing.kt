@@ -44,22 +44,27 @@ object WirelessDisplayPairing {
             available, settings.getInt("port", 0).takeIf { paired && it in 1..65535 })
     }
 
-    suspend fun autoSetup(context: Context, code: String?, progress: (String) -> Unit) {
+    fun wirelessDebuggingEnabled(context: Context): Boolean? = try {
+        when (Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", -1)) {
+            0 -> false
+            1 -> true
+            else -> null
+        }
+    } catch (_: SecurityException) { null }
+
+    suspend fun autoSetup(context: Context, code: String?, progress: (String) -> Unit, pairingPort: Int? = null) {
         requireSupported()
         autoSetup(status(context), code, LocalAdbDiscovery(context), progress,
-            { port, secret -> pair(context, port, secret) }, { port -> connect(context, port) })
+            { port, secret -> pair(context, port, secret) }, { port -> connect(context, port) }, pairingPort)
     }
 
     internal suspend fun autoSetup(state: State, code: String?, discovery: AdbServiceFinder,
-        progress: (String) -> Unit, pairLocal: suspend (Int, String) -> Unit, connectLocal: suspend (Int) -> Unit) {
+        progress: (String) -> Unit, pairLocal: suspend (Int, String) -> Unit, connectLocal: suspend (Int) -> Unit,
+        pairingPort: Int? = null) {
         if (state.helperAvailable) return
         if (!state.paired) {
             require(code != null && code.matches(Regex("[0-9]{6}"))) { "请输入系统当前显示的六位配对码" }
-            progress("正在查找本机配对端口，请保持系统配对弹窗打开…")
-            val ports = discovery.findPorts(AdbServiceTypes.PAIRING, 10_000)
-            val port = ports.singleOrNull() ?: throw IOException(if (ports.isEmpty())
-                "未发现本机配对端口。请确认手机已连接 Wi-Fi，保持系统配对弹窗打开后重试，或使用手动设置。"
-                else "发现多条本机配对记录。请使用手动设置，输入系统弹窗当前显示的端口。")
+            val port = pairingPort ?: discoverPairingPort(discovery, progress)
             progress("正在与本机配对…")
             pairLocal(port, code)
         }
@@ -67,10 +72,18 @@ object WirelessDisplayPairing {
         connectSaved(state.lastConnectPort, discovery, connectLocal)
     }
 
+    private suspend fun discoverPairingPort(discovery: AdbServiceFinder, progress: (String) -> Unit): Int {
+        progress("正在查找本机配对端口，请保持系统配对弹窗打开…")
+        val ports = discovery.findPorts(AdbServiceTypes.PAIRING, 10_000)
+        return ports.singleOrNull() ?: throw IOException(if (ports.isEmpty())
+            "未发现本机配对端口。请确认手机已连接 Wi-Fi，保持系统配对弹窗打开后重试，或使用手动连接。"
+            else "发现多个配对端口。请使用手动连接，输入系统弹窗当前显示的端口。")
+    }
+
     private suspend fun connectSaved(lastPort: Int?, discovery: AdbServiceFinder, connectLocal: suspend (Int) -> Unit) {
         val ports = discovery.findPorts(AdbServiceTypes.CONNECT, 10_000)
         val candidates = (ports + listOfNotNull(lastPort)).distinct()
-        if (candidates.isEmpty()) throw IOException("配对已保存。请确认无线调试已开启，再点自动连接；也可手动输入连接端口。")
+        if (candidates.isEmpty()) throw IOException("配对已保存。请在「手机控制」确认无线调试已开启，再试一次。")
         var last: IOException? = null
         for (port in candidates) {
             try { connectLocal(port); return }
@@ -86,9 +99,11 @@ object WirelessDisplayPairing {
         return withContext(Dispatchers.IO) {
             taskReconnect.withLock {
                 val state = status(app)
-                val enabled = try {
-                    Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", -1)
-                } catch (_: SecurityException) { -1 }
+                val enabled = when (wirelessDebuggingEnabled(app)) {
+                    false -> 0
+                    true -> 1
+                    null -> -1
+                }
                 prepareForTask(state, enabled, { BackgroundDisplay.available }, {
                     connectSaved(state.lastConnectPort, LocalAdbDiscovery(app)) { port -> connect(app, port) }
                 }, {
@@ -108,13 +123,13 @@ object WirelessDisplayPairing {
                 "虚拟屏助手未连接。配对已保存，请确认系统「开发者选项 → 无线调试」已开启后重试。"
             } catch (e: CancellationException) { throw e }
             catch (e: IOException) { "虚拟屏助手未连接。配对已保存。${e.message.orEmpty()}" }
-            catch (_: IllegalStateException) { "虚拟屏助手未连接，请在「界面采集与规划 → 无线配对」核对连接状态。" }
+            catch (_: IllegalStateException) { "虚拟屏助手未连接，请在「我的 → 手机控制」核对连接状态。" }
             return failure.takeUnless { available() }
         }
         awaitExternal()
         if (available()) return null
         return if (state.paired) "系统无线调试已关闭，配对仍已保存。请在「开发者选项 → 无线调试」开启后重试，任务会自动连接助手。"
-            else "虚拟屏助手未连接。请从「界面采集与规划 → 无线配对」完成首次配对。"
+            else "虚拟屏助手未连接。请从「我的 → 手机控制」完成首次配对。"
     }
 
     suspend fun pair(context: Context, pairingPort: Int, code: String): Unit = withContext(Dispatchers.IO) {

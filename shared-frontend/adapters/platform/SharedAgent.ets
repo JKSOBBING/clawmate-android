@@ -57,7 +57,7 @@ function phoneTaskDefinition(route: PhoneTaskRoute): CloudChatToolDefinition {
     type: 'function',
     function: {
       name: route.tool,
-      description: route.description + ' 原始请求会交给 Mika，无需传参。根据工具回执回复，仅当回执确认成功时报告已完成。若回执提供 guidance，请简述暂停原因并提示点击聊天消息下方的设置按钮，手机会显示详细步骤。六位配对码只在本机配对页输入。',
+      description: route.description + ' 原始请求会交给 Mika，无需传参。根据工具回执回复，仅当回执确认成功时报告已完成。若回执提供 guidance，请简述暂停原因并提示点击聊天消息下方的设置按钮，手机会显示详细步骤。六位配对码只在手机本地处理，不能向用户索取。',
       parameters: JSON.parse('{"type":"object","properties":{},"additionalProperties":false}') as Object
     }
   };

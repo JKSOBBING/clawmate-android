@@ -24,59 +24,72 @@ await check('navigation and configuration changes discard pending reply',async()
 await check('empty task, untrusted data URL and oversized inputs never send',async()=>{const p=new GuiPlan();for(const args of [['','data:image/jpeg;base64,AAAA'],['x','https://fixture.invalid/image'],['x'.repeat(2001),'data:image/jpeg;base64,AAAA']])await assert.rejects(p.plan(...args,100,200,p.config(),()=>true));});
 await check('native foreground rejection blocks starts and drops returned proposals',async()=>{const p=new GuiPlan();nativeReady=false;await assert.rejects(p.plan('x','data:image/jpeg;base64,AAAA',100,200,p.config(),()=>true));nativeReady=true;after=()=>{nativeReady=false};await assert.rejects(p.plan('x','data:image/jpeg;base64,AAAA',100,200,p.config(),()=>true));nativeReady=true;after=()=>{};});
 const pageText = fs.readFileSync(base + 'pages/task/GuiPlanPage.ets', 'utf8');
+const phoneText = fs.readFileSync(base + 'pages/settings/SelfHdcTestPage.ets', 'utf8');
+const settingsText = fs.readFileSync(base + 'pages/settings/SettingsCenterPage.ets', 'utf8');
 const bridgeText = fs.readFileSync('shared-app/src/main/java/com/clawmate/shared/PlatformBridge.kt', 'utf8');
-const pageController = pageText.slice(0, pageText.indexOf('  @Builder'))
-  .replace(/^import .*;\r?\n/gm, '').replace(/^@(?:Entry|Component)\s*$/gm, '')
-  .replace('struct GuiPlanPage', 'class GuiPlanPage').replace(/@State /g, '');
-function pageHarness() {
-  const state = { calls: [], supported: true, connected: false, helperAvailable: false, failure: undefined, wait: undefined };
+function pageHarness(text, structName) {
+  const controller = text.slice(0, text.indexOf('  @Builder'))
+    .replace(/^import .*;\r?\n/gm, '').replace(/^@(?:Entry|Component)\s*$/gm, '')
+    .replace('struct ' + structName, 'class ' + structName).replace(/@State /g, '');
+  const state = { calls: [], supported: true, connected: false, helperAvailable: false,
+    wirelessPaired: false, wirelessDebugging: null, failure: undefined, wait: undefined };
   const bridge = { async callMethod(method) {
     state.calls.push(method);
     if (method === 'guiControlStatus') {
-      return JSON.stringify({ supported: state.supported, connected: state.connected, helperAvailable: state.helperAvailable });
+      return JSON.stringify({ supported: state.supported, connected: state.connected, helperAvailable: state.helperAvailable,
+        wirelessPaired: state.wirelessPaired, wirelessDebugging: state.wirelessDebugging });
     }
     if (state.failure) throw new Error(state.failure);
     if (state.wait) await state.wait;
     return true;
   } };
-  const Page = runInNewContext(stripTypeScriptTypes(pageController + '}\nGuiPlanPage'), {
+  const Page = runInNewContext(stripTypeScriptTypes(controller + '}\n' + structName), {
     Scroller: class {}, Bridge: { createBridge: () => bridge },
   });
   return { page: new Page(), state };
 }
 await check('settings distinguish Android accessibility and the local display helper', async () => {
-  const { page, state } = pageHarness();
+  const { page, state } = pageHarness(phoneText, 'SelfHdcTestPage');
   state.helperAvailable = true;
   await page.refresh();
-  assert.equal(page.connected, false);
+  assert.equal(page.accessible, false);
   assert.equal(page.helperAvailable, true);
-  assert.ok(page.status.includes('请开启无障碍服务'));
+  assert.equal(page.wirelessStatus(), '助手已连接');
   state.connected = true;
   state.helperAvailable = false;
   await page.refresh();
-  assert.equal(page.connected, true);
+  assert.equal(page.accessible, true);
   assert.equal(page.helperAvailable, false);
-  assert.ok(page.status.includes('无障碍服务已连接'));
-  assert.deepEqual(state.calls, ['guiControlStatus', 'guiControlStatus']);
+  assert.equal(page.wirelessStatus(), '待配对');
+  state.wirelessDebugging = false;
+  state.wirelessPaired = true;
+  await page.refresh();
+  assert.equal(page.wirelessStatus(), '无线调试未开启');
+  state.wirelessDebugging = true;
+  await page.refresh();
+  assert.equal(page.wirelessStatus(), '可重连');
 });
-await check('visible manual authorizations, system settings and pairing open separate native entries', async () => {
-  const { page, state } = pageHarness();
+await check('phone control is reachable from both menus and centralizes the native permission routes', async () => {
+  const { page, state } = pageHarness(phoneText, 'SelfHdcTestPage');
+  assert.match(settingsText, /title: '手机控制'[^\n]*\n\s+onOpen:.*SelfHdcTestPage/);
+  assert.match(pageText, /title: '手机控制'[^\n]*\n\s+action:.*SelfHdcTestPage/);
   for (const [label, method] of [
-    ['手动控制授权', 'guiControlGrants'], ['手动控制', 'guiControlOpen'],
-    ['无线配对', 'guiWirelessPairing'], ['无障碍服务', 'guiControlSettings'],
+    ['手动控制授权', 'guiControlGrants'], ['应用访问', 'mikaAppAccessSettings'],
+    ['无线连接助手', 'guiWirelessPairing'], ['无障碍服务', 'guiControlSettings'], ['操作节奏', 'mikaPaceSettings'],
   ]) {
-    const row = pageText.split('\n').find(line => line.includes("title: '" + label + "'"));
-    assert.ok(row?.includes("this.open('" + method + "')"));
+    const row = phoneText.slice(phoneText.indexOf("title: '" + label + "'")).split('})', 1)[0];
+    assert.ok(row.includes("method: '" + method + "'"));
     assert.ok(bridgeText.includes('fun ' + method + '()'));
     await page.open(method);
-    assert.deepEqual(state.calls.splice(0), [method, 'guiControlStatus']);
+    assert.deepEqual(state.calls.splice(0), [method]);
   }
+  assert.ok(pageText.includes("this.open('guiControlOpen')"));
 });
 await check('launch failure remains visible and repeated taps open one native screen', async () => {
-  const { page, state } = pageHarness();
+  const { page, state } = pageHarness(phoneText, 'SelfHdcTestPage');
   state.failure = '打开页面失败';
   await page.open('guiWirelessPairing');
-  assert.equal(page.status, state.failure);
+  assert.equal(page.error, state.failure);
   assert.equal(page.busy, false);
   state.failure = undefined;
   state.calls.length = 0;

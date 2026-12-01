@@ -14,7 +14,7 @@ export async function ensureCollectionAccess(cancellation: WorkflowCancellation,
     const pair = virtual && !state.helperAvailable;
     if (!access && !pair) { return; }
     const message = (access ? '无障碍服务用于读取本次采集页面和执行手势。请在系统设置中开启 ClawMate 界面控制。' : '') +
-      (access && pair ? '\n\n' : '') + (pair ? '无线调试用于连接本机虚拟屏。已有配对可直接重连，首次配对需要输入系统显示的配对码。' : '');
+      (access && pair ? '\n\n' : '') + (pair ? '无线调试用于连接本机虚拟屏。首次请在系统设置打开配对窗口，ClawMate 会自动配对；已配对可直接重连。' : '');
     const buttons: promptAction.Button[] = [{ text: '取消任务', color: $r('app.color.ui_text_secondary') }];
     if (access) { buttons.push({ text: '开启无障碍', color: $r('app.color.ui_accent_blue') }); }
     if (pair) { buttons.push({ text: '连接无线助手', color: $r('app.color.ui_accent_blue') }); }

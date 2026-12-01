@@ -78,6 +78,20 @@ class WirelessDisplayPairingTest {
         }
     }
 
+    @Test fun systemDialogPairingUsesItsPairingPortAndDiscoversTheSeparateConnectionPort() = kotlinx.coroutines.runBlocking {
+        val state = WirelessDisplayPairing.State(true, false, false, false, null)
+        val actions = mutableListOf<String>()
+        val discovery = AdbServiceFinder { type, _ ->
+            assertEquals(AdbServiceTypes.CONNECT, type)
+            actions += "discover connection"
+            listOf(37190)
+        }
+        WirelessDisplayPairing.autoSetup(state, "123456", discovery, {},
+            { port, code -> assertEquals("123456", code); actions += "pair $port" },
+            { port -> actions += "connect $port" }, pairingPort = 37050)
+        assertEquals(listOf("pair 37050", "discover connection", "connect 37190"), actions)
+    }
+
     @Test fun wirelessTransportRejectsUnpairedPlaintextListener() {
         val tls = AdbTls(AdbIdentity.generate("test"), { _, _, _ -> error("TLS exporter should not be needed") })
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->
