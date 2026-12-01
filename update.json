@@ -1,9 +1,8 @@
 {
-    "packageName": "com.clawmate.experience",
-    "versionCode": 14,
-    "versionName": "Clawmate-Android-beta.2",
-    "notes": "优化体验版默认模型与隐私设置，更新微信采集和本地模型推理。",
-    "downloadUrl": "https://gitcode.com/januskairos/clawmate-android/releases/download/Clawmate-Android-beta.2/Clawmate-Android-beta.2.apk",
-    "size": 210072644
-  }
-  
+  "packageName": "com.clawmate.experience",
+  "versionCode": 15,
+  "versionName": "Clawmate-Android-beta.2-test",
+  "notes": "测试预发布版。同步鸿蒙版的小 C 形象和「模型与智能体」设置，移除数字分身。",
+  "downloadUrl": "https://gitcode.com/januskairos/clawmate-android/releases/download/Clawmate-Android-beta.2-test/Clawmate-Android-beta.2-test.apk",
+  "size": 256903662
+}
