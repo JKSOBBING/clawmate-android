@@ -673,13 +673,21 @@ let start = privacy.indexOf('export const PRIVACY_DECLARATION: string =');
 let end = privacy.indexOf('// Native ArkUI alert dialog', start);
 if (start < 0 || end < 0) throw new Error('Privacy declaration boundary changed');
 privacy = privacy.slice(0, start) + 'export const PRIVACY_DECLARATION: string = ' + JSON.stringify(
-  '聊天、配置和索引保存在此应用的本地存储。仅在你主动使用云端功能并同意后，相关输入和上下文才会发送至所选模型服务。体验版内置的鸿蒙 Planner 和 Decider 使用 HTTP 明文传输请求内容和服务凭据。可在“我的 → 模型与智能体”改用 HTTPS 服务。\n\n' +
+  '聊天、配置和索引保存在此应用的本地存储。云端处理默认开启。使用云端功能时，相关输入和上下文会发送至所选模型服务。体验版内置的鸿蒙 Planner 和 Decider 使用 HTTP 明文传输请求内容和服务凭据。可在“我的 → 模型与智能体”改用 HTTPS 服务。\n\n' +
   '服务提供方的数据保留规则由该服务决定，本应用无法保证其删除或不留存。不要向不信任的服务发送隐私信息。\n\n' +
   '拒绝后仍可浏览和编辑本地内容。可在“我的 → 个人与隐私 → 管理云端处理授权”撤回授权。应用将停止新的云端请求，并尝试取消进行中的请求。已发送的数据无法收回。相册和麦克风权限会在使用对应功能时另行申请。\n\n') +
   " + '声明版本：' + PRIVACY_VERSION;\n\n" + privacy.slice(end);
 overlay('components/PrivacyConsentDialog.ets', privacy);
 overlay('components/AiLoginGuard.ets', replaceChecked(read('components/AiLoginGuard.ets'), "title: '请先登录'", "title: '请先授权云服务'"));
-overlay('utils/PrivacyConsent.ets', replaceChecked(read('utils/PrivacyConsent.ets'), "export const PRIVACY_VERSION: string = '2026-09-30-v2';", "export const PRIVACY_VERSION: string = '2026-10-26-android-v1';"));
+overlay('utils/PrivacyConsent.ets', applyPatches(read('utils/PrivacyConsent.ets'), [
+  ["export const PRIVACY_VERSION: string = '2026-09-30-v2';", "export const PRIVACY_VERSION: string = '2026-10-26-android-v1';"],
+  ['// Fail closed until the local preference has been loaded. Never infer consent from usage.',
+    '// Load the saved choice before applying the Android default.'],
+  ["return version === PRIVACY_VERSION ? normalizePrivacyChoice(choice) : 'unselected';",
+    "return choice === 'rejected' || version === PRIVACY_VERSION ? normalizePrivacyChoice(choice) : 'unselected';"],
+  ["PrivacyConsent.store !== null && !PrivacyConsent.saving && PrivacyConsent.choice === 'accepted'",
+    "PrivacyConsent.store !== null && !PrivacyConsent.saving && PrivacyConsent.choice !== 'rejected'"]
+]));
 // Kotlin preserves Android content grants; the SDK picker converts them to _data file paths.
 overlay('utils/gallery/GalleryPhotoPicker.ets', fs.readFileSync(path.join(here, 'adapters/utils/gallery/GalleryPhotoPicker.ets'), 'utf8'));
 let collectionSources = applyPatches(read('pages/collection/CollectionPage.ets'), [

@@ -26,7 +26,7 @@ import { CloudModelClient, CloudChatCompletionOptions } from '../utils/CloudMode
 import { ChatSessionStorage } from '../utils/ChatSessionStorage';
 import { PrivacyConsent } from '../utils/PrivacyConsent';
 import { PrivacyConsentDialog } from '../components/PrivacyConsentDialog';
-import { AiServiceAccess } from '../utils/AiServiceAccess';
+import { AiServiceAccess, HUAWEI_ACCOUNT_SESSION_KEY } from '../utils/AiServiceAccess';
 import { showToastSafely } from '../utils/PromptSafe';
 import { SettingsStore } from '../platform/SettingsStore';
 import { MemorySyncRun } from '../platform/MemorySyncRun';
@@ -240,6 +240,10 @@ struct Index {
     } });
     AppTheme.syncSystemMode(context);
     await PrivacyConsent.initialize(context);
+    let privacyChoice = PrivacyConsent.state();
+    if (privacyChoice !== 'accepted') {
+      AppStorage.setOrCreate(HUAWEI_ACCOUNT_SESSION_KEY, privacyChoice === 'unselected');
+    }
     this.onboarding = AppStorage.get<string>(FIRST_LAUNCH_ONBOARDING_STORAGE_KEY) !== FIRST_LAUNCH_ONBOARDING_VERSION;
     this.facade = new DataManagerFacade(context.filesDir);
     this.facade.ensureReady();

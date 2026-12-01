@@ -70,6 +70,29 @@ check('the packaged Android settings and onboarding exclude avatar generation', 
   }
 });
 
+const consentSource = read(path.join(project, 'entry/src/main/ets/utils/PrivacyConsent.ets'))
+  .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+for (const [choice, version, expected] of [
+  ['unselected', '', true],
+  ['accepted', '2026-10-26-android-v1', true],
+  ['rejected', '2026-10-26-android-v1', false],
+  ['rejected', 'previous-version', false]
+]) {
+  const values = new Map([['choice', choice], ['version', version]]);
+  const consent = runInNewContext(stripTypeScriptTypes(consentSource) + '\nPrivacyConsent;', {
+    preferences: { getPreferences: async () => ({
+      get: async (key, fallback) => values.get(key) ?? fallback
+    }) },
+    AppStorage: { setOrCreate() {} }
+  });
+  assert.equal(consent.isAccepted(), false);
+  await consent.initialize({});
+  check('cloud processing preference for ' + choice + ' (' + (version || 'unset') + ')', () => {
+    assert.equal(consent.isAccepted(), expected);
+    assert.equal(consent.state(), choice);
+  });
+}
+
 // Exercise the buttons through the same handler the generated settings page opens.
 const policySource = read(path.join(here, 'adapters/platform/AndroidPrivacyPolicy.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class', 'class');

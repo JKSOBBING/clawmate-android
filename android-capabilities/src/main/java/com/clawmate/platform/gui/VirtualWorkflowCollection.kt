@@ -24,10 +24,6 @@ internal fun wechatChatBodyBottom(screen: ScreenSnapshot): Int =
         .minOfOrNull { it.bounds[1] }?.coerceAtMost(923) ?: 915
 
 internal fun collectionPrerequisite(labels: List<String>): String? {
-    val agreement = labels.any { it in setOf("不同意", "拒绝", "暂不同意") } &&
-        labels.any { it in setOf("同意", "同意并继续", "同意并进入", "同意并接受") } &&
-        labels.any { it.contains("隐私") || it.contains("个人信息保护") || it.contains("协议") || it == "温馨提示" }
-    if (agreement) return "请先在目标应用中自行核对首次隐私协议，返回后重试"
     val login = labels.any { it in setOf("手机号登录/注册", "手机号码登录/注册", "淘宝用户快速登录", "手机号快捷登录") } ||
         labels.any { it == "其他登录方式" } && labels.any { it.contains("登录") && it != "其他登录方式" }
     return if (login) "目标应用要求登录，请在目标应用中自行登录后重试" else null
