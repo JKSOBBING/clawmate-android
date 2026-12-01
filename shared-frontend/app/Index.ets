@@ -56,7 +56,6 @@ import { AndroidWorkflow } from '../platform/AndroidWorkflow';
 import { AndroidWechatCollection } from '../platform/AndroidWechatCollection';
 import { WechatAutoSummaryRequest } from '../utils/wechat/WechatAutoSummaryTypes';
 import { ANDROID_PC_TASK_PENDING } from '../platform/TaskServices';
-import { ChatAvatar } from '../platform/ChatAvatar';
 import { CloudSpeech } from '../platform/CloudSpeech';
 import { WorkflowTask } from '../utils/WorkflowTypes';
 import { WorkflowCancellation } from '../utils/WorkflowCancellation';
@@ -264,7 +263,6 @@ struct Index {
     if (this.sessions.length > 0) { await this.selectSession(this.sessions[0].id); }
     this.ready = true;
     await this.openFloatingHome();
-    this.restoreAvatarForeground();
     CollectionReminderService.setWindowReady(true);
     this.startRuntime();
   }
@@ -400,26 +398,6 @@ struct Index {
     this.profile = this.facade.loadHomeViewModel();
     this.collectionViews = this.facade.loadCollectionViewModels();
     this.collectionSecretaryNote = this.facade.loadCollectionSecretaryNote();
-    ChatAvatar.publish(this.profile, this.facade.paths.avatarAssetsRoot);
-  }
-  private async toggleChatAvatar(): Promise<void> {
-    let previous = ChatAvatar.style();
-    try {
-      if (previous !== 'personal') {
-        await this.restoreAvatarForeground();
-        if (!ChatAvatar.available()) { throw new Error('请先在首页生成分身并完成清晰人物前景，再使用聊天分身'); }
-      }
-      AppStorage.setOrCreate('androidChatAvatarStyle', previous === 'personal' ? 'mascot' : 'personal');
-      try { SettingsStore.save(); } catch (error) { AppStorage.setOrCreate('androidChatAvatarStyle', previous); throw error as Error; }
-    } catch (error) { showToastSafely((error as Error).message, 2500); }
-  }
-  private async restoreAvatarForeground(): Promise<void> {
-    if (this.facade === null || this.profile.avatarVersionId.length === 0 ||
-      (this.profile.avatarForegroundUri.length > 0 && this.profile.avatarMessageForegroundUri.length > 0)) { return; }
-    try {
-      await this.facade.ensureCurrentAvatarForeground();
-      this.reloadData();
-    } catch (error) { showToastSafely('人物分割未完成，原分身已保留'); }
   }
   private unavailable(feature: string): void { showToastSafely(feature + '尚未接入安卓适配；可继续使用本地浏览和编辑'); }
   /** 回到前台时若还有下载任务在跑，恢复进度轮询。 */
@@ -1307,7 +1285,6 @@ struct Index {
     ChatPage({ navigationBottomInset: this.navigationInset(), voiceStatus: this.voiceStatus, voiceActiveMessageId: this.voiceMessageId,
       chatMode: $mode, cloudUserInput: $cloudInput, userInput: $localInput, chatDeepThinkingEnabled: $deepThinking,
       sessions: this.sessions, activeSessionId: this.sessionId, messages: this.messages,
-      onToggleChatAvatar: async (): Promise<void> => { await this.toggleChatAvatar(); },
       cloudThinking: this.thinking || this.preparing, pendingImageAttachmentUris: this.pendingImagePreviews, sessionDrawerOpen: this.drawer,
       modelLoaded: this.selectedGguf(), localThinking: this.thinking || this.preparing, localChatCancelable: this.thinking || this.preparing,
       onRunCloudPlanner: async (): Promise<void> => { await this.sendMessage(); },
@@ -1374,8 +1351,8 @@ struct Index {
     } catch (e) { /* 轮询失败不打断页面，下一次继续 */ }
   }
 
-  private async startModelDownload(): Promise<void> {
-    let repo = (AppStorage.get<string>('modelScopeMnnRepo') || '').trim();
+  private async startModelDownload(repo: string): Promise<void> {
+    if (this.modelDownloading || this.importingModel) { return; }
     if (repo.length === 0) { showToastSafely('请先填写 ModelScope 仓库，例如 owner/repo'); return; }
     let started: string;
     try { started = await LocalModelAccess.start(repo, false); }
@@ -1387,9 +1364,7 @@ struct Index {
   }
 
   private pauseModelDownload(): void {
-    if (this.modelDownloading) { LocalModelAccess.pause().catch(() => {}); return; }
-    // 暂停后再次点击继续：从断点续传，已完成的文件会按大小/SHA256 校验后跳过。
-    this.startModelDownload().catch(() => {});
+    if (this.modelDownloading) { LocalModelAccess.pause().catch(() => {}); }
   }
 
   private async switchModel(modelId: string): Promise<void> {
@@ -1440,7 +1415,7 @@ struct Index {
       downloadedModels: this.downloadedModels, selectedModelId: this.selectedModelId,
       importingGguf: this.importingModel, onImportGguf: async (): Promise<void> => { await this.importModel(); },
       pausedModelRepo: this.pausedModelRepo,
-      onDownloadModelScopeModel: async (): Promise<void> => { await this.startModelDownload(); },
+      onDownloadModelScopeModel: async (repo: string): Promise<void> => { await this.startModelDownload(repo); },
       onPauseModelScopeDownload: (): void => { this.pauseModelDownload(); },
       onUpdateConfigThreadNum: (): void => { this.saveSettings(); },
       onShowConfigJson: (): void => { this.output = '安卓尚未接入 MNN 配置；未创建或加载模型配置'; },

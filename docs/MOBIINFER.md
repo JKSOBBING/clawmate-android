@@ -4,6 +4,8 @@
 
 ## 引擎与升级
 
+「模型与智能体 → 推荐模型」提供一键下载、继续下载或切换到已下载的 Mobi 2B。「自定义模型」可另填 ModelScope 仓库。
+
 内置推荐下载的 `fengerhu1/mobi_2B_offline_npu2_kirin9030_online_v2` 是 Mobi 2B 的 MNN 运行包。按当前默认规则下载 29 个根目录文件，共 3,279,889,376 字节（3.05 GiB），包括 CPU 语言模型图、外置权重、嵌入、分词器和视觉资源。下载完整与可供 llama.cpp 加载是两个独立的状态。MNN 文件不能改扩展名作为 GGUF 使用。项目方列出了对应的原始权重 `YYDH21/mobi0402_2B_halfimage_rl` 和 MNN 导入所用的 W8/group128 量化权重。[上游模型对应表](https://github.com/IPADS-SAI/Mobiinfer-HarmonyOS#模型下载)
 
 ClawMate 的 arm64 JNI 链接指定的 [MobiInfer Android 源码（230f08a8）](https://github.com/yydhYYDH/Mobiinfer-Android/tree/230f08a87e1a3da980bf0a4dc799e4ab5aade132)。默认使用 CPU。配备 SM8750 的手机可在「本地推理运行方式」选择 Hexagon NPU。应用按需释放 v79 DSP 库，通过 FastRPC 打开 HTP0，由 MobiInfer 分配语言层。驱动加载错误会在聊天中显示。此路径接受 Q8_0 矩阵和浮点张量，含其他量化类型的 GGUF 可切回 CPU。设备匹配范围来自 nubia P0110 真机测试。

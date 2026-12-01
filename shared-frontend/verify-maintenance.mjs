@@ -49,7 +49,7 @@ try {
   // pinned reference or borrowing the developer's live compiled runtime.
   for (const file of ['shared-frontend/Input.ets', 'scripts/build-shared.sh', 'experiments/arkui-x/prepare-project.mjs',
     'experiments/arkui-x/package-android.py', 'experiments/arkui-x/toolchain-lock.json',
-    'shared-frontend/media/onboarding_agent.png', 'shared-frontend/media/onboarding_avatar.png',
+    'shared-frontend/media/onboarding_agent.png',
     'shared-frontend/media/onboarding_data_home.png']) put(file, 'fixture');
   for (const file of ['shared-frontend/upstream-lock.json', 'experiments/arkui-x/ui-upstream-lock.json', 'shared-frontend/resource-lock.json']) put(file, '{"files":[]}');
   for (const base of ['shared-frontend/template', '.arkui-x-validation/application/project']) {

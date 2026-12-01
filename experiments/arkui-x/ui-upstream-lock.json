@@ -28,11 +28,6 @@
       "ref": "6eeec74465ecc643a13282c6001ce8353791dcc2"
     },
     {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarTypes.ets",
-      "gitBlob": "b34b0d4f08a93ccf0fa497e0366c2faf3f6b017a",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
       "path": "entry/src/main/ets/datamanager/DataManagerFacade.ets",
       "gitBlob": "c8848398377448def0f9eb211a3dc584b158367b",
       "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
@@ -205,41 +200,6 @@
     {
       "path": "entry/src/main/ets/datamanager/DataManagerImageResolver.ets",
       "gitBlob": "7be0eff736768904ba12eeed5b96fe9aa868083e",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarService.ets",
-      "gitBlob": "fa2d6ec0dcbf84a6d03cd55c2c30466bdf7f8924",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarPromptBuilder.ets",
-      "gitBlob": "4cb49dea449bc3618074c591e3086153bab96c9a",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarForegroundService.ets",
-      "gitBlob": "a6f8e3ea60644f997bf3f7a8b938207118836e57",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarStorage.ets",
-      "gitBlob": "bd0f7a022aac406c66e8b82c6ac570fc3a15e3c4",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarForegroundCrop.ets",
-      "gitBlob": "fd409ae58a8a154ed4622418a845fdb38409b193",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/AvatarForegroundThumbnail.ets",
-      "gitBlob": "fb7197094057c0333a00c17c2bbb854291302db4",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
-    },
-    {
-      "path": "entry/src/main/ets/datamanager/avatar/SeedreamAvatarProvider.ets",
-      "gitBlob": "4c49c86e66fb4f7e850607e37401959e8f000dee",
       "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
     },
     {

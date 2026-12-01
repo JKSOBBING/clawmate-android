@@ -54,6 +54,22 @@ check('the unified and advanced model settings hide both installed endpoint valu
   assert.match(generated, /value: sharedCloudSettingEditorValue\(this\.cloudPlannerBaseUrl, this\.cloudDeciderBaseUrl,\s*InstalledModels\.defaultBaseUrl\('Planner'\), InstalledModels\.defaultBaseUrl\('Decider'\)\)/);
 });
 
+check('the packaged Android settings and onboarding exclude avatar generation', () => {
+  const ets = path.join(project, 'entry/src/main/ets');
+  const manifest = JSON.parse(read(path.join(project, 'staged-sources.json')));
+  assert.ok(!manifest.files.some(file => /AvatarManagementPage|AndroidAvatar|ChatAvatar|datamanager\/avatar\//.test(file.path)));
+  for (const file of ['pages/settings/SettingsCenterPage.ets', 'pages/onboarding/OnboardingTypes.ets',
+    'platform/SettingsKeys.ets', 'datamanager/DataManagerFacade.ets']) {
+    assert.doesNotMatch(read(path.join(ets, file)), /数字分身|avatarImage|androidChatAvatar|AvatarService/);
+  }
+  const locks = JSON.parse(read(path.join(here, 'resource-lock.json')));
+  for (const asset of ['clawmate_secretary.webp', 'collection_secretary.webp']) {
+    const entry = locks.files.find(file => file.path.endsWith('/' + asset));
+    const bytes = fs.readFileSync(path.join(project, entry.path));
+    assert.equal(createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex'), entry.gitBlob);
+  }
+});
+
 // Exercise the buttons through the same handler the generated settings page opens.
 const policySource = read(path.join(here, 'adapters/platform/AndroidPrivacyPolicy.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class', 'class');
@@ -107,9 +123,38 @@ const platformStore = {
 };
 const source = read(path.join(here, 'adapters/platform/SettingsStore.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class SettingsStore', 'class SettingsStore');
+const localModelSource = read(path.join(project, 'entry/src/main/ets/utils/LocalModelRecommendation.ets'))
+  .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+const defaultModelSource = read(path.join(project, 'entry/src/main/ets/config/ModelDownloadConfig.ets'))
+  .replace(/^export /gm, '');
+const localModelPorts = runInNewContext(stripTypeScriptTypes(defaultModelSource + '\n' + localModelSource) +
+  '\n({ DEFAULT_MODELSCOPE_MNN_REPO, normalizeLocalModelRepo });');
+const localModels = read(path.join(project, 'entry/src/main/ets/pages/settings/AndroidLocalModelSettings.ets'))
+  .match(/  private recommendedModelId\(\): string \{[^]*?(?=  @Builder RecommendedModel)/)[0];
+const LocalModelSettings = runInNewContext(stripTypeScriptTypes('class LocalModelSettings {\n' + localModels +
+  '\n}\nLocalModelSettings;'), localModelPorts);
+const localSettings = new LocalModelSettings();
+const result = [];
+Object.assign(localSettings, { models: [], selectedId: '', pausedRepo: '',
+  onCloseInputs() {}, onDownload: async repo => result.push(['download', repo]), onSelect: id => result.push(['select', id]) });
+const recommendedRepo = localModelPorts.DEFAULT_MODELSCOPE_MNN_REPO;
+assert.equal(localSettings.recommendedButtonLabel(), '下载');
+localSettings.pausedRepo = recommendedRepo;
+assert.equal(localSettings.recommendedButtonLabel(), '继续下载');
+await localSettings.useRecommendedModel();
+localSettings.models = [{ id: 'incomplete', repo: recommendedRepo, runnable: false },
+  { id: 'ready', repo: recommendedRepo, runnable: true }];
+assert.equal(localSettings.recommendedButtonLabel(), '使用');
+await localSettings.useRecommendedModel();
+localSettings.selectedId = 'ready';
+check('recommendation downloads or resumes by repository and selects only a runnable model', () => {
+  assert.deepEqual(result, [['download', recommendedRepo], ['select', 'ready']]);
+  assert.equal(localSettings.recommendedButtonLabel(), '使用中');
+});
+
 const SettingsStore = runInNewContext(stripTypeScriptTypes(source) + '\nSettingsStore;', {
   InstalledModels: { configure() {}, defaultBaseUrl: () => '' },
-  ...keys, preferences: { getPreferencesSync: () => platformStore },
+  ...keys, ...localModelPorts, preferences: { getPreferencesSync: () => platformStore },
   AppStorage: { get: key => memory.get(key), setOrCreate: (key, value) => memory.set(key, value) },
   setTimeout, clearTimeout, showToastSafely: () => {}
 });
@@ -137,6 +182,19 @@ check('restore preserves defaults and excludes unknown preference keys', () => {
   assert.equal(memory.get('cloudPlannerBaseUrl'), 'https://fixture.invalid');
   assert.equal(memory.get('androidCloudAccessGranted'), true);
   assert.equal(memory.has('unrecognized-key'), false);
+});
+check('an existing custom repository survives the split and an explicitly cleared custom field stays cleared', () => {
+  stored.set('modelScopeMnnRepo', 'modelscope:owner/custom');
+  SettingsStore.initialize({});
+  assert.equal(memory.get('customModelScopeMnnRepo'), 'owner/custom');
+  stored.set('customModelScopeMnnRepo', '');
+  memory.clear(); SettingsStore.initialize({});
+  assert.equal(memory.get('customModelScopeMnnRepo'), '');
+  stored.delete('customModelScopeMnnRepo');
+  stored.set('modelScopeMnnRepo', recommendedRepo);
+  memory.clear(); SettingsStore.initialize({});
+  assert.equal(memory.get('customModelScopeMnnRepo'), '');
+  stored.delete('modelScopeMnnRepo');
 });
 check('edited strings and authorization flags survive a repository reload', () => {
   memory.set('cloudPlannerModel', 'unit-test-model');

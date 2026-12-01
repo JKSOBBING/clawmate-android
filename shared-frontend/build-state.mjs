@@ -33,7 +33,7 @@ function inputs(repo) {
     for (const file of readJson(path.join(repo, name)).files) files.push(path.join(repo, '.arkui-x-validation/reference', file.path));
   }
   files.push(...filesUnder(path.join(repo, 'shared-frontend/template')));
-  for (const name of ['onboarding_agent', 'onboarding_avatar', 'onboarding_data_home']) {
+  for (const name of ['onboarding_agent', 'onboarding_data_home']) {
     files.push(path.join(repo, 'shared-frontend/media', name + '.png'));
   }
   return snapshots(repo, files);

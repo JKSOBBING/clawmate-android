@@ -28,8 +28,6 @@ import com.clawmate.platform.SharedNativeWork
 import com.clawmate.platform.gui.MikaPhoneEntry
 import com.clawmate.platform.gui.MikaPhoneMode
 import com.clawmate.platform.gui.MikaPhoneResult
-import com.clawmate.platform.avatar.AndroidAvatarForeground
-import com.clawmate.platform.avatar.AvatarForegroundRgba
 import com.clawmate.platform.voice.SpeechHttp
 import com.clawmate.platform.voice.PcmSpeechPlayer
 import com.clawmate.platform.voice.SpeechFilePlayer
@@ -234,7 +232,6 @@ class PlatformBridge(private val activity: StageActivity) :
     }.getOrElse { throw IllegalStateException(it.message ?: "无法删除模型", it) }
     private val ocrJobs = NativeOperations<OcrResult>()
     private val imageJobs = NativeOperations<List<PreparedChatImage>>(1)
-    private val avatarJobs = NativeOperations<AvatarForegroundRgba>(1)
     private val screenshotJobs = NativeOperations<Pair<Int,com.clawmate.platform.gui.WindowScreenshotResult>>(1)
     @Volatile private var screenshotEpoch = 0
     private var speechHttp = SpeechHttp()
@@ -389,18 +386,6 @@ class PlatformBridge(private val activity: StageActivity) :
     }
     fun imagePrepareCancel(id: String): Boolean { imageJobs.cancel(id); return true }
     fun imageDigest(uri: String): String = LocalImageAccess.digest(uri, listOf(activity.filesDir, activity.cacheDir))
-    fun avatarForegroundStart(uri: String, segment: Boolean): String {
-        val checked = LocalImageAccess.validate(uri, listOf(activity.filesDir, activity.cacheDir))
-        return avatarJobs.start { AndroidAvatarForeground(activity.applicationContext).prepare(checked, segment) }
-    }
-    fun avatarForegroundPoll(id: String): String {
-        val result = avatarJobs.poll(id)
-        return JSONObject().put("v", 1).put("status", result.state)
-            .put("width", result.value?.width ?: 0).put("height", result.value?.height ?: 0)
-            .put("rgba", result.value?.let { java.util.Base64.getEncoder().encodeToString(it.pixels) } ?: "")
-            .put("error", if (result.state == "failed") "人物分割未完成，请换用人物清晰的分身图片；原图已保留" else "").toString()
-    }
-    fun avatarForegroundCancel(id: String): Boolean { avatarJobs.cancel(id); return true }
     fun workflowStart(raw: String): String = startWorkflow(raw, interactive = false)
     fun workflowDeciderHttpAllowed(url: String): Boolean = com.clawmate.platform.mika.MikaVisionConfig.run {
         permitsWorkflowHttp(url, workflowHttpOrigin(activity))
@@ -901,7 +886,6 @@ class PlatformBridge(private val activity: StageActivity) :
         plannerTransport.close()
         meeting.close()
         ocrJobs.close()
-        avatarJobs.close()
         imageJobs.close(); workflowModels.values.forEach { it.close() }; workflowModels.clear(); workflowJobs.close(); mikaJobs.close(); asrCancel()
         onUi { tts?.release(); tts = null; voice = Voice() }
     }

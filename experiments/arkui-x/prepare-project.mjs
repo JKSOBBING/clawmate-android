@@ -50,7 +50,7 @@ const simulateUpstream = process.argv.includes('--simulate-upstream');
 if (!raw) {
   if (!process.argv.includes('--keep-facade')) {
   const facade = sources.get('datamanager/DataManagerFacade.ets');
-  const names = ['createHomeProfileAvatarDefaults', 'defaultHomeDomains', 'defaultRecommendations',
+  const names = ['defaultHomeDomains', 'defaultRecommendations',
     'createEmptyHomeProfileViewModel'];
   const functions = names.map(name => {
     const text = facade.match(new RegExp(`(?:export )?function ${name}\\([\\s\\S]*?\\n\\}`))?.[0];
@@ -59,7 +59,13 @@ if (!raw) {
   });
   sources.set('datamanager/DataManagerFacade.ets',
     "import { HomeProfileViewModel, HomeDomainViewModel, HomeRecommendationViewModel } from './DataManagerTypes';\n" +
-    "import { AvatarHomeViewModel, createEmptyAvatarHomeViewModel } from './avatar/AvatarTypes';\n" + functions.join('\n\n'));
+    functions.join('\n\n')
+      .replace(/^  let avatar = createHomeProfileAvatarDefaults\(\);\n/m, '')
+      .replace(/^    avatar\w+: avatar\.\w+,\n/gm, ''));
+    const types = sources.get('datamanager/DataManagerTypes.ets');
+    sources.set('datamanager/DataManagerTypes.ets', replaceChecked(replaceChecked(types,
+      "import { AvatarHomeViewModel } from './avatar/AvatarTypes';\n", ''),
+      'HomeProfileViewModel extends AvatarHomeViewModel', 'HomeProfileViewModel'));
   }
 
   const frosted = sources.get('components/FrostedPage.ets');

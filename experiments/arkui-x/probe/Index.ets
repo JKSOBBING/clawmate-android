@@ -217,7 +217,6 @@ struct Index {
       if (this.page === 'home') {
         HomePage({
           comfortChatStore: this.comfortStore,
-          onGenerateAvatar: async (): Promise<void> => { throw new Error('本验证未接入分身生成'); },
           onExecuteAgentTask: async (): Promise<void> => { throw new Error('本验证未接入任务执行'); },
           onRefreshTaskSuggestions: async (): Promise<void> => { throw new Error('本验证未接入任务推荐'); },
           onRefreshComfortConcerns: async (): Promise<void> => { throw new Error('本验证未接入关怀生成'); }

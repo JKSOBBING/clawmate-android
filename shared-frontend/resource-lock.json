@@ -371,13 +371,13 @@
     },
     {
       "path": "entry/src/main/resources/base/media/clawmate_secretary.webp",
-      "gitBlob": "f674db22394bd1137ce9e0cffe7245a44382c98e",
-      "ref": "ba8e250ffdb4c7b1724e04028029c9d4998b4054"
+      "gitBlob": "d2dcae332367a6df9e6e842f8f5a7e4ec16e50e5",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab"
     },
     {
       "path": "entry/src/main/resources/base/media/collection_secretary.webp",
-      "gitBlob": "a0019f8e49fbbef96f46ad1f61ca3d0d22bb5b5f",
-      "ref": "ba8e250ffdb4c7b1724e04028029c9d4998b4054"
+      "gitBlob": "7dc4b5f61ee9b84841c40653302da7a1ef370841",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab"
     },
     {
       "path": "entry/src/main/resources/base/media/settings_account.svg",

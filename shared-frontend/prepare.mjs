@@ -3,7 +3,6 @@ import { replaceChecked, applyPatches } from './source-patches.mjs';
 import { syncOverlays, recordPrepared } from './build-state.mjs';
 import { buildChatContextSource } from './context-source.mjs';
 import { buildAndroidGallerySource } from './gallery-source.mjs';
-import { buildChatAvatarView, buildChatAvatarPage, buildChatAvatarMessages } from './chat-avatar-source.mjs';
 import { buildMimoProtocol } from './voice-source.mjs';
 import { localChatControls, localModelSettings } from './local-inference-source.mjs';
 import { androidPageTemplates, patchCollectionTaskPage } from './collection-workflow-source.mjs';
@@ -325,12 +324,6 @@ overlay('platform/NavigationStyle.ets', "import { AppTheme } from '../utils/AppT
   navigationConstants.join('\n') + '\nexport const MAIN_NAVIGATION_INSET: number = TAB_BAR_HEIGHT + TAB_BAR_BOTTOM_MARGIN + 12;\n' +
   'export class NavigationStyle {\n' + navigationMethods.join('\n') + '\n}\n');
 overlay('utils/gallery/GalleryAnalyzer.ets', replaceChecked(read('utils/gallery/GalleryAnalyzer.ets'), 'this.ocrService.recognize(pixelMap)', 'this.ocrService.recognizeUri(uri)'));
-let avatarService = read('datamanager/avatar/AvatarService.ets');
-avatarService = replaceChecked(avatarService, "import { image } from '@kit.ImageKit';",
-  "import { image } from '@kit.ImageKit';\nimport { util } from '@kit.ArkTS';\nimport { ChatImages } from '../../platform/ChatImages';");
-avatarService = replaceChecked(avatarService, /  private async encodeReferencePhotoToJpeg\(uri: string\): Promise<Uint8Array> \{[^]*?\n  \}/,
-  "  private async encodeReferencePhotoToJpeg(uri: string): Promise<Uint8Array> {\n    let images = await ChatImages.prepare([uri], (): boolean => false);\n    let data = images[0];\n    if (!data.startsWith('data:image/jpeg;base64,') || data.length > 1400000) { throw new Error('参考照片准备结果无效'); }\n    return new util.Base64Helper().decodeSync(data.slice(data.indexOf(',') + 1));\n  }");
-overlay('datamanager/avatar/AvatarService.ets', avatarService);
 // Keep the native setup reason with its originating receipt across chat reloads and UI copies.
 overlay('pages/chat/ChatSessionTypes.ets', applyPatches(read('pages/chat/ChatSessionTypes.ets'), [
   ['export interface ChatMessage {', 'export interface ChatMessage {\n  readEvidence?: string;\n  setupIssue?: string;\n  codexRunIds?: string[];'],
@@ -424,10 +417,14 @@ messageList = replaceChecked(messageList,
   }
   build() {
     if (chatToolCallCount(this.role, this.kind, this.detail) > 0) {`);
-overlay('pages/chat/ChatMessageList.ets', replaceChecked(buildChatAvatarMessages(messageList), 'app.media.chat_assistant_avatar', 'app.media.clawmate_secretary'));
-overlay('pages/chat/DigitalAvatarView.ets', applyPatches(buildChatAvatarView(read('pages/chat/DigitalAvatarView.ets')), [
+overlay('pages/chat/ChatMessageList.ets', applyPatches(messageList, [
   ['app.media.chat_assistant_avatar', 'app.media.clawmate_secretary'],
-  ['app.media.home_explorer_mascot', 'app.media.clawmate_secretary']
+  ['ClawMate 卡通猫助手', '小C']
+]));
+overlay('pages/chat/DigitalAvatarView.ets', applyPatches(read('pages/chat/DigitalAvatarView.ets'), [
+  ['app.media.chat_assistant_avatar', 'app.media.clawmate_secretary'],
+  ['app.media.home_explorer_mascot', 'app.media.clawmate_secretary'],
+  ['ClawMate 卡通猫助手', '小C', { all: true, expected: 2 }]
 ]));
 // Use the shared board and calendar sheet with Android's own data sources.
 let homePage = applyPatches(read('pages/home/HomePage.ets'), [
@@ -602,18 +599,16 @@ let settings = applyPatches(read('pages/settings/SettingsCenterPage.ets'), [
   ["import { AppTheme }", "import { PersonalSourceEntry } from '../../components/PersonalSourceEntry';\nimport { SettingsStore } from '../../platform/SettingsStore';\nimport { AppTheme }"],
   ["import { HuaweiAccountCard } from './HuaweiAccountCard';\n", ''],
   ['      HuaweiAccountCard({ sessionActive: $huaweiAccountSessionActive })\n', ''],
-  ['  @Builder ModelAgentsSection() {\n    Column() {', `  @Builder ModelAgentsSection() {
-    Column() {
-      Column() {
-        SettingsNavigationRow({ title: '数字分身', icon: $r('app.media.settings_account'),
-          onOpen: (): void => { router.pushUrl({ url: 'pages/settings/AvatarManagementPage' }); } })
-      }.width('92%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)`],
   [/    CollectionSourceRow\(\{ title: '日历分析'[^]*?SettingsSectionId.MailAnalysis\); \} \}\)/,
     "    PersonalSourceEntry({ kind: 'calendar', target: 'pages/settings/CalendarSourcesPage' })\n    CollectionFormDivider()\n    PersonalSourceEntry({ kind: 'mail', target: 'pages/settings/MailSourcesPage' })"],
   [/  private changeStartupSyncEnabled\([^]*?(?=  @Builder DataCollectionSection)/, ''],
   [/      CollectionFormGroup\(\{ title: '同步', footer: [^]*?this.StartupSyncSettings\(\); \} \}\)\n/, ''],
   [/      if \(this.selectedSectionId === SettingsSectionId.CalendarAnalysis\) \{[^]*?else if \(this.selectedSectionId === SettingsSectionId.WechatCollection\)/,
     '      if (this.selectedSectionId === SettingsSectionId.WechatCollection)'],
+  [/^  @StorageLink\('avatar[^\n]+\n/gm, '', { expected: 5 }],
+  [/    this\.avatarImageApiKey = restoreMaskedSensitiveSettingDefault\(this\.avatarImageApiKey,\n      DEFAULT_ENDPOINT_CONFIG\.avatarImageApiKey\);\n/, ''],
+  [/  @Builder AvatarImageServiceGroup\(\) \{[^]*?\n  \}\n\n/, ''],
+  [/      SettingsGroupCard\(\{\n        title: '数字分身图片服务',[^]*?\n      \}\)\n/, ''],
   ["    CollectionSourceRow({ title: '文字识别'", `    CollectionSourceRow({ title: '界面采集与规划', icon: $r('app.media.settings_automation'),
       onOpen: (): void => { router.pushUrl({ url: 'pages/task/GuiPlanPage' }); } })
     CollectionFormDivider()
@@ -629,7 +624,8 @@ let settings = applyPatches(read('pages/settings/SettingsCenterPage.ets'), [
       }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)`],
   ['    this.cloudApiKey = next.apiKey', '    SettingsStore.scheduleSave();\n    this.cloudApiKey = next.apiKey']
 ]);
-overlay('pages/settings/SettingsCenterPage.ets', localModelSettings(settings));
+settings = localModelSettings(settings);
+overlay('pages/settings/SettingsCenterPage.ets', settings);
 overlay('pages/settings/SettingsCenterTypes.ets', replaceChecked(read('pages/settings/SettingsCenterTypes.ets'),
   "export { DownloadedModelItem } from '../../utils/LocalModelRecommendation';\n", ''));
 // Public defaults contain no environment service endpoints, credentials or tokens.
@@ -642,7 +638,7 @@ overlay('config/DefaultEndpointConfig.ets',
   "export function configuredEndpointValueOrDefault(value: string, fallback: string = ''): string { return value.trim() || fallback; }\n" +
   "export function configuredEndpointSecretOrDefault(value: string, fallback: string = ''): string { return value.trim() || fallback; }\n");
 const stringKeys = new Set([...settings.matchAll(/@StorageLink\('([^']+)'\)/g)].map(match => match[1]));
-['firstLaunchOnboardingVersion', 'androidTaskControlMode', 'threadNumInput', 'desktopCompanionDownloadUrl', 'androidChatAvatarStyle', 'secretaryCodexComputer', 'secretaryCodexWorkspace',
+['firstLaunchOnboardingVersion', 'androidTaskControlMode', 'threadNumInput', 'desktopCompanionDownloadUrl', 'secretaryCodexComputer', 'secretaryCodexWorkspace',
   'androidCalendarCompletedIds'].forEach(key => stringKeys.add(key));
 const booleanKeys = ['androidCollectedResultsReady', 'androidCloudAccessGranted', 'appDarkMode', 'autoConfirm', 'cloudAutoConfirm'];
 stringKeys.delete('voiceTtsStreamingEnabled');
@@ -804,7 +800,15 @@ overlay('datamanager/WorkflowRunEvidence.ets', applyPatches(read('datamanager/Wo
   }
   if (!payload || !payload['steps']`]
 ]));
+overlay('datamanager/DataManagerPaths.ets', applyPatches(read('datamanager/DataManagerPaths.ets'), [
+  [/^const AVATAR_\w+.*;\n/gm, '', { expected: 3 }],
+  [/^  readonly avatar\w+: string;\n/gm, '', { expected: 3 }],
+  [/^    this\.avatar\w+ = .*;\n/gm, '', { expected: 3 }],
+  [/^      this\.avatar\w+,\n/gm, '', { expected: 3 }]
+]));
 overlay('datamanager/DataManagerTypes.ets', applyPatches(read('datamanager/DataManagerTypes.ets'), [
+  ["import { AvatarHomeViewModel } from './avatar/AvatarTypes';\n", ''],
+  ['HomeProfileViewModel extends AvatarHomeViewModel', 'HomeProfileViewModel'],
   ['export interface DataManagerModelConfig {', 'export interface DataManagerModelConfig {\n  ensureActive?: () => void;\n  checkpoint?: () => Promise<void>;']
 ]));
 overlay('utils/gallery/GalleryMemorySync.ets', applyPatches(read('utils/gallery/GalleryMemorySync.ets'), [
@@ -815,6 +819,18 @@ overlay('utils/gallery/GalleryMemorySync.ets', applyPatches(read('utils/gallery/
   static hasNewValidResultsSince(`]
 ]));
 overlay('datamanager/DataManagerFacade.ets', applyPatches(read('datamanager/DataManagerFacade.ets'), [
+  ["import { AvatarService } from './avatar/AvatarService';\n", ''],
+  [/import \{\n  AvatarGenerateRequest,[^]*?\} from '\.\/avatar\/AvatarTypes';\n/, ''],
+  [/function createHomeProfileAvatarDefaults\(\): AvatarHomeViewModel \{[^]*?\n\}\n\n/, ''],
+  [/^  let avatar = createHomeProfileAvatarDefaults\(\);\n/m, ''],
+  [/^ +avatar\w+: avatar\.\w+,\n/gm, '', { expected: 16 }],
+  [/^  private avatarService: AvatarService;\n/m, ''],
+  [/^    this\.avatarService\..*;\n/m, ''],
+  [/^    this\.avatarService = new AvatarService\(this\.paths, this\.storage\);\n/m, ''],
+  [/^ +let avatar = this\.avatarService\..*;\n/gm, '', { expected: 2 }],
+  [/^      empty\.avatar\w+ = avatar\.\w+;\n/gm, '', { expected: 2 }],
+  [/  buildAvatarGenerateRequest\([^]*?  listAvatarVersions\(\): AvatarVersionViewModel\[\] \{[^]*?\n  \}\n\n/, ''],
+  [/  private profileCompleteness\(profile: ProfileState\): number \{[^]*?\n  \}\n\n/, ''],
   ["import { DataManagerPaths }", "import { captureDayGroups } from './CaptureDayGroups';\nimport { DataManagerPaths }"],
   ["    let document = this.collectionGroupingService.loadGroupsDocument(tabIndex);\n    for (let group", `    if (targetGroupId.startsWith('capture-day/')) {
       const spec = collectionTabSpecByIndex(tabIndex);
@@ -826,13 +842,6 @@ overlay('datamanager/DataManagerFacade.ets', applyPatches(read('datamanager/Data
   ["      countLabel: `${totalEvents} 条`,", "      countLabel: `${totalEvents} 条`,\n      dateGroups: spec.tabId === 'chat' ? captureDayGroups(events, groups, (event: IndexedEvent): CollectionEventViewModel => this.collectionEventView(event)) : undefined,"],
   ['let summary = normalizeFreeText(event.summary || event.normalized_fact);',
     'let summary = event.wechat_card?.title || normalizeFreeText(event.summary || event.normalized_fact);'],
-  ['      empty.avatarReferencePhotoUri = avatar.avatarReferencePhotoUri;', `      empty.avatarUri = avatar.avatarUri;
-      empty.avatarForegroundUri = avatar.avatarForegroundUri;
-      empty.avatarVersionId = avatar.avatarVersionId;
-      empty.avatarStatus = avatar.avatarStatus;
-      empty.avatarUpdatedLabel = avatar.avatarUpdatedLabel;
-      empty.avatarActionLabel = avatar.avatarActionLabel;
-      empty.avatarReferencePhotoUri = avatar.avatarReferencePhotoUri;`],
   ["import { DataManagerPaths }", "import { compatibleDailyLogText } from './DailyLogReferenceCompatibility';\nimport { DataManagerPaths }"],
   ["let content = this.storage.readText(path, '');", "let content = this.readDailyLog(path);", { all: true, expected: 3 }],
   ['  hasDailyLogData(): boolean {', `  private readDailyLog(path: string): string {
@@ -1028,10 +1037,21 @@ let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
 overlay('pages/task/TaskPage.ets', patchCollectionTaskPage(taskPage));
 writeJson('entry/src/main/resources/base/profile/main_pages.json', { src: [
   'pages/Index', 'pages/gallery/GalleryPage', 'pages/collection/CollectionGroupDetailPage',
-  'pages/collection/PeopleInfoPage', 'pages/collection/PersonInfoPage', 'pages/settings/AvatarManagementPage',
+  'pages/collection/PeopleInfoPage', 'pages/collection/PersonInfoPage',
   'pages/task/WorkflowFileViewer', 'pages/settings/DesktopCompanionPage', 'pages/settings/SelfHdcTestPage',
   'pages/LogView', 'pages/OpTest', 'pages/ProfileTest', 'pages/settings/MemorySyncPage', 'pages/settings/CalendarSourcesPage', 'pages/settings/MailSourcesPage', 'pages/meeting/MeetingPage', 'pages/task/GuiPlanPage' ] });
-for (const name of ['onboarding_agent', 'onboarding_avatar', 'onboarding_data_home']) {
+overlay('pages/onboarding/OnboardingTypes.ets', applyPatches(read('pages/onboarding/OnboardingTypes.ets'), [
+  [/^export const FIRST_LAUNCH_ONBOARDING_SLIDE_AVATAR:.*;\n/m, ''],
+  [/  \{\n    id: 'usage_avatar',[^]*?\n  \},\n/, ''],
+  [/  \{\n    id: FIRST_LAUNCH_ONBOARDING_SLIDE_AVATAR,[^]*?\n  \},\n/, ''],
+  ['三步建立你的个人智能助手：汇总数据，生成数字分身，最后 Agent 执行任务。',
+    '汇总个人资料，并通过聊天和任务使用小 C。']
+]));
+overlay('pages/onboarding/FirstLaunchOnboarding.ets', applyPatches(read('pages/onboarding/FirstLaunchOnboarding.ets'), [
+  ['  FIRST_LAUNCH_ONBOARDING_SLIDE_AVATAR,\n', ''],
+  [/      \} else if \(slide\.id === FIRST_LAUNCH_ONBOARDING_SLIDE_AVATAR\) \{[^]*?(?=      \} else if)/, '']
+]));
+for (const name of ['onboarding_agent', 'onboarding_data_home']) {
   fs.copyFileSync(path.join(repo, 'shared-frontend/media', name + '.png'),
     path.join(project, 'entry/src/main/resources/base/media', name + '.png'));
 }
@@ -1049,7 +1069,7 @@ for (const name of ['InputMethod', 'PlatformUi', 'Pasteboard']) {
 // for scroll-follow, but do not apply a second sheet offset or bottom padding.
 // Keep the existing IME/focus platform adaptation before applying the chat UI delta.
 const chatPageFile = path.join(project, 'entry/src/main/ets/pages/chat/ChatPage.ets');
-fs.writeFileSync(chatPageFile, applyPatches(localChatControls(buildChatAvatarPage(fs.readFileSync(chatPageFile, 'utf8'))), [
+fs.writeFileSync(chatPageFile, applyPatches(localChatControls(fs.readFileSync(chatPageFile, 'utf8')), [
   ['        messageScroller: this.pageScroller,', '        codexSessionId: this.activeSessionId,\n        messageScroller: this.pageScroller,'],
   ['  onToggleTaskTrace: (id: string) => void', '  onPhoneSetup: (id: string, retry: boolean) => void = () => {};\n  onToggleTaskTrace: (id: string) => void'],
   ['        onToggleTaskTrace:', '        onPhoneSetup: this.onPhoneSetup,\n        onToggleTaskTrace:'],

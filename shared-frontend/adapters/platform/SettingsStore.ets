@@ -1,4 +1,6 @@
 import { InstalledModels } from './InstalledModels';
+import { DEFAULT_MODELSCOPE_MNN_REPO } from '../config/ModelDownloadConfig';
+import { normalizeLocalModelRepo } from '../utils/LocalModelRecommendation';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { SETTINGS_STRING_KEYS, SETTINGS_BOOLEAN_KEYS } from './SettingsKeys';
@@ -37,6 +39,10 @@ export class SettingsStore {
     SETTINGS_STRING_KEYS.forEach((key: string): void => {
       if (store.hasSync(key)) { AppStorage.setOrCreate(key, String(store.getSync(key, ''))); }
     });
+    if (!store.hasSync('customModelScopeMnnRepo') && store.hasSync('modelScopeMnnRepo')) {
+      const legacyRepo = normalizeLocalModelRepo(String(store.getSync('modelScopeMnnRepo', '')));
+      AppStorage.setOrCreate('customModelScopeMnnRepo', legacyRepo !== DEFAULT_MODELSCOPE_MNN_REPO ? legacyRepo : '');
+    }
     ['Planner', 'Decider'].forEach((role: string): void => {
       const prefix = 'cloud' + role;
       const defaultUrl = InstalledModels.defaultBaseUrl(role);

@@ -20,7 +20,6 @@ internal object LegacySettingsImport {
         "wechat_auto_summary_max_contacts" to "wechatAutoSummaryDefaultMaxContacts"
     )
     private val matchingKeys = setOf(
-        "avatar_image_base_url", "avatar_image_api_key", "avatar_text_to_image_model", "avatar_image_size",
         "cloud_planner_base_url", "cloud_planner_api_key", "cloud_planner_model",
         "cloud_decider_base_url", "cloud_decider_api_key", "cloud_decider_model",
         "gallery_api_base_url", "gallery_api_key", "gallery_model", "gallery_skip_ocr", "gallery_use_ocr_keyword_filter",
@@ -31,7 +30,7 @@ internal object LegacySettingsImport {
         "wechat_auto_summary_wait"
     )
     private val serviceOrigins = mapOf(
-        "avatar_image_api_key" to "avatar_image_base_url", "cloud_planner_api_key" to "cloud_planner_base_url",
+        "cloud_planner_api_key" to "cloud_planner_base_url",
         "cloud_decider_api_key" to "cloud_decider_base_url", "gallery_api_key" to "gallery_api_base_url",
         "gallery_embedding_api_key" to "gallery_embedding_base_url"
     )
