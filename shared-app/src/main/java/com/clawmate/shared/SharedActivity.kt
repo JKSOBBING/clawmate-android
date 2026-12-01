@@ -20,6 +20,7 @@ import android.app.KeyguardManager
 import com.clawmate.platform.reminder.CollectionReminderEngine
 
 class SharedActivity : StageActivity() {
+    private val appUpdates by lazy { AndroidAppUpdates(this) }
     private var accessTicket = ""
     private var accessReturnedAt = 0L
 
@@ -145,11 +146,13 @@ class SharedActivity : StageActivity() {
     }
     override fun onResume() {
         super.onResume(); resumedForReminder = true
+        appUpdates.resume()
         platform.memorySync.resume()
         notifyFloatingHome()
         if (reminderRequest().isNotEmpty()) platform.callMethod("collectionReminderArrived")
     }
     override fun onPause() {
+        appUpdates.pause()
         platform.memorySync.pause()
         resumedForReminder = false; platform.guiScreenshotDetach(); super.onPause()
     }
@@ -211,6 +214,7 @@ class SharedActivity : StageActivity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (appUpdates.onActivityResult(requestCode)) return
         if (requestCode == 7247) { accessReturnedAt = android.os.SystemClock.elapsedRealtime(); return }
         if (requestCode == 7236) {
             wirelessReturn = if (resultCode == Activity.RESULT_OK && wirelessTicket.isNotEmpty() &&
@@ -283,5 +287,5 @@ class SharedActivity : StageActivity() {
     }
 
     override fun onStop() { platform.stopLocalInference(); platform.speechDetach(); platform.ttsStop(); platform.asrCancel(); platform.meetingDetach(); platform.meetingStopPlayback(); super.onStop() }
-    override fun onDestroy() { platform.close(); super.onDestroy() }
+    override fun onDestroy() { appUpdates.close(); platform.close(); super.onDestroy() }
 }
