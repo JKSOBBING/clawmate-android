@@ -18,9 +18,6 @@ class GuiControlSession(val target: String, private val started: Long, private v
     }
     fun stop() { stopped = true }
     companion object {
-        fun rememberedManual(target: String, started: Long): GuiControlSession =
-            GuiControlSession(target, started, Long.MAX_VALUE, Int.MAX_VALUE)
-
         fun mapPoint(x: Float, y: Float, viewWidth: Int, viewHeight: Int, imageWidth: Int, imageHeight: Int): Pair<Float,Float> {
             require(listOf(x,y).all { it.isFinite() } && minOf(viewWidth,viewHeight,imageWidth,imageHeight)>0)
             val scale=minOf(viewWidth.toFloat()/imageWidth,viewHeight.toFloat()/imageHeight)

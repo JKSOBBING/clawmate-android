@@ -110,7 +110,7 @@ struct SelfHdcTestPage {
           Column({ space: 6 }) {
             Text(this.checked && this.accessible && this.helperAvailable ? '手机控制已就绪' : '在本机运行任务')
               .fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppTheme.text('#161B28')).width('100%')
-            Text(this.supported ? '配置系统权限和应用授权，让 ClawMate 在这台手机上读取界面并操作。' :
+            Text(this.supported ? '连接后台屏，让 ClawMate 操作你为任务选定的应用。' :
               '手机控制需要 Android 14 或更高版本。')
               .fontSize(13).lineHeight(20).fontColor($r('app.color.ui_text_secondary')).width('100%')
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -123,16 +123,8 @@ struct SelfHdcTestPage {
           this.RowItem({ title: '无障碍服务', detail: '在系统设置开启 ClawMate 界面控制。', method: 'guiControlSettings',
             status: this.checked && this.supported ? (this.accessible ? '已连接' : '待开启') : '', ready: this.accessible })
           this.DividerLine()
-          this.RowItem({ title: '无线连接助手', detail: '开启无线调试，完成后台屏的首次配对或自动重连。',
+          this.RowItem({ title: '无线连接助手', detail: '自动读取配对码和配对端口，连接本机后台屏。',
             method: 'guiWirelessPairing', status: this.supported ? this.wirelessStatus() : '', ready: this.helperAvailable })
-        }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(20).clip(true)
-        this.Section('操作授权')
-        Column() {
-          this.RowItem({ title: '应用访问', detail: '选择云端助手可以操作的应用。', method: 'mikaAppAccessSettings' })
-          this.DividerLine()
-          this.RowItem({ title: '手动控制授权', detail: '管理已授权的应用和允许的操作。', method: 'guiControlGrants' })
-          this.DividerLine()
-          this.RowItem({ title: '操作节奏', detail: '调整操作速度，可按应用单独设置。', method: 'mikaPaceSettings' })
         }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(20).clip(true)
       }.width('92%').constraintSize({ maxWidth: 720 }).padding({ top: 16, bottom: 36 })
     }.width('100%').height('100%').scrollBar(BarState.Off)

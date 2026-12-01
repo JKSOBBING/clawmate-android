@@ -77,10 +77,8 @@ class GuiControlService : AccessibilityService() {
     private var captureAt=0L
     private var pendingStart: GuiControlRequest? = null
     private var activeRequest: GuiControlRequest? = null
-    private val manualGrants by lazy { ManualControlGrants(this) }
-    private val rememberedManual: Boolean get() = (activeRequest?.task as? GuiControlTask.ManualControl)?.remembered == true
     private val targetLabel: String get() = activeRequest?.label.orEmpty().take(40)
-    private val collectOnly: Boolean get() = activeRequest?.task !is GuiControlTask.ManualControl && (mikaRun == null || mikaRun?.publicAction != null)
+    private val collectOnly: Boolean get() = activeRequest?.task != GuiControlTask.ManualControl && (mikaRun == null || mikaRun?.publicAction != null)
     private val collectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectionJob: Job? = null
     private val weiboRun get() = (mikaRun?.publicAction as? PublicWorkflowAction.Board)?.run
@@ -107,7 +105,6 @@ class GuiControlService : AccessibilityService() {
                 check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏，控制已停止" }
                 check(backgroundDisplay?.connected != false) { "后台屏助手已断开" }
                 if (backgroundDisplay != null) requireTargetOffMainScreen(checkNotNull(grant).target)
-                if (mikaRun != null) MikaAppAccess.requireAllowed(this@GuiControlService, checkNotNull(grant).target)
                 if (panel != null) {
                     try {
                         currentWindow(allowInputMethod = mikaRun != null || pageRun?.awaitingPage == true && !busy)
@@ -352,9 +349,6 @@ class GuiControlService : AccessibilityService() {
         check(!useBackground || request.supportsBackground) { "此流程需要在主屏手动打开要采集的页面" }
         check(connected === this) { "无障碍服务已断开" }
         checkForeground()
-        val manual = request.task as? GuiControlTask.ManualControl
-        if (manual?.remembered == true) check(manualGrants.allows(request.target)) { "手动控制授权已撤销" }
-        if (request.task is GuiControlTask.Mika) MikaAppAccess.requireAllowed(this, request.target)
         removeIdleWindow()
         pendingStart = request
         var display: BackgroundDisplay? = null
@@ -370,12 +364,10 @@ class GuiControlService : AccessibilityService() {
                 }
                 check(connected === this && pendingStart === request) { "采集已停止或无障碍服务已断开" }
                 checkForeground()
-                if (request.task is GuiControlTask.Mika) MikaAppAccess.requireAllowed(this, request.target)
                 requireTargetOffMainScreen(request.target)
             }
             val now = SystemClock.elapsedRealtime()
-            grant = if (manual?.remembered == true) GuiControlSession.rememberedManual(request.target, now)
-            else GuiControlSession(request.target, now,
+            grant = GuiControlSession(request.target, now,
                 (request.task as? GuiControlTask.Mika)?.run?.budgetMs ?: 120_000,
                 if (request.task is GuiControlTask.Mika) Int.MAX_VALUE else 20)
             (request.task as? GuiControlTask.Mika)?.run?.workflow?.displayId = display?.id ?: 0
@@ -393,7 +385,7 @@ class GuiControlService : AccessibilityService() {
             lastStatus = if (useBackground) "等待后台屏打开：$targetLabel" else "等待目标应用进入前台：$targetLabel"
             if (!useBackground) {
                 val isCollection = when (val task = request.task) {
-                    is GuiControlTask.ManualControl -> false
+                    GuiControlTask.ManualControl -> false
                     is GuiControlTask.Mika -> task.run.workflow?.collection != null
                     else -> true
                 }
@@ -427,10 +419,6 @@ class GuiControlService : AccessibilityService() {
 
     internal fun stopSession(request: GuiControlRequest, reason: String) {
         if (activeRequest === request || pendingStart === request) stop(reason)
-    }
-    internal fun stopRevokedManualSession() {
-        val request = activeRequest ?: return
-        if (rememberedManual && !manualGrants.allows(request.target)) stop("手动控制授权已撤销")
     }
     fun stop(reason:String="用户停止控制会话") {
         val active=grant!=null
@@ -495,8 +483,6 @@ class GuiControlService : AccessibilityService() {
         val visibleWindows=sessionWindows()
         overlayOwnership.retain(visibleWindows.filter{it.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY}.map{it.id}.toSet())
         val target = grant?.target ?: error("会话已结束")
-        if (rememberedManual) check(manualGrants.allows(target)) { "手动控制授权已撤销" }
-        if (mikaRun != null) MikaAppAccess.requireAllowed(this, target)
         val window = targetWindow(visibleWindows, target) ?: run {
             if ((mikaRun != null || readingWeiboStory) && visibleWindows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
                     .all { info -> info.root?.packageName?.toString().let { it == null || it == target } }) {
@@ -568,7 +554,6 @@ class GuiControlService : AccessibilityService() {
         val status = style?.label("准备采集…", 12, true) ?: TextView(this).apply{
             text = "ClawMate · $targetLabel\n" + when {
                 collectOnly -> "本机采集 / 120秒"
-                rememberedManual -> "手动控制 · 始终允许"
                 else -> "120秒 / 最多20次动作"
             }
             setTextColor(-1);textSize=11f
@@ -709,7 +694,6 @@ class GuiControlService : AccessibilityService() {
 
     internal suspend fun mikaRelaunch(run: MikaPhoneRun, target: String): ActionResult {
         check(mikaRun === run && grant?.target == target)
-        MikaAppAccess.requireAllowed(this, target)
         val display = backgroundDisplay ?: return ActionResult.Failed("cold_start_unavailable")
         requireTargetOffMainScreen(target)
         val session = checkNotNull(grant)
@@ -1868,8 +1852,7 @@ class GuiControlService : AccessibilityService() {
             val scale=minOf(1.0,1280.0/maxOf(image.width,image.height))
             val display=Bitmap.createScaledBitmap(image,maxOf(1,(image.width*scale).toInt()),maxOf(1,(image.height*scale).toInt()),true)
             val view=ImageView(this).apply{setImageBitmap(display);adjustViewBounds=true;scaleType=ImageView.ScaleType.FIT_CENTER;minimumHeight=300;contentDescription="跨应用本机截图预览"}
-            val instructions = if (rememberedManual) "点按预览中的位置即可在目标应用执行。" else "点按预览选择位置，再确认执行。"
-            val dialogValue=overlayDialog(AlertDialog.Builder(this, com.clawmate.platform.R.style.ClawMateDialog).setTitle("本机截图：$targetLabel").setMessage(instructions)
+            val dialogValue=overlayDialog(AlertDialog.Builder(this, com.clawmate.platform.R.style.ClawMateDialog).setTitle("本机截图：$targetLabel").setMessage("点按预览选择位置，再确认执行。")
                 .setView(view).setNegativeButton("关闭"){_,_->busy=false})
             dialogValue.setOnDismissListener{if(display!==image && !display.isRecycled)display.recycle();if(preview===image){preview=null;if(!image.isRecycled)image.recycle()};busy=false}
             view.setOnTouchListener { v,event ->
@@ -1886,15 +1869,11 @@ class GuiControlService : AccessibilityService() {
     }
     private fun confirmGesture(action:String,point:Pair<Float,Float>?,expected:ManualFrame?=null) {
         manualScreenshot { image,bounds,windowId ->
-            val hash = if (expected != null || !rememberedManual) fingerprint(image) else ""
+            val hash = fingerprint(image)
             image.recycle()
             val turn=epoch
             if (expected != null && (expected.hash != hash || expected.id != windowId || expected.bounds != bounds)) {
                 stop("预览后画面已变化，未执行点按；请重新开启会话")
-                return@manualScreenshot
-            }
-            if (rememberedManual) {
-                dispatch(action, point, bounds)
                 return@manualScreenshot
             }
             overlayDialog(AlertDialog.Builder(this, com.clawmate.platform.R.style.ClawMateDialog).setTitle("确认本次操作？").setMessage("仅对 $targetLabel 执行：$action。请确认当前页面和位置。切换应用或画面变化将拒绝执行。")

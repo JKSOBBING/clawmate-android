@@ -3,8 +3,6 @@ package com.clawmate.shared
 import android.Manifest
 import android.app.UiAutomation
 import android.content.ComponentName
-import android.content.ContextWrapper
-import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.provider.Settings
@@ -13,7 +11,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.clawmate.platform.gui.GuiControlService
-import com.clawmate.platform.gui.ManualControlGrants
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -62,33 +59,6 @@ class GuiControlDeviceTest {
         scenario.onActivity { focused = it.hasWindowFocus() }
         focused
     }
-    @Test fun manualGrantsPersistForSelectedPackagesAndRevokeAcrossReaders() {
-        val name = "manual-grants-fixture-${System.nanoTime()}"
-        val isolated = object : ContextWrapper(context) {
-            override fun getSharedPreferences(unused: String, mode: Int): SharedPreferences =
-                context.getSharedPreferences(name, mode)
-        }
-        val reader = "com.example.reader"
-        val clock = "com.example.clock"
-        try {
-            val first = ManualControlGrants(isolated)
-            assertFalse(first.allows(reader))
-            first.setAllowed(reader, true)
-            val again = ManualControlGrants(isolated)
-            assertTrue(again.allows(reader))
-            assertFalse(again.allows(clock))
-            first.setAllSelected(true)
-            assertTrue(again.allows(clock))
-            first.setAllSelected(false)
-            assertTrue(again.allows(reader))
-            assertFalse(again.allows(clock))
-            again.setAllowed(reader, false)
-            assertFalse(first.allows(reader))
-        } finally {
-            context.deleteSharedPreferences(name)
-        }
-    }
-
     @Test fun serviceManifestRequiresSystemBindingAndDeclaredCapabilities() {
         val info=context.packageManager.getServiceInfo(ComponentName(context,GuiControlService::class.java),PackageManager.GET_META_DATA)
         assertEquals(Manifest.permission.BIND_ACCESSIBILITY_SERVICE,info.permission);assertTrue(info.exported)

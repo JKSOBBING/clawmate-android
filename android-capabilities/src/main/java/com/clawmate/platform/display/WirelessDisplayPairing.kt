@@ -61,13 +61,13 @@ object WirelessDisplayPairing {
     internal suspend fun autoSetup(state: State, code: String?, discovery: AdbServiceFinder,
         progress: (String) -> Unit, pairLocal: suspend (Int, String) -> Unit, connectLocal: suspend (Int) -> Unit,
         pairingPort: Int? = null) {
-        if (state.helperAvailable) return
-        if (!state.paired) {
+        if (code != null || (!state.paired && !state.helperAvailable)) {
             require(code != null && code.matches(Regex("[0-9]{6}"))) { "请输入系统当前显示的六位配对码" }
             val port = pairingPort ?: discoverPairingPort(discovery, progress)
-            progress("正在与本机配对…")
+            progress("已获得配对码和配对端口，正在配对…")
             pairLocal(port, code)
         }
+        if (state.helperAvailable) return
         progress("已保存配对，正在查找连接端口并启动助手…")
         connectSaved(state.lastConnectPort, discovery, connectLocal)
     }

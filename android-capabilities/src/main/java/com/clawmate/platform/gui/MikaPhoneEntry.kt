@@ -47,8 +47,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import com.clawmate.platform.mika.MikaRunStore
-import com.clawmate.platform.mika.MikaPaceSettings
-import com.wangzan101.mika.core.cap.phone.AppPacePlan
 import com.wangzan101.mika.core.cap.phone.OperatingPace
 import com.wangzan101.mika.core.verify.Verifier
 import okhttp3.OkHttpClient
@@ -72,15 +70,9 @@ internal class MikaPhoneRun(
     private val deviceFiles: com.wangzan101.mika.core.cap.devicefiles.DeviceFilesPort? = null,
     /** 运行记录的落盘根目录；为空时只留内存里的工具轨迹，不写盘。 */
     private val runsRoot: File? = null,
-    /** 「操作节奏」的持久化文件（全局档位 + 按应用覆盖）；为空时按上游默认 STANDARD 运行。 */
-    private val paceFile: File? = null,
     private val memoryRuntime: com.clawmate.platform.mika.memory.MikaMemoryRuntime? = null,
     private val conversationTurn: com.clawmate.platform.mika.memory.MikaMemoryTurn? = null,
-    /**
-     * 整任务等待预算。接上操作节奏后每步会多停 1–2 秒，所以预算跟随档位放大（见 [budgetFor]）；
-     * 默认值与默认档位 STANDARD 对应。
-     */
-    val budgetMs: Long = BUDGET_STANDARD_MS,
+    val budgetMs: Long = SYSTEM_BUDGET_MS,
     private val reviewModel: ChatModel? = model,
     val workflow: MikaWorkflowSession? = null,
     val openOnly: Boolean = false,
@@ -171,13 +163,6 @@ internal class MikaPhoneRun(
         }
         // 知识与技能只给界面任务：闹钟/日历任务用不到 App 做法，加上只是白占提示词。
         val catalog = (memoryRuntime?.catalog ?: skills).takeIf { allowed == null }
-        // 操作节奏：全局档位 + 按应用覆盖；第一次读时把内核知识里标 careful 的 App 预置为「像人」。
-        val pace = paceFile?.let { file ->
-            MikaPaceSettings(
-                file,
-                seed = { catalog?.carefulApps()?.associateWith { OperatingPace.HUMAN }.orEmpty() },
-            ).load()
-        } ?: AppPacePlan(OperatingPace.DEFAULT)
         // 运行记录：内核把已脱敏的事件推给 sink，这里落盘并同时供 history 类工具回读。
         val readModel = excerptReader()
         val verbatim = ("逐条" in goal || "当前页" in goal) && ("采集" in goal || "摘录" in goal || "读取" in goal)
@@ -203,9 +188,7 @@ internal class MikaPhoneRun(
             personalSkills = memoryRuntime?.skills.takeIf { memoryTurn?.memory != null },
             taskMemory = memoryTurn?.tasks, conversationId = runId,
             runRecords = runStore,
-            appPacing = { pace.appPacing() },
-            appTempo = { pkg -> pace.of(pkg).tempo },
-            appCapped = { pkg -> pace.capped(pkg) },
+            appPacing = { OperatingPace.DEFAULT.appPacing() },
             // Preserve the reader's position between explicit actions.
             appIdleScroll = { null },
             inlineScreen = mode == MikaPhoneMode.SCREEN, adaptiveVision = mode == MikaPhoneMode.SCREEN,
@@ -461,19 +444,7 @@ internal class MikaPhoneRun(
     companion object {
         /** Host backstop for interactive GUI runs; Mika itself has no default step/action cap. */
         const val GUI_BUDGET_MS = 600_000L
-        /** 未接操作节奏前的原有预算：不再额外停顿时的上限。 */
-        const val BUDGET_FAST_MS = 115_000L
-        /** 默认档位 STANDARD 的预算（每步约多停 1–2 秒）。 */
-        const val BUDGET_STANDARD_MS = 150_000L
-        /** 「像人」档位停得更久，预算再放宽。 */
-        const val BUDGET_HUMAN_MS = 200_000L
-
-        /** 节奏越慢，整任务可用的时间越长；档位来自设置里的全局档位。 */
-        fun budgetFor(pace: OperatingPace): Long = when (pace) {
-            OperatingPace.FAST -> BUDGET_FAST_MS
-            OperatingPace.STANDARD -> BUDGET_STANDARD_MS
-            OperatingPace.HUMAN -> BUDGET_HUMAN_MS
-        }
+        const val SYSTEM_BUDGET_MS = 150_000L
     }
 }
 
@@ -490,17 +461,6 @@ object MikaPhoneEntry {
      * 由内核自己的 classloader 读 `knowledge/index.json`（随 APK 打包），不联网、不读本地文件。
      */
     private val skills: GuideCatalog by lazy { GuideCatalog.loadBundled() }
-
-    /** 当前全局操作节奏档位；文件读不出来时用上游默认档位，不影响任务启动。 */
-    private fun gearOf(activity: Activity, file: File): OperatingPace = runCatching {
-        MikaPaceSettings(
-            file,
-            seed = {
-                runCatching { skills.carefulApps() }.getOrDefault(emptyList())
-                    .associateWith { OperatingPace.HUMAN }
-            },
-        ).global()
-    }.getOrDefault(OperatingPace.DEFAULT)
 
     fun hasExplicitApp(activity: Activity, goal: String): Boolean =
         goal.length <= 1000 && MikaAppRequest.isLaunchRequest(goal) &&
@@ -560,13 +520,10 @@ object MikaPhoneEntry {
         val deviceFiles = com.clawmate.platform.files.DeviceFilesGrant.read(activity)?.let { 
             com.clawmate.platform.files.AndroidDeviceFilesPort(activity, it) 
         }
-        val paceFile = File(activity.filesDir, "mika-pace.json")
-        // 预算跟随节奏档位：接了停顿之后还按 115 秒算，长任务会被误判超时。
         val budgetMs = if (mode == MikaPhoneMode.SCREEN) MikaPhoneRun.GUI_BUDGET_MS
-            else MikaPhoneRun.budgetFor(gearOf(activity, paceFile))
+            else MikaPhoneRun.SYSTEM_BUDGET_MS
         val task = MikaPhoneRun(goal, model, mode, progress, skills, vision, deviceFiles,
             runsRoot = File(activity.filesDir, "mika-runs"),
-            paceFile = paceFile,
             memoryRuntime = withContext(Dispatchers.IO) { com.clawmate.platform.mika.memory.MikaMemoryRuntime.of(activity) },
             conversationTurn = conversationTurn,
             screenVisionConfig = visionConfig.takeIf { mode == MikaPhoneMode.SCREEN },
@@ -610,27 +567,20 @@ object MikaPhoneEntry {
                 GuiControlEntry.foreground(activity)
                 val pm = activity.packageManager
                 val apps = GuiControlEntry.launchers(activity).distinctBy { it.activityInfo.packageName }
-                    .sortedBy { it.loadLabel(pm).toString() }.take(200)
+                    .sortedBy { it.loadLabel(pm).toString() }
                 if (apps.isEmpty()) return@withContext MikaPhoneResult("blocked", "没有可以选择的应用")
-                val access = MikaAppAccess.current(activity)
-                if (!access.available) return@withContext MikaPhoneResult("blocked", "无法读取 Mika 应用访问规则")
                 val previous = run.publicAction?.launch?.`package` ?: run.workflow?.packageName?.takeIf { it.isNotEmpty() }
                 val explicit = if (previous == null) explicitApp(activity, run.goal, apps)
                     else apps.firstOrNull { it.activityInfo.packageName == previous }
                         ?: return@withContext MikaPhoneResult("blocked", "工作流的目标应用已不可用")
-                val allowed = apps.filter { access.denial(it.activityInfo.packageName) == null }
-                if (explicit == null && allowed.isEmpty()) {
-                    return@withContext MikaPhoneResult("blocked", "没有可操作的应用，请检查「Mika 应用访问」", setupIssue = "appAccess")
-                }
-                val app = explicit ?: run.selectPackage(allowed.associate { it.activityInfo.packageName to it.loadLabel(pm).toString().take(60) })?.let { selected ->
-                    allowed.firstOrNull { it.activityInfo.packageName == selected }
-                } ?: chooseApp(activity, allowed, run)
+                val app = explicit ?: run.selectPackage(apps.asSequence().take(200).associate {
+                    it.activityInfo.packageName to it.loadLabel(pm).toString().take(60)
+                })?.let { selected ->
+                    apps.firstOrNull { it.activityInfo.packageName == selected }
+                } ?: chooseApp(activity, apps, run)
                     ?: return@withContext MikaPhoneResult("cancelled", "未选择应用")
                 val packageName = app.activityInfo.packageName
                 val label = app.loadLabel(pm).toString().take(40)
-                if (MikaAppAccess.current(activity).denial(packageName) != null) {
-                    return@withContext MikaPhoneResult("blocked", "请在「Mika 应用访问」中核对 $label 的权限", setupIssue = "appAccess")
-                }
                 useBackground = true
                 if (run.workflow == null && run.publicAction == null && PhoneSendGrant.from(run.goal) != null) {
                     val config = run.screenVisionConfig
@@ -672,7 +622,6 @@ object MikaPhoneEntry {
                         return@withContext MikaPhoneResult("blocked", message, setupIssue = if (paired) "reconnect" else "pair")
                     }
                     GuiControlEntry.foreground(activity)
-                    MikaAppAccess.requireAllowed(activity, packageName)
                 }
                 run.backgroundMode = useBackground
                 run.workflow?.let { it.packageName = packageName; it.appName = label }

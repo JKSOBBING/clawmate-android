@@ -17,7 +17,7 @@ internal class GuiControlRequest(
 }
 
 internal sealed interface GuiControlTask {
-    data class ManualControl(val remembered: Boolean) : GuiControlTask
+    data object ManualControl : GuiControlTask
     data object ManualCollection : GuiControlTask
     data class Pages(val run: PageGuiRun) : GuiControlTask
     data class Mika(val run: MikaPhoneRun) : GuiControlTask

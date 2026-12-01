@@ -688,16 +688,12 @@ class PlatformBridge(private val activity: StageActivity) :
         activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
         true
     }
-    fun guiControlGrants(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.manualGrants(activity); true }
     fun guiWirelessPairing(): Boolean = onUi {
         activity.startActivity(Intent(activity, com.clawmate.platform.display.WirelessPairingActivity::class.java))
         true
     }
     fun guiWirelessAutoSetup(): String = onUi { (activity as SharedActivity).openChatWirelessSetup() }
     fun guiWirelessSetupResult(ticket: String): String = onUi { (activity as SharedActivity).takeChatWirelessResult(ticket) }
-    fun mikaAppAccessSettings(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.mikaAppAccess(activity); true }
-    /** 手机任务操作节奏：全局档位 + 按应用覆盖，写入应用私有 mika-pace.json。 */
-    fun mikaPaceSettings(): Boolean = onUi { com.clawmate.platform.gui.MikaPaceUi.settings(activity); true }
     fun guiControlOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity);true }
     fun guiCollectionOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity, collectOnly = true);true }
     fun guiCollectionApps(): String = onUi { com.clawmate.platform.gui.GuiControlEntry.collectionApps(activity) }

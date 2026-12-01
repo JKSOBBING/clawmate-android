@@ -24,7 +24,7 @@ class GuiControlSetupActivity : Activity() {
         actionBar?.hide()
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,48,24,24)}
         layout.addView(TextView(this).apply{text="ClawMate 界面控制";textSize=22f})
-        layout.addView(TextView(this).apply{text="选择要操作的应用。手动控制可按次确认，也可记住授权，直接执行浮窗手势。支持 Android 14 及以上。";textSize=16f})
+        layout.addView(TextView(this).apply{text="选择要操作的应用，然后在浮窗中确认本次操作。支持 Android 14 及以上。";textSize=16f})
         fun button(label: String, action: () -> Unit) {
             layout.addView(Button(this).apply {
                 text = label
@@ -36,9 +36,7 @@ class GuiControlSetupActivity : Activity() {
             })
         }
         button("无障碍权限说明"){GuiControlEntry.settings(this)}
-        button("Mika 应用访问"){GuiControlEntry.mikaAppAccess(this)}
         button("选择应用并开启手动控制"){GuiControlEntry.open(this)}
-        button("手动控制授权"){GuiControlEntry.manualGrants(this)}
         button("选择应用并开始采集"){GuiControlEntry.open(this, collectOnly = true)}
         button("查看本机采集记录"){GuiControlEntry.showCollections(this)}
         button("授权 Mika 读取文件夹"){pickDirectory()}

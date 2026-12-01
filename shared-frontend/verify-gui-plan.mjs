@@ -74,8 +74,7 @@ await check('phone control is reachable from both menus and centralizes the nati
   assert.match(settingsText, /title: '手机控制'[^\n]*\n\s+onOpen:.*SelfHdcTestPage/);
   assert.match(pageText, /title: '手机控制'[^\n]*\n\s+action:.*SelfHdcTestPage/);
   for (const [label, method] of [
-    ['手动控制授权', 'guiControlGrants'], ['应用访问', 'mikaAppAccessSettings'],
-    ['无线连接助手', 'guiWirelessPairing'], ['无障碍服务', 'guiControlSettings'], ['操作节奏', 'mikaPaceSettings'],
+    ['无线连接助手', 'guiWirelessPairing'], ['无障碍服务', 'guiControlSettings'],
   ]) {
     const row = phoneText.slice(phoneText.indexOf("title: '" + label + "'")).split('})', 1)[0];
     assert.ok(row.includes("method: '" + method + "'"));
@@ -83,6 +82,8 @@ await check('phone control is reachable from both menus and centralizes the nati
     await page.open(method);
     assert.deepEqual(state.calls.splice(0), [method]);
   }
+  assert.doesNotMatch(phoneText, /应用访问|手动控制授权|操作节奏/);
+  assert.doesNotMatch(bridgeText, /mikaAppAccessSettings|guiControlGrants|mikaPaceSettings/);
   assert.ok(pageText.includes("this.open('guiControlOpen')"));
 });
 await check('launch failure remains visible and repeated taps open one native screen', async () => {

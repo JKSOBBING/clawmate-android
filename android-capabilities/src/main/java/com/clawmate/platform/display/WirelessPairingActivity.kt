@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputFilter
@@ -48,9 +49,10 @@ class WirelessPairingActivity : Activity() {
     private lateinit var connectButton: Button
     private lateinit var forgetButton: Button
     private lateinit var autoButton: Button
-    private lateinit var systemButton: Button
+    private lateinit var pairAgainButton: Button
     private lateinit var manualButton: Button
     private var autoDialog: AlertDialog? = null
+    private var dialogPairAgain = false
     private var busy = false
     private var resumed = false
     private var waitingForCode = false
@@ -79,13 +81,15 @@ class WirelessPairingActivity : Activity() {
             visibility = View.GONE
         }
         val automatic = card()
-        label(automatic, "自动配对与连接", heading = true)
-        label(automatic, "首次在系统设置打开配对窗口，ClawMate 会自动读取并连接。配对完成后可直接重连。")
-        autoButton = button(automatic, "开始自动配对", primary = true) { confirmAutoSetup() }
-        systemButton = button(automatic, "打开无线调试设置") { openDeveloperSettings() }
+        label(automatic, "自动配置", heading = true)
+        label(automatic, "在系统「无线调试」点「使用配对码配对设备」。ClawMate 会自动读取配对码和端口。")
+        autoButton = button(automatic, "自动读取并连接", ActionStyle.Primary) {
+            confirmAutoSetup(pairAgain = visibleState?.helperAvailable == true)
+        }
+        pairAgainButton = button(automatic, "重新自动配对", ActionStyle.Secondary) { confirmAutoSetup(pairAgain = true) }
 
         val options = card()
-        manualButton = button(options, "手动连接") {}
+        manualButton = button(options, "手动连接", ActionStyle.Secondary) {}
         val manual = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -126,7 +130,7 @@ class WirelessPairingActivity : Activity() {
                 returnToChatIfReady()
             }
         }
-        forgetButton = button(options, "忘记配对") {
+        forgetButton = button(options, "忘记配对", ActionStyle.Quiet) {
             AlertDialog.Builder(this, R.style.ClawMateDialog).setTitle("忘记本机无线配对？")
                 .setMessage("这会移除应用保存的配对身份。还可在系统「无线调试」的已配对设备中撤销授权。")
                 .setNegativeButton("取消", null).setPositiveButton("忘记") { _, _ ->
@@ -138,48 +142,54 @@ class WirelessPairingActivity : Activity() {
                     }
                 }.show()
         }
-        if (savedInstanceState?.getBoolean("autoDialogOpen") ?: intent.getBooleanExtra(EXTRA_AUTO_SETUP, false)) confirmAutoSetup()
+        if (savedInstanceState?.getBoolean("autoDialogOpen") ?: intent.getBooleanExtra(EXTRA_AUTO_SETUP, false)) {
+            confirmAutoSetup(pairAgain = savedInstanceState?.getBoolean("dialogPairAgain") == true)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("autoDialogOpen", autoDialog?.isShowing == true)
+        outState.putBoolean("dialogPairAgain", dialogPairAgain)
     }
 
-    private fun confirmAutoSetup() {
+    private fun confirmAutoSetup(pairAgain: Boolean = false) {
         if (busy || autoDialog?.isShowing == true) return
         val state = WirelessDisplayPairing.status(applicationContext)
-        if (!state.supported || state.helperAvailable) {
+        if (!state.supported || (state.helperAvailable && !pairAgain)) {
             refresh(state)
             if (state.helperAvailable) returnToChatIfReady()
             return
         }
-        val accessibilityRequired = !state.paired && GuiControlService.connected == null
-        val debuggingOff = state.paired && WirelessDisplayPairing.wirelessDebuggingEnabled(this) == false
+        val needsPairing = pairAgain || !state.paired
+        val accessibilityRequired = needsPairing && GuiControlService.connected == null
+        val debuggingOff = !needsPairing && WirelessDisplayPairing.wirelessDebuggingEnabled(this) == false
         val explanation = when {
-            accessibilityRequired -> "首次自动配对需要无障碍服务读取系统配对窗口。请在系统无障碍设置中开启「ClawMate 界面控制」，再返回这里。"
+            accessibilityRequired -> "自动读取配对码和端口前，请在系统无障碍中开启「ClawMate 界面控制」，然后回到这个页面。"
             debuggingOff -> "配对已保存。请开启系统无线调试，返回后 ClawMate 会自动连接本机后台屏。"
-            state.paired -> "ClawMate 会使用本机已保存的配对，自动查找端口并连接后台屏。"
-            else -> "开启无线调试并点「使用配对码配对设备」。本次允许 ClawMate 读取系统配对窗口中的配对码和端口并连接本机。配对窗口关闭后返回这里。"
+            !needsPairing -> "ClawMate 会使用本机已保存的配对，自动查找端口并连接后台屏。"
+            else -> "开启无线调试并点「使用配对码配对设备」。允许 ClawMate 本次自动读取配对码和端口。请等系统配对窗口关闭，再返回这里。"
         }
         val action = when {
             accessibilityRequired -> "开启无障碍"
-            state.paired && !debuggingOff -> "连接助手"
-            else -> "打开无线调试设置"
+            !needsPairing && !debuggingOff -> "连接助手"
+            debuggingOff -> "去开启无线调试"
+            else -> "打开设置并等待配对"
         }
         val dialog = AlertDialog.Builder(this, R.style.ClawMateDialog)
-            .setTitle(if (state.paired) "连接本机后台屏" else "首次自动配对")
+            .setTitle(if (needsPairing) "自动读取配对信息" else "连接本机后台屏")
             .setMessage(explanation)
             .setNegativeButton("取消") { _, _ -> if (callingActivity != null) finish() }
             .setPositiveButton(action) { _, _ ->
                 when {
                     accessibilityRequired -> openAccessibilitySettings()
                     debuggingOff -> reconnectOnReturn = openDeveloperSettings() != null
-                    state.paired -> connectSavedPairing()
+                    !needsPairing -> connectSavedPairing()
                     else -> startAutomaticPairing()
                 }
             }.create()
         autoDialog = dialog
+        dialogPairAgain = pairAgain
         dialog.setOnDismissListener { autoDialog = null }
         dialog.setOnCancelListener { if (callingActivity != null) finish() }
         dialog.show()
@@ -188,7 +198,7 @@ class WirelessPairingActivity : Activity() {
     private fun startAutomaticPairing() {
         val settingsPackage = openDeveloperSettings() ?: return
         waitingForCode = true
-        perform("正在等待系统配对窗口…", "后台屏助手已连接。") {
+        perform("等待系统显示配对码和端口…", "已自动读取配对码和端口，本机配对已保存。") {
             val credentials = SystemWirelessPairing.awaitCredentials(settingsPackage)
             waitingForCode = false
             WirelessDisplayPairing.autoSetup(applicationContext, credentials.code, ::showFeedback, credentials.port)
@@ -249,12 +259,18 @@ class WirelessPairingActivity : Activity() {
 
     private fun refresh(state: WirelessDisplayPairing.State = WirelessDisplayPairing.status(applicationContext)) {
         if (visibleState == null) state.lastConnectPort?.let { connectPort.setText(it.toString()) }
-        if (visibleState?.connected == true && !state.connected && !busy && feedback.text == "后台屏助手已连接。") {
+        if (visibleState?.connected == true && !state.connected && !busy) {
             showFeedback("无线助手已断开，可以自动重连。")
         }
         visibleState = state
-        autoButton.text = if (state.paired) "自动连接助手" else "开始自动配对"
-        autoButton.isEnabled = !busy && state.supported && !state.helperAvailable
+        autoButton.text = when {
+            state.helperAvailable && state.paired -> "重新自动配对"
+            state.helperAvailable || !state.paired -> "自动读取并连接"
+            else -> "自动重连后台屏"
+        }
+        autoButton.isEnabled = !busy && state.supported
+        pairAgainButton.visibility = if (state.paired && !state.helperAvailable) View.VISIBLE else View.GONE
+        pairAgainButton.isEnabled = !busy && state.supported
         stateText.text = when {
             !state.supported -> "后台屏助手需要 Android 14 或更高版本"
             state.connected -> "无线助手已连接"
@@ -262,7 +278,6 @@ class WirelessPairingActivity : Activity() {
             state.paired -> "已配对，等待连接"
             else -> "等待首次配对"
         }
-        systemButton.isEnabled = !busy && state.supported
         manualButton.isEnabled = !busy && state.supported
         pairButton.text = if (state.paired) "重新配对" else "配对"
         pairButton.isEnabled = !busy && state.supported && !state.connected
@@ -369,18 +384,30 @@ class WirelessPairingActivity : Activity() {
         parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
     }
 
-    private fun button(parent: LinearLayout, label: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+    private enum class ActionStyle { Primary, Secondary, Quiet }
+
+    private fun button(parent: LinearLayout, label: String, style: ActionStyle = ActionStyle.Secondary,
+        action: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
-        textSize = 14f
-        if (primary) {
-            val enabled = arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf())
-            backgroundTintList = ColorStateList(enabled, intArrayOf(
-                getColor(R.color.clawmate_dialog_accent), getColor(R.color.clawmate_dialog_outline)))
-            setTextColor(ColorStateList(enabled, intArrayOf(
-                getColor(R.color.clawmate_dialog_surface), getColor(R.color.clawmate_dialog_secondary))))
+        textSize = 15f
+        minHeight = dp(48)
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        stateListAnimator = null
+        val accent = getColor(R.color.clawmate_dialog_accent)
+        val surface = getColor(R.color.clawmate_dialog_surface)
+        val outline = getColor(R.color.clawmate_dialog_outline)
+        val primary = style == ActionStyle.Primary
+        val enabled = arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf())
+        val fill = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(ColorStateList(enabled, intArrayOf(if (primary) accent else surface, if (primary) outline else surface)))
+            if (style == ActionStyle.Secondary) setStroke(dp(1), outline)
         }
+        val ripple = (if (primary) surface else accent) and 0x00FFFFFF or 0x33000000
+        background = RippleDrawable(ColorStateList.valueOf(ripple), fill, null)
+        setTextColor(ColorStateList(enabled, intArrayOf(if (primary) surface else accent, getColor(R.color.clawmate_dialog_secondary))))
         setOnClickListener { action() }
-        parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
 }

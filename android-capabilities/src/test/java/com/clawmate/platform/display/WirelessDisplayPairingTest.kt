@@ -92,6 +92,24 @@ class WirelessDisplayPairingTest {
         assertEquals(listOf("pair 37050", "discover connection", "connect 37190"), actions)
     }
 
+    @Test fun systemPairingRequiresBothFieldsAndSupportsIpv6() {
+        val credentials = requireNotNull(SystemWirelessPairing.parseFields("123 456", "[fe80::1]:37050"))
+        assertEquals("123456", credentials.code)
+        assertEquals(37050, credentials.port)
+        assertEquals(null, SystemWirelessPairing.parseFields("123456", "Waiting for connection"))
+        assertEquals(null, SystemWirelessPairing.parseFields("12345", "192.0.2.11:37050"))
+        assertEquals(null, SystemWirelessPairing.parseFields("123456", "192.0.2.11:37050 / 192.0.2.11:37051"))
+    }
+
+    @Test fun explicitRePairUpdatesSavedPairingWithoutReplacingAnActiveHelper() = kotlinx.coroutines.runBlocking {
+        val state = WirelessDisplayPairing.State(true, true, false, true, 37190)
+        var paired = false
+        WirelessDisplayPairing.autoSetup(state, "123456", AdbServiceFinder { _, _ -> error("unexpected discovery") }, {},
+            { port, code -> assertEquals(37050, port); assertEquals("123456", code); paired = true },
+            { error("unexpected second helper") }, pairingPort = 37050)
+        org.junit.Assert.assertTrue(paired)
+    }
+
     @Test fun wirelessTransportRejectsUnpairedPlaintextListener() {
         val tls = AdbTls(AdbIdentity.generate("test"), { _, _, _ -> error("TLS exporter should not be needed") })
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->

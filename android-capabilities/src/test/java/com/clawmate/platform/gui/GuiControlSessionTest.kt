@@ -4,23 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GuiControlSessionTest {
-    @Test fun rememberedManualControlContinuesUntilStoppedButCannotFollowIntoAnotherApp() {
-        val start = 1200L
-        val later = start + 86_400_000L
-        val session = GuiControlSession.rememberedManual("com.example.reader", start)
-        repeat(30) { session.consume(later, session.target, true, 1) }
-        assertTrue(session.available(later))
-        assertThrows(IllegalStateException::class.java) { session.consume(later, "com.example.other", true, 1) }
-        assertFalse(session.available(later))
-
-        val locked = GuiControlSession.rememberedManual("com.example.reader", start)
-        assertThrows(IllegalStateException::class.java) { locked.consume(later, locked.target, false, 1) }
-        assertFalse(locked.available(later))
-        val stopped = GuiControlSession.rememberedManual("com.example.reader", start)
-        stopped.stop()
-        assertFalse(stopped.available(later))
-    }
-
     @Test fun mikaCanReadSeveralPagesBeyondTheManualActionLimitButStillExpiresAndStops() {
         val grant = GuiControlSession("com.example.reader", 0, 600_000, Int.MAX_VALUE)
         repeat(35) { grant.consume(160_000, grant.target, true, 1) }

@@ -34,12 +34,13 @@ internal object SystemWirelessPairing {
         return withTimeoutOrNull(90_000) {
             var reading: Credentials? = null
             while (reading == null) {
-                val service = GuiControlService.connected
-                    ?: throw IOException("请在「手机控制」中启用 ClawMate 无障碍服务后重试。")
-                reading = service.windowsOnAllDisplays[Display.DEFAULT_DISPLAY].orEmpty().asSequence()
-                    .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused) }
-                    .mapNotNull { window -> window.root?.let { readDialog(it, settingsPackage) } }
-                    .singleOrNull()
+                reading = GuiControlService.connected?.let { service ->
+                    val windows = service.windowsOnAllDisplays[Display.DEFAULT_DISPLAY].orEmpty()
+                    windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                        .mapNotNull { window -> window.root?.let { readDialog(it, settingsPackage) } }
+                        .distinctBy { it.code to it.port }
+                        .singleOrNull()
+                }
                 if (reading == null) delay(300)
             }
             reading
@@ -50,8 +51,13 @@ internal object SystemWirelessPairing {
         if (root.packageName?.toString() != settingsPackage) return null
         val code = visibleText(root, settingsPackage, "pairing_code") ?: return null
         val endpoint = visibleText(root, settingsPackage, "ip_addr") ?: return null
-        val reading = PairingScreen.read(listOf(code, endpoint))
-        return Credentials(reading.code ?: return null, reading.port ?: return null)
+        return parseFields(code, endpoint)
+    }
+
+    internal fun parseFields(code: String, endpoint: String): Credentials? {
+        val pin = PairingScreen.read(listOf(code)).code ?: return null
+        val port = PairingScreen.read(listOf(endpoint)).port ?: return null
+        return Credentials(pin, port)
     }
 
     private fun visibleText(panel: AccessibilityNodeInfo, settingsPackage: String, id: String): String? {

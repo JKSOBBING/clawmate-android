@@ -108,7 +108,7 @@ struct GuiPlanPage {
           Text(this.status).fontSize(13).fontColor(AppTheme.text(this.connected ? '#287354' : '#976122')).width('100%').margin({ top: 6 })
         }.padding(20).width('100%').backgroundColor(AppTheme.background('#EDF3FC')).borderRadius(20)
         Column() {
-          this.Action({ title: '手机控制', detail: '管理无障碍、无线连接和应用授权',
+          this.Action({ title: '手机控制', detail: '配置无障碍和无线连接',
             action: () => { router.pushUrl({ url: 'pages/settings/SelfHdcTestPage' }); } })
         }.width('100%').backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20)
         Text('手动控制与采集').fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppTheme.text('#68758B')).width('100%').padding({ left: 8 })

@@ -67,7 +67,6 @@ internal class FloatingPageCapture(private val service: AccessibilityService) {
             !pkg.contains("permissioncontroller") && isLaunchable) {
             "请在要采集的应用中双击悬浮窗"
         }
-        MikaAppAccess.requireAllowed(service, pkg)
         return Page(window.id, pkg, root, bounds, content)
     }
 
