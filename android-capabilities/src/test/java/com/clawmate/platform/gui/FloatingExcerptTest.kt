@@ -1,5 +1,6 @@
 package com.clawmate.platform.gui
 
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -28,5 +29,28 @@ class FloatingExcerptTest {
         assertFalse(FloatingExcerpts.targets("""{"steps":[$open]}""", "org.example.browser"))
         assertFalse(FloatingExcerpts.targets("""{"steps":[$read]}""", "org.example.browser"))
         assertEquals(5, FloatingExcerpts.scene("com.sina.weibo", emptyList(), listOf("读取微博热搜" to 5)))
+    }
+
+    @Test fun matchesBundledCollectionGraphsOnlyToTheirExplicitAppAndCapturedWindow() {
+        val directory = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "entry/src/main/resources/rawfile/workflows/configs") }.first { it.isDirectory }
+        val targets = mapOf(
+            "alipay_bill" to "com.eg.android.AlipayGphone", "ele_order" to "me.ele", "bilibili_history" to "tv.danmaku.bili",
+            "tencent_video_history" to "com.tencent.qqlive", "weixin_chat" to "com.tencent.mm", "weixin_today_chat" to "com.tencent.mm",
+            "dianping_order" to "com.dianping.v1", "meituan_order" to "com.sankuai.meituan", "weibo_hot_search" to "com.sina.weibo",
+            "xhs_public_notes" to "com.xingin.xhs", "xiaohongshu_history" to "com.xingin.xhs", "ctrip_order" to "ctrip.android.view",
+        )
+        for ((id, pkg) in targets) {
+            val raw = File(directory, "default_$id.json").readText()
+            assertTrue(id, FloatingExcerpts.targets(raw, pkg))
+            assertFalse(id, FloatingExcerpts.targets(raw, "org.example.unrelated"))
+        }
+        val order = File(directory, "default_ele_order.json").readText()
+        assertTrue(FloatingExcerpts.targets(order.replace("打开饿了么", "打开淘宝闪购"), "me.ele"))
+        assertFalse(FloatingExcerpts.targets(order.replace("打开饿了么", "打开饿了么助手"), "me.ele"))
+        assertFalse(FloatingExcerpts.targets(order.replace("steps.3.output.image_b64", "steps.2.output.image_b64"), "me.ele"))
+        val switched = order.replaceFirst(Regex("点击[^\"]+"), "打开微信")
+        assertNotEquals(order, switched)
+        assertFalse(FloatingExcerpts.targets(switched, "me.ele"))
     }
 }

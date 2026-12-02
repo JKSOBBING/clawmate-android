@@ -13,22 +13,31 @@
   "steps": [
     {
       "id": 1,
-      "type": "android_accessibility",
-      "action": "collection_open_app",
-      "package_name": "ctrip.android.view",
-      "task_description": "请打开「我的 → 待付款 → 全部」。"
+      "type": "gui_task",
+      "task_description": "打开携程旅行",
+      "on_error": "stop"
     },
     {
       "id": 2,
-      "type": "android_accessibility",
-      "action": "collection_read_pages",
-      "page_limit": 3,
-      "direction": "down"
+      "type": "gui_task",
+      "task_description": "点击“我的”，进入待付款界面，切换到“全部”标签，查看当前界面的订单",
+      "on_error": "stop"
     },
     {
       "id": 3,
-      "type": "android_accessibility",
-      "action": "collection_preview"
+      "type": "gui_action",
+      "action": "screenshot",
+      "file_name": "ctrip_order.jpg"
+    },
+    {
+      "id": 4,
+      "type": "tool",
+      "tool_name": "vlm_qa",
+      "inputs": {
+        "mode": "summary",
+        "image": "${steps.3.output.image_b64}",
+        "question": "帮我用一段话简要总结当前页面上的携程全部订单内容（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的出行类型、目的地或酒店/车次/航班、时间、金额和订单状态）"
+      }
     }
   ]
 }

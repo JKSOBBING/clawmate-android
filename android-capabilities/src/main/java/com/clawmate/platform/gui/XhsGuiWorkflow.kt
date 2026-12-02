@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
+import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
 import com.clawmate.app.task.runner.RunStatus
 import com.clawmate.app.task.runner.StepResult
@@ -26,6 +27,7 @@ internal object XhsGuiWorkflow {
     const val ACTION = "xhs_public_notes"
     const val DEFAULT_TAB = "全部"
     const val DEFAULT_PROMPT = "采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。"
+    const val SEARCH_GOAL = "搜索「\${context.keyword}」的公开笔记，选择「\${context.category}」分类。\${context.prompt}"
     const val MODE = "xhs_public_choice"
     const val MAX_PAGES = 3
     const val MAX_ENTRIES = 15
@@ -35,21 +37,43 @@ internal object XhsGuiWorkflow {
         "finish" to "结束采集并打开本机预览",
     )
 
+    fun matches(definition: WorkflowDefinition): Boolean {
+        val steps = definition.steps
+        return definition.defaults == null && steps.size == 2 && steps[0].taskDescription == "打开小红书" &&
+            steps[1].taskDescription == SEARCH_GOAL && steps.all { step ->
+                step.type == "gui_task" && (step.onError == null || step.onError == "stop") &&
+                    step.raw.keys.all { it in setOf("id", "type", "name", "on_error", "task_description") }
+            }
+    }
+
+    private fun field(values: JsonObject, key: String, max: Int): String {
+        val raw = requireNotNull((values[key] as? JsonPrimitive)?.takeIf { it.isString }) {
+            "请填写小红书搜索关键词、分类和采集提示词"
+        }
+        return raw.content.trim().also {
+            require(it.length in 1..max && it.none(Char::isISOControl)) { "搜索关键词、分类或采集提示词为空、过长或格式不支持" }
+        }
+    }
+
+    fun plan(definition: WorkflowDefinition): XhsPublicSearch {
+        if (matches(definition)) {
+            val context = definition.context
+            return XhsPublicSearch(definition.steps.first(), definition.steps.last(),
+                field(context, "keyword", 40), field(context, "category", 40), field(context, "prompt", 300))
+        }
+        val (keyword, prompt) = validate(definition.steps)
+        val step = definition.steps.single()
+        val tab = if ("target_text" in step.raw) field(step.raw, "target_text", 40) else null
+        return XhsPublicSearch(null, step, keyword, tab, prompt)
+    }
+
     fun validate(steps: List<WorkflowStep>): Pair<String, String> {
         val step = requireNotNull(steps.singleOrNull()) { "小红书实例需单独使用一个 AI 采集节点" }
         require(step.type == WeiboGuiWorkflow.TYPE && step.action == ACTION &&
             step.raw.keys.all { it in setOf("id", "type", "action", "name", "on_error", "task_description", "text", "target_text") } &&
             (step.onError == null || step.onError == "stop")) { "小红书 AI 采集节点含不支持的配置" }
-        fun field(key: String, max: Int): String {
-            val raw = requireNotNull((step.raw[key] as? JsonPrimitive)?.takeIf { it.isString }) {
-                "请填写小红书搜索关键词和采集提示词"
-            }
-            return raw.content.trim().also {
-                require(it.length in 1..max && it.none(Char::isISOControl)) { "搜索关键词或采集提示词为空、过长或格式不支持" }
-            }
-        }
-        if ("target_text" in step.raw) field("target_text", 40)
-        return field("text", 40) to field("task_description", 300)
+        if ("target_text" in step.raw) field(step.raw, "target_text", 40)
+        return field(step.raw, "text", 40) to field(step.raw, "task_description", 300)
     }
 
     fun launch(keyword: String): Intent = Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("xhsdiscover")
@@ -154,12 +178,17 @@ internal object XhsGuiWorkflow {
 
 internal data class XhsPublicPage(val list: AccessibilityNodeInfo, val excerpts: List<String>, val dated: Set<String>)
 
+internal data class XhsPublicSearch(val open: WorkflowStep?, val collect: WorkflowStep, val keyword: String,
+    val category: String?, val prompt: String)
+
 internal class XhsGuiRun(
-    val step: WorkflowStep, val keyword: String, val prompt: String, val model: WorkflowModelTool,
+    val search: XhsPublicSearch, val model: WorkflowModelTool,
     val collection: VirtualWorkflowCollection,
 ) {
     val result = CompletableDeferred<WorkflowRunResult>()
-    val targetTab = (step.raw["target_text"] as? JsonPrimitive)?.content?.trim() ?: XhsGuiWorkflow.DEFAULT_TAB
+    val keyword = search.keyword
+    val prompt = search.prompt
+    val targetTab = search.category ?: XhsGuiWorkflow.DEFAULT_TAB
     val localPolicy = prompt == XhsGuiWorkflow.DEFAULT_PROMPT
     var displayId: Int? = null
     var selectedTab: String? = null
@@ -172,9 +201,10 @@ internal class XhsGuiRun(
     }
 
     fun finish(status: RunStatus, message: String, summary: String = "") {
+        if (result.isCompleted) return
         val requests = modelRequests + collection.requests.get()
         val output = if (localPolicy) buildJsonObject {
-            put("action", step.action)
+            put("action", XhsGuiWorkflow.ACTION)
             put("executor", "workflow")
             put("model_requests", requests)
             put("entry_model_requests", collection.requests.get())
@@ -183,7 +213,20 @@ internal class XhsGuiRun(
             selectedTab?.let { put("selected_tab", it) }
             put("public_link_retried", linkRetried)
         } else null
-        result.complete(WorkflowRunResult(status, message, listOf(StepResult(step.id, step.type, status, message, output = output)),
+        val steps = buildList {
+            val open = search.open
+            if (open != null) {
+                if (displayId == null) {
+                    add(StepResult(open.id, open.type, status, message))
+                    return@buildList
+                }
+                add(StepResult(open.id, open.type, RunStatus.SUCCESS, "已打开小红书", output = buildJsonObject {
+                    put("display_id", displayId); put("package", XhsGuiWorkflow.PACKAGE)
+                }))
+            }
+            add(StepResult(search.collect.id, search.collect.type, status, message, output = output))
+        }
+        result.complete(WorkflowRunResult(status, message, steps,
             resultSummary = summary, collectionModelRequests = if (localPolicy) requests else null))
     }
 }

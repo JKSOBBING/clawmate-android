@@ -17,11 +17,13 @@ import kotlinx.serialization.json.*
 internal object WorkflowDeciderStep {
     suspend fun run(collection: VirtualWorkflowCollection, port: MikaScreenPort, target: String, label: String,
         step: WorkflowStep, sink: RunSink, contact: String? = null): JsonObject {
-        val goal = if (contact == null) requireNotNull(step.taskDescription).trim() else
+        val goal = if (contact == null || step.action != "collection_open_app") requireNotNull(step.taskDescription).trim() else
             "在微信的会话列表中找到名称完全为「$contact」的会话，点击该行进入普通聊天窗口。目标不在列表中时先滑动列表，误入其他页面时返回。仅导航，不发送、转发或编辑任何内容。"
         require(goal.length in 1..2000) { "请填写本步 GUI 目标" }
         val ready = (step.raw["ready_text"] as? JsonPrimitive)?.content.orEmpty().trim()
         var config: MikaVisionConfig? = null
+        var searching = false
+        var enteredContact = false
         val history = mutableListOf<String>()
         val tools = toolDispatcher(port, allowedToolNames = setOf("phone_list_elements", "phone_tap", "phone_type_text", "phone_swipe", "phone_back"))
             .apply { expand(PHONE) }
@@ -47,7 +49,9 @@ internal object WorkflowDeciderStep {
         for (index in 0..limit) {
             port.waitStable(1500)
             val before = screen()
-            if (if (contact != null) collection.centeredHeading(port, contact) else hasArrivalMarker(ready, before.elements)) return finish(before)
+            val arrived = if (contact != null) collection.centeredHeading(port, contact) else hasArrivalMarker(ready, before.elements)
+            if (contact != null) android.util.Log.i("ClawMateWechat", "navigation step=$index matchedHeading=$arrived")
+            if (arrived) return finish(before)
             if (index == limit) break
             val window = port.lastObservedWindow
             suspend fun fresh(): ScreenSnapshot = screen().also {
@@ -63,8 +67,37 @@ internal object WorkflowDeciderStep {
             val kind = reply.json.getValue("action").jsonPrimitive.content
             val params = WorkflowDecider.parameters(reply.json)
             android.util.Log.i("ClawMateGuiDecision", "model=" + approved.modelName.substringAfterLast('/').take(100) + " step=" + (index + 1) + " action=" + kind.take(32))
+            if (contact != null && step.action != "collection_open_app") {
+                // The Harmony navigation node may use WeChat search. Bind every input to the header search field.
+                val label = params["target_element"]?.jsonPrimitive?.content.orEmpty()
+                if (kind == "click" && !searching && "搜索" in label) {
+                    val control = s.elements.singleOrNull { it.name.trim() == "搜索" && it.clickable && !it.secret &&
+                        it.bounds.size == 4 && it.bounds[3] < 155 }
+                    if (control != null && runCatching { WorkflowDecider.resolve(reply.json.toString(), reply.width, reply.height,
+                            listOf(DeciderEntry(control.name, control.bounds))) }.isSuccess) {
+                        val frame = fresh()
+                        check(port.tapRef(control.ref, frame.snapshotId) is ActionResult.Ok) { "未能打开微信搜索框" }
+                        searching = true
+                        history += "已点击微信顶部搜索入口。"
+                        continue
+                    }
+                }
+                if (kind in setOf("click_input", "input")) {
+                    val field = s.elements.singleOrNull { it.editable && !it.secret && it.bounds.size == 4 && it.bounds[3] < 180 &&
+                        (it.name.trim() == "搜索" || searching && it.name.isBlank()) }
+                    require(field != null && params["text"]?.jsonPrimitive?.content == contact) { "只能在微信搜索框输入指定联系人" }
+                    val frame = fresh()
+                    check(port.typeText(field.ref, frame.snapshotId, contact) is ActionResult.Ok) { "未能输入指定联系人" }
+                    searching = true
+                    enteredContact = true
+                    history += "已在微信顶部搜索框输入指定联系人。"
+                    continue
+                }
+            }
             if (contact != null && kind == "click") {
-                val row = collection.namedConversationRow(port, target, contact)
+                val box = (params["bbox"] as? JsonArray)?.takeIf { it.size == 4 && params["target_element"]?.jsonPrimitive?.content == contact }
+                    ?.map { WorkflowDecider.pixel(it, 1000) }?.takeIf { it[0] < it[2] && it[1] < it[3] }
+                val row = collection.namedConversationRow(port, target, contact, enteredContact, box)
                 if (row == null) {
                     history += "没有在会话列表找到目标名称的唯一行。请滑动列表查找目标。"
                     continue
@@ -72,15 +105,18 @@ internal object WorkflowDeciderStep {
                 // The model may aim at the avatar or the preview on the same verified row.
                 val entry = DeciderEntry(contact, listOf(0, (row[1] - 9).coerceAtLeast(0), 999, (row[3] + 35).coerceAtMost(930)))
                 if (runCatching { WorkflowDecider.resolve(reply.json.toString(), reply.width, reply.height, listOf(entry)) }.isFailure) {
+                    android.util.Log.i("ClawMateWechat", "row bboxMatched=false")
                     history += "点击未对应核实过的目标行。目标名称位于归一化区域 " + row
                     continue
                 }
                 fresh()
-                check(collection.namedConversationRow(port, target, contact) == row) { "等待点击期间会话列表已变化" }
+                check(collection.namedConversationRow(port, target, contact, enteredContact, box) == row) { "等待点击期间会话列表已变化" }
                 val tap = port.tapXY((row[0] + row[2]) * (s.width - 1) / 1998, (row[1] + row[3]) * (s.height - 1) / 1998)
+                android.util.Log.i("ClawMateWechat", "row bboxMatched=true tapped=${tap is ActionResult.Ok}")
                 check(tap is ActionResult.Ok) { "未能打开选定的会话行" }
-                history += "已点击指定会话行，核对顶部标题"
-                continue
+                // Do not send the next screen to the navigation model before local title verification.
+                collection.verifyConversationPage(port, contact)
+                return finish(screen())
             }
             if (contact != null) require(kind in setOf("press_back", "swipe", "wait", "done")) { "打开会话时无须输入或执行其他操作" }
             if (kind == "done") {

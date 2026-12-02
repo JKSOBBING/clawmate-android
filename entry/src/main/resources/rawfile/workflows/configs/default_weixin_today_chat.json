@@ -13,11 +13,15 @@
   "steps": [
     {
       "id": 1,
-      "type": "android_accessibility",
-      "action": "collection_open_app",
-      "package_name": "com.tencent.mm",
-      "task_description": "打开指定联系人的聊天，逐页核对截图中的消息。",
-      "name": "",
+      "type": "gui_task",
+      "task_description": "打开微信",
+      "on_error": "stop",
+      "name": ""
+    },
+    {
+      "id": 2,
+      "type": "gui_task",
+      "task_description": "搜索${context.contact_name}，进入聊天界面",
       "on_error": "stop"
     },
     {
@@ -25,7 +29,7 @@
       "type": "loop",
       "max_times": 5,
       "break_if": {
-        "left": "${steps.2.output.structured_output.continue_history}",
+        "left": "${steps.2.output.structured_output.contains_today_chat}",
         "operator": "==",
         "right": false
       },
@@ -64,16 +68,19 @@
           "id": 3,
           "type": "if",
           "condition": {
-            "left": "${loop.last}:${steps.2.output.structured_output.continue_history}",
+            "left": "${steps.2.output.structured_output.contains_today_chat}",
             "operator": "==",
-            "right": "false:true"
+            "right": true
           },
           "then_steps": [
             {
               "id": 1,
               "type": "gui_action",
-              "action": "swipe",
-              "direction": "down"
+              "action": "swipe_with_coords",
+              "start_x": 540,
+              "start_y": 800,
+              "end_x": 540,
+              "end_y": 2100
             },
             {
               "id": 2,

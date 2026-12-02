@@ -313,12 +313,12 @@ internal class MikaScreenPort(
         run.workflow?.observedImage(workflowJpeg(frame))
     }
 
-    internal suspend fun standaloneScreenshot(): Triple<ByteArray, Int, Int> {
+    internal suspend fun standaloneScreenshot(): Pair<ByteArray, ScreenSnapshot> {
         repeat(3) {
             val frame = readFrame()
             check(!frame.screen.protected) { "目标窗口受保护" }
             val jpeg = workflowJpeg(frame)
-            if (jpeg != null) return Triple(jpeg, frame.screen.width, frame.screen.height)
+            if (jpeg != null) return jpeg to frame.screen
             delay(150)
         }
         error("无法取得当前目标窗口的截图")
@@ -327,10 +327,11 @@ internal class MikaScreenPort(
     internal suspend fun workflowSwipe(x1: Int, y1: Int, x2: Int, y2: Int): ActionResult =
         workflowSwipe(WorkflowSwipe(x1 to y1, x2 to y2))
 
-    internal suspend fun workflowSwipe(gesture: WorkflowSwipe): ActionResult {
+    internal suspend fun workflowSwipe(gesture: WorkflowSwipe, stockWechatHistory: Boolean = false): ActionResult {
         val before = readFrame()
         check(!before.screen.protected) { "目标窗口受保护" }
-        return service.mikaGesture(run, before.window, listOf(listOf(gesture.start, gesture.end)), gesture.durationMs).let { result ->
+        val actual = gesture.forViewport(before.screen.width, before.screen.height, stockWechatHistory)
+        return service.mikaGesture(run, before.window, listOf(listOf(actual.start, actual.end)), actual.durationMs).let { result ->
             if (result !is ActionResult.Ok) result else {
                 waitStable(1500)
                 result.copy(changed = !sameObservation(before, readFrame()))

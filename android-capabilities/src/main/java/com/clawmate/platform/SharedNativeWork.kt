@@ -12,6 +12,7 @@ import com.clawmate.app.task.runner.WorkflowRunnerImpl
 import com.clawmate.app.task.runner.WorkflowRunResult
 import com.clawmate.app.task.runner.WorkflowModelTool
 import com.clawmate.platform.gui.GuiCollectionWorkflow
+import com.clawmate.platform.gui.XhsGuiWorkflow
 import com.clawmate.platform.display.agentDisplayMetrics
 import com.clawmate.platform.display.detailedAgentDisplayMetrics
 import kotlinx.coroutines.runBlocking
@@ -45,9 +46,10 @@ object SharedNativeWork {
         val parsed = WorkflowJsonParser.parse(raw) as? WorkflowJsonParser.Result.Ok
             ?: error("无法解析工作流")
         val session = guiTask as? com.clawmate.platform.gui.MikaWorkflowSession
+        session?.bindNamedConversation(parsed.definition)
         val collection = session?.collection
-        if (collection != null && parsed.definition.steps.any { it.type == GuiCollectionWorkflow.TYPE &&
-                (it.action == "xhs_public_notes" || it.action?.startsWith("weibo_") == true) }) {
+        if (collection != null && (XhsGuiWorkflow.matches(parsed.definition) || parsed.definition.steps.any { it.type == GuiCollectionWorkflow.TYPE &&
+                (it.action == XhsGuiWorkflow.ACTION || it.action?.startsWith("weibo_") == true) })) {
             return@runBlocking collection.results.receipt(session.runPublic(parsed.definition))
         }
         if (collection == null && GuiCollectionWorkflow.containsNode(parsed.definition.steps)) {

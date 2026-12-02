@@ -1,6 +1,10 @@
 package com.clawmate.platform.gui
 
+import com.clawmate.app.task.runner.RunStatus
+import com.clawmate.app.task.runner.StepResult
+import com.wangzan101.mika.core.uistate.ScreenSnapshot
 import com.wangzan101.mika.core.uistate.UiElement
+import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -8,6 +12,33 @@ import java.time.ZonedDateTime
 
 /** Compare the source's event date with the local day selected when the batch started. */
 internal class DailyReview(val day: LocalDate, val zone: ZoneId, val task: String) {
+    private val screenshotRows = mutableMapOf<String, List<String>>()
+
+    fun observeScreenshot(path: String, screen: ScreenSnapshot, observed: ZonedDateTime = now()) {
+        if (!screen.hasWindow || screen.protected || screen.changedDuringRead || screen.elements.any { it.secret }) return
+        val account = AccountCollectionPage.entries.firstOrNull { it.pkg == screen.packageName }
+        val rows = if (account == AccountCollectionPage.BILI || account == AccountCollectionPage.XHS) {
+            if (!account.onList(screen, emptyList())) return
+            page(screen.elements, account.records(screen, emptyList()).toSet(), observed)
+        } else {
+            val headings = when (screen.packageName) {
+                "com.eg.android.AlipayGphone" -> setOf("账单")
+                "ctrip.android.view", "com.dianping.v1", "com.sankuai.meituan", "me.ele" -> setOf("我的订单", "全部订单", "订单")
+                "com.tencent.qqlive" -> setOf("观看历史", "历史记录")
+                else -> return
+            }
+            if (screen.elements.none { !it.editable && !it.hint && it.bounds[1] < 235 && it.name.trim() in headings }) return
+            page(screen.elements, null, observed)
+        }
+        if (rows.isNotEmpty()) screenshotRows[path] = rows
+    }
+
+    fun confirmedScreenshotRows(steps: List<StepResult>): List<String> = steps.flatMap { step ->
+        val output = step.output
+        if (step.type == "tool" && step.status == RunStatus.SUCCESS && output?.get("tool_name") == JsonPrimitive("vlm_qa") &&
+            output["mode"] == JsonPrimitive("summary")) screenshotRows[(output["image"] as? JsonPrimitive)?.content].orEmpty()
+        else emptyList()
+    }.distinct()
     private val date = Regex("""(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?""")
     private val clock = Regex("""(?:凌晨|早上|上午|中午|下午|晚上)?\s*(?:[01]?\d|2[0-3])[:：][0-5]\d(?::[0-5]\d)?""")
     private val elapsed = Regex("""(\d{1,3})\s*(分钟|小时)前""")

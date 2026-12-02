@@ -2,7 +2,6 @@ import { AUTO_SYNC_AFTER_BATCH_TASKS } from '../../config/TaskExecutionConfig';
 import Bridge from '@arkui-x.bridge';
 import { SettingsStore } from '../../platform/SettingsStore';
 import { taskServiceLabel, taskStatusLabel } from '../../platform/TaskServices';
-import { WorkflowVlm } from '../../platform/WorkflowVlm';
 import { AppTheme } from '../../utils/AppTheme';
 import { FrostedPage } from '../../components/FrostedPage';
 import { common } from '@kit.AbilityKit';
@@ -70,7 +69,7 @@ interface FlowRenderItem {
 
 const NODE_TEMPLATES: WorkflowNodeTemplate[] = [
   { key: 'open_app', label: '打开应用', shortLabel: '打开', group: '智能 GUI', accentColor: '#276EF1', backgroundColor: '#EAF2FF' },
-  { key: 'gui_task', label: 'GUI 任务', shortLabel: '模型读屏', group: '智能 GUI', accentColor: '#276EF1', backgroundColor: '#EAF2FF' },
+  { key: 'gui_task', label: 'GUI 任务', shortLabel: '操作', group: '智能 GUI', accentColor: '#276EF1', backgroundColor: '#EAF2FF' },
   { key: 'shot_summary', label: '截图 + Summary', shortLabel: '采集', group: '采集整理', accentColor: '#148F73', backgroundColor: '#EAF8F3' },
   { key: 'if', label: 'If 条件', shortLabel: '条件', group: '控制流', accentColor: '#7C4DFF', backgroundColor: '#F0EAFF' },
   { key: 'for_loop', label: 'For 循环', shortLabel: '循环', group: '控制流', accentColor: '#7C4DFF', backgroundColor: '#F0EAFF' },
@@ -192,6 +191,7 @@ export struct TaskPage {
   @State private collectionPageLimit: number = 1;
   @State private collectionDirection: string = 'down';
   @State private collectionApps: CollectionAppChoice[] = [];
+  @State private expandedCollectionPath: string = '';
   @StorageLink('androidCollectedResultsReady') private androidCollectedResultsReady: boolean = false;
   @State private batchStopRequested: boolean = false;
   @State batchRunStatusText: string = '';
@@ -700,6 +700,7 @@ export struct TaskPage {
 
   private openWorkflowEditor(rawJson: string, mode: string, sceneId: number): void {
     try {
+      this.expandedCollectionPath = '';
       this.editorText = rawJson;
       this.editorWorkflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
       this.editorContextText = this.contextToText(this.editorWorkflow.context);
@@ -1376,8 +1377,12 @@ export struct TaskPage {
     if (!step) {
       return false;
     }
-    step.name = this.nodeNameDraft;
-    step.on_error = this.nodeOnErrorDraft.length > 0 ? this.nodeOnErrorDraft : 'stop';
+    if (this.nodeNameDraft !== (step.name || '')) {
+      step.name = this.nodeNameDraft;
+    }
+    if (this.nodeOnErrorDraft !== (step.on_error || 'stop')) {
+      step.on_error = this.nodeOnErrorDraft || 'stop';
+    }
 
     if (this.isShotSummaryPairPath(path)) {
       step.file_name = this.actionFileNameDraft;
@@ -1954,10 +1959,10 @@ export struct TaskPage {
 
   private createTemplateStep(templateKey: string, id: number, imageVariable: string): WorkflowStep {
     if (templateKey === 'open_app') {
-      return { id: id, type: 'gui_task', action: 'collection_open_app', on_error: 'stop' };
+      return { id: id, type: 'gui_task', task_description: '打开目标应用', on_error: 'stop' };
     }
     if (templateKey === 'gui_task') {
-      return { id: id, type: 'gui_task', action: 'collection_model_read', task_description: '', page_limit: 3, on_error: 'stop' };
+      return { id: id, type: 'gui_task', task_description: '描述需要智能体完成的界面操作', on_error: 'stop' };
     }
     if (templateKey === 'screenshot') {
       return { id: id, type: 'gui_action', action: 'screenshot', file_name: 'screen_' + id + '.jpg' };
@@ -2354,6 +2359,12 @@ export struct TaskPage {
       step.task_description = value;
     } else if (field === 'ready_text') {
       step.ready_text = value;
+    } else if (field === 'route') {
+      step.route = value.length > 0 ? value.split('→') : [];
+    } else if (field === 'target_id') {
+      step.target_id = value;
+    } else if (field === 'ready_id') {
+      step.ready_id = value;
     } else if (field === 'target_text') {
       step.target_text = value.trim() || undefined;
     } else if (field === 'file_name') {
@@ -2662,9 +2673,10 @@ export struct TaskPage {
 
   private nodeLabel(step: WorkflowStep, path: string): string {
     if (step.type === 'gui_task' && step.action === 'collection_open_app') { return '打开应用'; }
-    if (step.type === 'gui_task' && step.action === 'collection_model_read') { return 'GUI 任务 · 模型读屏'; }
+    if (step.type === 'gui_task' && step.action === 'collection_model_read') { return 'GUI 任务'; }
     if (step.type === 'android_accessibility') {
-      if (step.action === 'collection_open_app') { return '打开采集应用'; }
+      if (step.action === 'collection_open_app') { return '打开应用'; }
+      if (step.action === 'collection_navigate') { return '进入页面'; }
       if (step.action === 'collection_read_pages') { return '读取页面'; }
       if (step.action === 'collection_preview') { return '保存采集'; }
       if (step.action === 'weibo_open_board') { return '打开微博榜单'; }
@@ -2710,8 +2722,13 @@ export struct TaskPage {
     return step.type;
   }
 
+  private collectionAppName(pkg: string): string {
+    let app = this.collectionApps.find((item: CollectionAppChoice) => item.packageName === pkg);
+    return app?.label || pkg;
+  }
+
   private nodeSummary(step: WorkflowStep, path: string): string {
-    if (step.type === 'gui_task' && step.action === 'collection_open_app') { return step.package_name || '选择目标应用'; }
+    if (step.action === 'collection_open_app') { return this.collectionAppName(step.package_name || '') || '选择应用'; }
     if (step.type === 'gui_task' && step.action === 'collection_model_read') { return step.task_description || '填写采集提示词'; }
     if (step.type === 'android_accessibility') {
       if (step.action === 'collection_preview') { return '将采集结果写入本机记录'; }
@@ -2720,7 +2737,7 @@ export struct TaskPage {
       if (step.action === 'weibo_preview') { return '将榜单写入本机记录'; }
       if (step.action === 'xhs_public_notes') { return '模型选择读取、翻页或结束'; }
       if (step.action === 'weibo_read_hot') { return step.item_limit ? '最多 ' + String(step.item_limit) + ' 条' : '逐页读取公开热搜主榜'; }
-      if (step.action === 'collection_open_app') { return step.package_name || '选择目标应用'; }
+      if (step.action === 'collection_navigate') { return step.target_text || step.target_id || '选择入口'; }
       if (step.action === 'collection_read_pages') { return '最多 ' + String(step.page_limit ?? 1) + ' 页'; }
       return '检查无障碍节点';
     }
@@ -2988,7 +3005,8 @@ export struct TaskPage {
           .fontColor(AppTheme.text('#6F7584'))
       }
       .width('100%')
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+      Scroll() {
+        Row() {
           ForEach(NODE_TEMPLATES, (item: WorkflowNodeTemplate) => {
             Column() {
               Text(item.shortLabel)
@@ -3002,17 +3020,21 @@ export struct TaskPage {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
-            .width('31%')
+            .width(82)
             .height(58)
             .justifyContent(FlexAlign.Center)
             .backgroundColor(AppTheme.background(item.backgroundColor))
             .borderRadius(10)
             .border({ width: 1, color: AppTheme.border('#FFFFFF') })
-            .margin({ bottom: 8 })
+            .margin({ right: 10 })
             .onClick(() => { this.insertTemplateAfterSelection(item.key); })
           }, (item: WorkflowNodeTemplate) => item.key)
+        }
       }
       .width('100%')
+      .height(68)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
       .margin({ top: 12 })
     }
     .width('100%')
@@ -3484,11 +3506,11 @@ export struct TaskPage {
   @Builder CollectionActionEditor() {
     Column({ space: 8 }) {
       if (this.selectedStepAction() === 'collection_open_app') {
-        this.FieldLabel('目标应用')
+        this.FieldLabel('应用名称')
         if (this.collectionApps.length > 0) {
           Select(this.collectionApps.map((app: CollectionAppChoice): SelectOption =>
             ({ value: app.label + ' · ' + app.packageName })))
-            .value(this.selectedStep()?.package_name || '选择已安装的应用')
+            .value(this.collectionAppName(this.selectedStep()?.package_name || '') || '选择已安装的应用')
             .onSelect((index: number) => {
               if (this.collectionApps[index] !== undefined && this.selectedStepAction() === 'collection_open_app') {
                 this.updateSelectedStringField('package_name', this.collectionApps[index].packageName);
@@ -3498,17 +3520,35 @@ export struct TaskPage {
           Button(this.selectedStep()?.package_name || '加载已安装的应用').fontSize(12)
             .onClick(() => { this.chooseCollectionApp(); })
         }
-        this.FieldLabel('虚拟屏入口路径')
-        TextInput({ placeholder: '例如 我的 → 订单', text: this.selectedStep()?.task_description || '' })
-          .maxLength(180).backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
-        this.FieldLabel('到达页面的标志文字')
-        TextInput({ placeholder: '例如 订单明细', text: this.selectedStep()?.ready_text || '' })
-          .maxLength(100).backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('ready_text', value); })
+        this.CollectionOptionsToggle()
+        if (this.expandedCollectionPath === this.selectedPath) {
+          this.FieldLabel('入口路径')
+          if (this.selectedStep()?.route !== undefined) {
+            TextInput({ placeholder: '我的→订单', text: this.selectedStep()?.route?.join('→') || '' })
+              .backgroundColor(AppTheme.inputBackground())
+              .onChange((value: string) => { this.updateSelectedStringField('route', value); })
+          } else {
+            TextInput({ placeholder: '例如 我的 → 订单', text: this.selectedStep()?.task_description || '' })
+              .maxLength(180).backgroundColor(AppTheme.inputBackground())
+              .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
+          }
+          this.CollectionReadyFields()
+        }
+      } else if (this.selectedStepAction() === 'collection_navigate') {
+        this.FieldLabel('入口文字')
+        TextInput({ placeholder: '例如 我的订单', text: this.selectedStep()?.target_text || '' })
+          .backgroundColor(AppTheme.inputBackground())
+          .onChange((value: string) => { this.updateSelectedStringField('target_text', value); })
+        this.CollectionOptionsToggle()
+        if (this.expandedCollectionPath === this.selectedPath) {
+          this.FieldLabel('入口控件 ID')
+          TextInput({ text: this.selectedStep()?.target_id || '' }).backgroundColor(AppTheme.inputBackground())
+            .onChange((value: string) => { this.updateSelectedStringField('target_id', value); })
+          this.CollectionReadyFields()
+        }
       } else if (this.selectedStepAction() === 'collection_model_read' || this.selectedStepAction() === 'collection_read_pages') {
         if (this.selectedStepAction() === 'collection_model_read') {
-          this.FieldLabel('采集提示词（Prompt）')
+          this.FieldLabel('GUI 任务描述')
           TextArea({ placeholder: '例如：逐页提取可见笔记标题，读够 5 条就结束', text: this.selectedStep()?.task_description || '' })
             .fontColor($r('app.color.ui_text_primary')).backgroundColor(AppTheme.inputBackground())
             .width('100%').height(108).maxLength(1000).borderRadius(8).padding(10)
@@ -3601,11 +3641,28 @@ export struct TaskPage {
         }
         Text('整榜会自动翻页。保存标题、采集日期、可核对的名次和热度。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
       } else {
-        Text('此节点使用微博的固定操作。可在节点之间插入等待。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
+        Text(this.nodeSummary(this.selectedStep()!, this.selectedPath)).fontSize(11).fontColor(AppTheme.text('#6F7584'))
       }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder CollectionOptionsToggle() {
+    Button(this.expandedCollectionPath === this.selectedPath ? '收起安卓参数' : '展开安卓参数').fontSize(12)
+      .onClick(() => {
+        this.expandedCollectionPath = this.expandedCollectionPath === this.selectedPath ? '' : this.selectedPath;
+      })
+  }
+
+  @Builder CollectionReadyFields() {
+    this.FieldLabel('到达页面的标志文字')
+    TextInput({ placeholder: '例如 订单明细', text: this.selectedStep()?.ready_text || '' })
+      .backgroundColor(AppTheme.inputBackground())
+      .onChange((value: string) => { this.updateSelectedStringField('ready_text', value); })
+    this.FieldLabel('到达页面的控件 ID')
+    TextInput({ text: this.selectedStep()?.ready_id || '' }).backgroundColor(AppTheme.inputBackground())
+      .onChange((value: string) => { this.updateSelectedStringField('ready_id', value); })
   }
 
   @Builder GuiTaskEditor() {
@@ -3761,13 +3818,6 @@ export struct TaskPage {
     .width('100%')
   }
 
-  private async pickAndroidWorkflowImage(): Promise<void> {
-    let selected = this.selectedPath; let task = this.editingTaskId;
-    try {
-      let path = await WorkflowVlm.pickImage(this.filesDir, (): boolean => !this.editorOpen || this.selectedPath !== selected || this.editingTaskId !== task);
-      if (path.length > 0 && this.editorOpen && this.selectedPath === selected && this.editingTaskId === task) { this.updateSelectedToolInput('image', path); }
-    } catch (error) { showToastSafely((error as Error).message); }
-  }
   @Builder ToolEditor() {
     Column() {
       this.TextField('工具名', 'vlm_qa', this.selectedStringField('tool_name'), 'tool_name')
@@ -3781,9 +3831,7 @@ export struct TaskPage {
         })
       }.width('100%')
       Column() {
-        this.FieldLabel('图片引用（Android 使用本机图片）')
-        Button('选择本机图片').fontSize(12).onClick(() => { this.pickAndroidWorkflowImage(); })
-        Text('采集时自动将本次任务的截图交给已配置的 Decider。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
+        this.FieldLabel('图片变量')
         TextInput({ placeholder: '${steps.3.output.image_b64}', text: this.selectedToolInput('image') })
           .fontColor($r('app.color.ui_text_primary'))
           .placeholderColor($r('app.color.ui_text_placeholder'))
@@ -4036,7 +4084,9 @@ export struct TaskPage {
   private androidTaskService(task: WorkflowTask): string {
     try {
       const raw = WorkflowStorage.readTaskWorkflowJson(this.filesDir, task);
-      return raw.length <= 256000 ? taskServiceLabel(WorkflowStorage.validateWorkflowJson(raw).steps) : '检查任务配置';
+      if (raw.length > 256000) { return '检查任务配置'; }
+      let definition = WorkflowStorage.validateWorkflowJson(raw);
+      return taskServiceLabel(definition.steps, definition.defaults);
     } catch (error) { return '检查任务配置'; }
   }
 

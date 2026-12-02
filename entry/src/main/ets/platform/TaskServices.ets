@@ -1,6 +1,13 @@
-import { WorkflowStep } from '../utils/WorkflowTypes';
+import { WorkflowDefaults, WorkflowStep } from '../utils/WorkflowTypes';
 
 export const ANDROID_PC_TASK_PENDING: string = '电脑控制待接入 Android 设备桥接。可切换到「手机自己控制」运行本机工作流。';
+
+export function isPublicNotesGraph(steps: WorkflowStep[]): boolean {
+  return steps.length === 2 && steps[0]?.task_description === '打开小红书' &&
+    steps[1]?.task_description === '搜索「${context.keyword}」的公开笔记，选择「${context.category}」分类。${context.prompt}' &&
+    steps.every((step: WorkflowStep): boolean => step.type === 'gui_task' && (!step.on_error || step.on_error === 'stop') &&
+      Object.keys(step).every((key: string): boolean => ['id', 'type', 'name', 'on_error', 'task_description'].indexOf(key) >= 0));
+}
 
 export function taskStatusLabel(status: string): string {
   switch (status) {
@@ -14,7 +21,8 @@ export function taskStatusLabel(status: string): string {
 }
 
 /** Describes services a task may call, including steps inside conditions and loops. */
-export function taskServiceLabel(steps: WorkflowStep[]): string {
+export function taskServiceLabel(steps: WorkflowStep[], defaults?: WorkflowDefaults): string {
+  if (!defaults && isPublicNotesGraph(steps)) { return '公开笔记采集 · 按提示词选择本机或模型'; }
   let pending: WorkflowStep[][] = [steps];
   let mika = false;
   let needsDisplay = false;

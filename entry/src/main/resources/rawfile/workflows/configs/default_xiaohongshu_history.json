@@ -13,22 +13,33 @@
   "steps": [
     {
       "id": 1,
-      "type": "android_accessibility",
-      "action": "collection_open_app",
-      "package_name": "com.xingin.xhs",
-      "task_description": "请打开「我 → 浏览记录」。"
+      "type": "gui_task",
+      "task_description": "打开小红书",
+      "on_error": "stop",
+      "name": ""
     },
     {
       "id": 2,
-      "type": "android_accessibility",
-      "action": "collection_read_pages",
-      "page_limit": 3,
-      "direction": "down"
+      "type": "gui_task",
+      "task_description": "打开小红书，进入个人中心，打开浏览记录页面，查看浏览记录",
+      "on_error": "stop",
+      "name": ""
     },
     {
       "id": 3,
-      "type": "android_accessibility",
-      "action": "collection_preview"
+      "type": "gui_action",
+      "action": "screenshot",
+      "file_name": "xiaohongshu_history.jpg"
+    },
+    {
+      "id": 4,
+      "type": "tool",
+      "tool_name": "vlm_qa",
+      "inputs": {
+        "mode": "summary",
+        "image": "${steps.3.output.image_b64}",
+        "question": "帮我用一段话简要总结当前页面上的小红书浏览记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每条内容的主题、标题或账号信息）"
+      }
     }
   ],
   "context": {}

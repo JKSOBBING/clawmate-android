@@ -1,6 +1,13 @@
 package com.clawmate.platform.gui
 
+import com.clawmate.app.task.runner.RunStatus
+import com.clawmate.app.task.runner.StepResult
+import com.clawmate.app.task.runner.WorkflowRunResult
+import com.clawmate.app.task.runner.WorkflowSummaryEntry
+import com.wangzan101.mika.core.uistate.ScreenSnapshot
 import com.wangzan101.mika.core.uistate.UiElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -44,6 +51,30 @@ class DailyReviewTest {
         assertEquals(1, result.size)
         assertTrue(result.single().contains("订单甲"))
         assertFalse(result.single().contains("订单乙"))
+    }
+
+    @Test fun screenshotDailyReviewRequiresTheDatedPageAndASuccessfulReadOfThatImage() {
+        val elements = listOf(element("全部订单", 35), element("订单甲", 200, click = true, h = 95),
+            element("下单时间：今天 12:00", 230), element("订单乙", 310, click = true, h = 100), element("下单时间：昨天 14:20", 340))
+        val page = ScreenSnapshot("snap", "com.sankuai.meituan", elements, 1080, 1920)
+        day.observeScreenshot("orders.jpg", page, seen)
+        day.observeScreenshot("another-app.jpg", page.copy(packageName = "other.package"), seen)
+        day.observeScreenshot("start-page.jpg", page.copy(elements = elements.drop(1)), seen)
+        fun read(path: String, status: RunStatus = RunStatus.SUCCESS) = StepResult("4", "tool", status, "", output = buildJsonObject {
+            put("tool_name", "vlm_qa"); put("mode", "summary"); put("image", path)
+        })
+        val skipped = listOf(read("another-app.jpg"), read("start-page.jpg"), read("never-captured.jpg"), read("orders.jpg", RunStatus.FAILED))
+        assertTrue(day.confirmedScreenshotRows(skipped).isEmpty())
+        assertEquals(listOf("订单甲 · 下单时间：今天 12:00"), day.confirmedScreenshotRows(skipped + read("orders.jpg")))
+    }
+
+    @Test fun unreadableSummaryCannotPublishEarlierUnverifiedTextDuringDailyReview() {
+        val unchecked = WorkflowRunResult(RunStatus.FAILED, "读图失败", resultSummary = "昨日旧条目",
+            summaryEntries = listOf(WorkflowSummaryEntry(day.day.toString(), "昨日旧条目")))
+        val result = CollectionResults(day).receipt(unchecked)
+        assertEquals(RunStatus.FAILED, result.status)
+        assertEquals("读图失败", result.message)
+        assertTrue(result.resultSummary.isEmpty() && result.summaryEntries.isEmpty())
     }
 
     @Test fun aChatBubbleCannotSupplyItsOwnDate() {

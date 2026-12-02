@@ -39,10 +39,15 @@ internal object MikaAppRequest {
         "Gmail" to listOf("gmail"),
     )
 
+    private fun launchNames(pkg: String, label: String): List<String> {
+        if (pkg == "me.ele" && label == "淘宝闪购") return listOf(label, "饿了么")
+        return listOf(label) + aliases[label].orEmpty()
+    }
+
     fun target(goal: String, apps: List<Pair<String, String>>): String? {
         val text = goal.trim().removePrefix("@").trimStart()
         val prefix = launch.find(text)
-        val expanded = apps.flatMap { app -> (listOf(app.second) + aliases[app.second].orEmpty()).map { app.first to it } }
+        val expanded = apps.flatMap { (pkg, label) -> launchNames(pkg, label).map { pkg to it } }
         val matches = if (prefix != null) {
             val rest = text.substring(prefix.range.last + 1)
             expanded.filter { (_, name) -> name.isNotBlank() && startsWithLabel(rest, name) }
@@ -55,6 +60,14 @@ internal object MikaAppRequest {
 
     /** The chat shortcut requires a current launch request; mentions only help an already delegated phone task. */
     fun isLaunchRequest(goal: String): Boolean = launch.containsMatchIn(goal.trim().removePrefix("@").trimStart())
+
+    fun isStandaloneLaunch(goal: String, apps: List<Pair<String, String>>): Boolean {
+        val text = goal.trim().removePrefix("@").trimStart()
+        val prefix = launch.find(text) ?: return false
+        val name = text.substring(prefix.range.last + 1).trim().trimEnd('。', '.').trimEnd()
+        return apps.filter { (pkg, label) -> launchNames(pkg, label).any { it.equals(name, ignoreCase = true) }
+        }.map { it.first }.distinct().size == 1
+    }
 
     private fun startsWithLabel(rest: String, label: String): Boolean {
         if (!rest.startsWith(label, ignoreCase = true)) return false

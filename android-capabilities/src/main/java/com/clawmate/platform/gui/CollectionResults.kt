@@ -14,9 +14,9 @@ internal class CollectionResults(val review: DailyReview? = null) {
 
     fun receipt(result: com.clawmate.app.task.runner.WorkflowRunResult): com.clawmate.app.task.runner.WorkflowRunResult {
         val scope = review ?: return result
-        if (result.status != com.clawmate.app.task.runner.RunStatus.SUCCESS) return result
         val text = checkedLines.joinToString("\n")
         val message = when {
+            result.status != com.clawmate.app.task.runner.RunStatus.SUCCESS -> result.message
             text.isEmpty() -> "未读到可核实属于 " + scope.day + " 的条目，已跳过保存"
             newItems == 0 -> "当天条目均已采集，没有新增"
             else -> "已保存 " + scope.day + " 的新增条目，共 $newItems 条"

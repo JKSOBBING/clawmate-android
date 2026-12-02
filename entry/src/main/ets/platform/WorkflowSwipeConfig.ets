@@ -75,6 +75,19 @@ export class WorkflowSwipeConfig {
     return value !== undefined && Number.isInteger(value) && value >= min && value <= max;
   }
 
+  // Only generated coordinates may be discarded when replacing a stock chat swipe.
+  static hasEditedChatSwipe(step?: WorkflowStep): boolean {
+    if (step?.action !== 'swipe' || step.swipe_basis === undefined) { return false; }
+    const match = /^v1:(\d+)x(\d+)@(\d+):chat:(up|down)$/.exec(step.swipe_basis);
+    if (!match) { return true; }
+    const expected: WorkflowStep = { id: step.id, type: 'gui_action', action: 'swipe', direction: step.direction };
+    WorkflowSwipeConfig.prepareStep(expected,
+      { width: Number(match[1]), height: Number(match[2]), densityDpi: Number(match[3]) }, true);
+    return step.swipe_basis !== expected.swipe_basis || step.start_x !== expected.start_x ||
+      step.end_x !== expected.end_x || step.start_y !== expected.start_y || step.end_y !== expected.end_y ||
+      step.duration_ms !== expected.duration_ms;
+  }
+
   static templateSteps(steps: WorkflowStep[]): string {
     const copy = JSON.parse(JSON.stringify(steps)) as WorkflowStep[];
     WorkflowSwipeConfig.clearSavedValues(copy);

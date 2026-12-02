@@ -8,6 +8,7 @@ import { CollectionReminderService } from '../utils/CollectionReminderService';
 import { ensureCollectionAccess } from './CollectionAccess';
 import { WorkflowVlm, WorkflowVlmRequest } from './WorkflowVlm';
 import { WorkflowSwipeConfig } from './WorkflowSwipeConfig';
+import { isPublicNotesGraph } from './TaskServices';
 import { CloudChatCompletionOptions } from '../utils/CloudModelClient';
 
 interface GuiResult { summary: string; }
@@ -58,18 +59,28 @@ export class AndroidWorkflow {
       let guiConfig: CloudChatCompletionOptions | null = null;
       let definition = JSON.parse(raw) as WorkflowDefinition;
       let steps = definition.steps || [];
-      let wechatCapture = steps[0]?.package_name === 'com.tencent.mm' && /"time_context"\s*:\s*"capture_only"/.test(raw);
+      const opensWechat = steps[0]?.package_name === 'com.tencent.mm' ||
+        (steps[0]?.type === 'gui_task' && steps[0].task_description === '打开微信');
+      let wechatCapture = opensWechat && /"time_context"\s*:\s*"capture_only"/.test(raw);
       const template = task.id === 'default_weixin_today_chat' ? WorkflowStorage.defaultWeixinTodayWorkflow :
         task.id === 'default_weixin_chat' ? WorkflowStorage.defaultWeixinWorkflow : undefined;
-      const directChatCapture = wechatCapture && template !== undefined && String(definition.context?.['contact_name'] || '').trim().length > 0 &&
+      const directChatCapture = wechatCapture && template !== undefined &&
         WorkflowSwipeConfig.templateSteps(steps) === JSON.stringify((JSON.parse(template()) as WorkflowDefinition).steps);
+      if (directChatCapture) {
+        const contact = definition.context?.['contact_name'];
+        if (typeof contact !== 'string' || contact.trim().length === 0 || contact.trim().length > 120 ||
+          /[\r\n]/.test(contact) || contact.includes('${')) { throw new Error('请先填写本次采集的微信联系人'); }
+      }
       let localCollection = AndroidWorkflow.needsMika(steps) ||
         /"type"\s*:\s*"android_accessibility"|"action"\s*:\s*"collection_(open_app|navigate|read_pages|model_read|preview)"/.test(raw);
       if (localCollection) {
         await ensureCollectionAccess(cancellation, true);
         let destination = '';
-        if (steps[0]?.action === 'xhs_public_notes' &&
-          steps[0].task_description !== '采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。') {
+        const legacyPublicNotes = steps[0]?.action === 'xhs_public_notes';
+        const publicNotes = !definition.defaults && steps[0]?.task_description === '打开小红书' && isPublicNotesGraph(steps);
+        const prompt = legacyPublicNotes ? steps[0].task_description : definition.context?.['prompt'];
+        if ((legacyPublicNotes || publicNotes) && typeof prompt === 'string' && prompt.trim() !==
+          '采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。') {
           model = new WorkflowVlm(directChatCapture, localCollection);
           guiConfig = await model.prepareGui(authorize);
           destination = guiConfig.baseUrl + '（' + (guiConfig.model || '服务端默认 Decider') + '）';

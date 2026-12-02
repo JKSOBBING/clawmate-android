@@ -73,6 +73,7 @@ class FileWorkflowDailyLogSink(private val baseDir: File) : WorkflowDailyLogSink
 
 fun interface WorkflowGuiTask {
     fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {}
+    fun isStandaloneLaunch(goal: String): Boolean = false
     suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome
     suspend fun action(step: WorkflowStep): StepOutcome = StepOutcome.Unsupported("当前 GUI 端口未实现独立动作")
 }
@@ -119,6 +120,7 @@ class WorkflowRunnerImpl(
         val context: JsonObject,
         val defaults: JsonObject,
         val openingStep: WorkflowStep?,
+        val hasFollowingGui: Boolean,
         val purpose: String,
         val results: MutableList<StepResult> = mutableListOf(),
         var stepOutputs: MutableMap<String, JsonObject> = mutableMapOf(),
@@ -204,9 +206,8 @@ class WorkflowRunnerImpl(
                 scope = this, context = definition.context,
                 purpose = definition.metadata?.description.orEmpty().trim().take(300),
                 defaults = definition.defaults.toJson(),
-                openingStep = definition.steps.firstOrNull()?.takeIf {
-                    it.id == "1" && it.type == "gui_task" && definition.steps.drop(1).any(::containsGuiTask)
-                },
+                openingStep = definition.steps.firstOrNull()?.takeIf { it.id == "1" && it.type == "gui_task" },
+                hasFollowingGui = definition.steps.drop(1).any(::containsGuiTask),
             )
             executeSteps(session, definition.steps, deadline)
             finishHistoryReads(session, 0)
@@ -350,7 +351,8 @@ class WorkflowRunnerImpl(
         }.trim()
         if (goal.length !in 1..1000 || goal.contains("\${")) return StepOutcome.Failure("GUI 任务描述为空、过长或含未解析变量")
         if (step.maxSteps != null && step.maxSteps !in 1..Int.MAX_VALUE.toLong()) return StepOutcome.Failure("max_steps 必须为正整数")
-        val openOnly = step === session.openingStep
+        val openOnly = step === session.openingStep && (session.hasFollowingGui ||
+            boolOf(step.raw["extract_result"]) != true && port.isStandaloneLaunch(goal))
         val captureDay = runDateProvider()
         val result = try {
             withTimeout(((deadline - nowNanos()) / 1_000_000L).coerceAtLeast(1)) { port.execute(step, goal, openOnly) }

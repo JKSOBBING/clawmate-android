@@ -1,6 +1,7 @@
 package com.clawmate.platform.gui
 
 import android.app.Activity
+import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
 import com.clawmate.app.task.runner.StepOutcome
 import com.clawmate.app.task.runner.WorkflowGuiTask
@@ -26,6 +27,17 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal fun requestedWechatConversation(definition: WorkflowDefinition): String? {
+    val open = definition.steps.firstOrNull()
+    val search = definition.steps.getOrNull(1)
+    if (open?.id != "1" || open.type != "gui_task" || open.action != null || open.taskDescription != "打开微信" ||
+        search?.id != "2" || search.type != "gui_task" || search.action != null ||
+        search.taskDescription != "搜索\${context.contact_name}，进入聊天界面") return null
+    val contact = (definition.context["contact_name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+    require(contact.length in 1..120 && '\n' !in contact && '\r' !in contact && "\${" !in contact) { "请先填写本次采集的微信联系人" }
+    return contact
+}
+
 /** One imported workflow owns its approved app and display until the last step or cancellation. */
 class MikaWorkflowSession(
     private val activity: Activity,
@@ -38,10 +50,16 @@ class MikaWorkflowSession(
     autoSave: Boolean = false,
     private val destination: String = "",
     reviewTask: String = "",
-    directChatCapture: Boolean = false,
+    private val directChatCapture: Boolean = false,
     internal val parallelHistory: Boolean = false,
     private val readChatDates: Boolean = parallelHistory,
 ) : WorkflowGuiTask, Closeable {
+    private var pendingChatNavigation: String? = null
+
+    internal fun bindNamedConversation(definition: WorkflowDefinition) {
+        pendingChatNavigation = requestedWechatConversation(definition)
+        collection?.chatTarget = WechatCaptureTarget(pendingChatNavigation)
+    }
     internal suspend fun routingModel(): ChatModel? {
         val mailbox = modelAccess ?: return null
         val client = collection?.http ?: return null
@@ -60,6 +78,9 @@ class MikaWorkflowSession(
     private var followedByGui = false
     internal var useExperience = true
         private set
+
+    override fun isStandaloneLaunch(goal: String): Boolean = MikaAppRequest.isStandaloneLaunch(goal,
+        GuiControlEntry.launchers(activity).map { it.activityInfo.packageName to it.loadLabel(activity.packageManager).toString() })
 
     override fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {
         this.useExperience = useExperience
@@ -160,7 +181,7 @@ class MikaWorkflowSession(
     internal suspend fun performAction(step: WorkflowStep, port: MikaScreenPort) = when (step.action) {
         "screenshot" -> {
             collection?.requireCapturePage(port)
-            val (jpeg, width, height) = port.standaloneScreenshot()
+            val (jpeg, screen) = port.standaloneScreenshot()
             val chatContext = collection?.chatFrameContext(port, jpeg, readChatDates)
             val requested = (step.raw["file_name"] as? JsonPrimitive)?.content ?: "screenshot.jpg"
             val stem = requested.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifEmpty { "screenshot" }
@@ -169,10 +190,11 @@ class MikaWorkflowSession(
                 images.begin(1)
                 images.observe(jpeg)
                 val path = images.publish(name).single()
+                collection?.results?.review?.observeScreenshot(path, screen)
                 buildJsonObject {
                     put("action", "screenshot"); put("display_id", displayId); put("package_name", packageName)
                     chatContext?.let { put("chat_frame_context", it) }
-                    put("file_name", name); put("width", width); put("height", height)
+                    put("file_name", name); put("width", screen.width); put("height", screen.height)
                     put("image_path", path); put("image_b64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
                     put("reused_screenshot", false); put("source_screenshot", "mika_window")
                     put("result_screenshot_path", path); put("result_screenshot_paths", buildJsonArray { add(JsonPrimitive(path)) })
@@ -182,7 +204,7 @@ class MikaWorkflowSession(
         "swipe", "swipe_with_coords" -> {
             val automatic = step.action == "swipe"
             val gesture = savedWorkflowSwipe(step.raw, automatic)
-            val result = port.workflowSwipe(gesture)
+            val result = port.workflowSwipe(gesture, stockWechatHistory = !automatic && directChatCapture && packageName == "com.tencent.mm")
             check(result is com.wangzan101.mika.core.uistate.ActionResult.Ok) { "滑动未完成: $result" }
             buildJsonObject {
                 put("action", step.action); put("display_id", displayId); put("package_name", packageName)
@@ -201,9 +223,15 @@ class MikaWorkflowSession(
                 val recorder = MikaRunStore(File(activity.filesDir, "mika-runs"))
                     .begin(runId, step.taskDescription.orEmpty(), "Decider", origin = "workflow")
                 try {
-                    WorkflowDeciderStep.run(runner, port, packageName, appName, step, recorder).also {
-                        recorder.close("success", "已将 GUI 步骤交回工作流")
-                    }
+                    val contact = pendingChatNavigation
+                    val output = if (contact != null && step.id == "2" && step.action == null) {
+                        pendingChatNavigation = null
+                        runner.openWechatConversation(port, packageName, appName, step, recorder, contact).also {
+                            if (directChatCapture) port.positionCollection(last = true)
+                        }
+                    } else WorkflowDeciderStep.run(runner, port, packageName, appName, step, recorder)
+                    recorder.close("success", "已将 GUI 步骤交回工作流")
+                    output
                 } catch (failure: Exception) {
                     val cancelled = failure is kotlinx.coroutines.CancellationException || failure is CollectionDeclined
                     recorder.close(if (cancelled) "cancelled" else "failed", if (cancelled) "工作流已停止" else "GUI 步骤未完成")

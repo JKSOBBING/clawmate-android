@@ -13,22 +13,33 @@
   "steps": [
     {
       "id": 1,
-      "type": "android_accessibility",
-      "action": "collection_open_app",
-      "package_name": "com.eg.android.AlipayGphone",
-      "task_description": "请打开「我的 → 账单」。"
+      "type": "gui_task",
+      "task_description": "打开支付宝",
+      "on_error": "stop",
+      "name": ""
     },
     {
       "id": 2,
-      "type": "android_accessibility",
-      "action": "collection_read_pages",
-      "page_limit": 3,
-      "direction": "down"
+      "type": "gui_task",
+      "task_description": "打开支付宝，点击底部“我的”图标，进入账单页面，查看当前界面账单信息",
+      "on_error": "stop",
+      "name": ""
     },
     {
       "id": 3,
-      "type": "android_accessibility",
-      "action": "collection_preview"
+      "type": "gui_action",
+      "action": "screenshot",
+      "file_name": "alipay_bill.jpg"
+    },
+    {
+      "id": 4,
+      "type": "tool",
+      "tool_name": "vlm_qa",
+      "inputs": {
+        "mode": "summary",
+        "image": "${steps.3.output.image_b64}",
+        "question": "帮我用一段话简要总结当前页面上的支付宝账单信息（不要使用markdown格式，也不要分点，尽量按照账单出现顺序描述每一条记录的类型、对象、金额和时间）"
+      }
     }
   ],
   "context": {}

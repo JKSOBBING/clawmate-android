@@ -195,6 +195,20 @@ class CollectionTaskDeviceTest {
                 if (poll.getString("status") == "done") {
                     val result = JSONObject(poll.getString("result"))
                     assertEquals(result.optString("message"), if (cancelPreview) "cancelled" else "success", result.getString("status"))
+                    if (template == "default_xhs_public_notes") {
+                        val steps = result.getJSONArray("steps")
+                        assertEquals(2, steps.length())
+                        val open = steps.getJSONObject(0)
+                        val collect = steps.getJSONObject(1)
+                        assertEquals("1", open.getString("id"))
+                        assertEquals("gui_task", open.getString("type"))
+                        assertEquals("success", open.getString("status"))
+                        assertEquals("com.xingin.xhs", open.getJSONObject("output").getString("package"))
+                        assertEquals("2", collect.getString("id"))
+                        assertEquals(result.getString("status"), collect.getString("status"))
+                        assertEquals(open.getJSONObject("output").getInt("display_id"), collect.getJSONObject("output").getInt("display_id"))
+                        assertEquals(0, result.getInt("collectionModelRequests"))
+                    }
                     assertEquals(!autoSave, sawPreview)
                     if (autoSave) assertTrue(size() in before..before+1)
                     else assertEquals(before + if (cancelPreview) 0 else 1, size())
@@ -205,8 +219,14 @@ class CollectionTaskDeviceTest {
                 }
                 assertEquals("running", poll.getString("status"))
                 val save = node("保存到本机")
-                if (save != null) {
+                if (save != null && !sawPreview) {
                     assertFalse("Unexpected per-task confirmation in daily review", autoSave)
+                    if (template == "default_xhs_public_notes") {
+                        assertEquals("A preview must not write before the user confirms", before, size())
+                        val keyword = JSONObject(raw).getJSONObject("context").getString("keyword")
+                        assertNotNull(node("小红书公开笔记 · $keyword · 采集预览"))
+                        assertNotNull(node("取消"))
+                    }
                     sawPreview = true
                     val button = if (cancelPreview) node("取消") else save
                     assertTrue(button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)

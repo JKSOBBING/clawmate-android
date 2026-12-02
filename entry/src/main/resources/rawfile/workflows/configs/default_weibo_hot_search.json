@@ -1,12 +1,49 @@
 {
   "metadata": {
-    "name": "android-weibo-hot-search",
-    "description": "读取微博热搜"
+    "name": "basic-gui-task",
+    "description": "查看微博热搜中排名第一的新闻。"
+  },
+  "defaults": {
+    "device": "Harmony",
+    "use_qwen3": true,
+    "use_e2e": true,
+    "use_experience": false,
+    "accept_planner_changes": false
   },
   "steps": [
-    { "id": 1, "type": "android_accessibility", "action": "weibo_open_board" },
-    { "id": 2, "type": "android_accessibility", "action": "weibo_select_hot" },
-    { "id": 3, "type": "android_accessibility", "action": "weibo_read_hot", "item_limit": 0 },
-    { "id": 4, "type": "android_accessibility", "action": "weibo_preview" }
+    {
+      "id": 1,
+      "type": "gui_task",
+      "task_description": "打开微博",
+      "on_error": "stop"
+    },
+    {
+      "id": 2,
+      "type": "gui_task",
+      "task_description": "点击App底部的发现图标，再点击“更多热搜”的文字按钮。",
+      "on_error": "stop"
+    },
+    {
+      "id": 3,
+      "type": "gui_task",
+      "task_description": "查看第一条微博热搜，注意不是置顶的那条微博热搜，而是左侧数字是1的那条微博热搜",
+      "on_error": "stop"
+    },
+    {
+      "id": 4,
+      "type": "gui_action",
+      "action": "screenshot",
+      "file_name": "vlm_input.jpg"
+    },
+    {
+      "id": 5,
+      "type": "tool",
+      "tool_name": "vlm_qa",
+      "inputs": {
+        "mode": "summary",
+        "image": "${steps.4.output.image_b64}",
+        "question": "帮我总结当前界面上新闻的内容。"
+      }
+    }
   ]
 }

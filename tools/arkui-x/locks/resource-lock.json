@@ -351,8 +351,8 @@
     },
     {
       "path": "entry/src/main/resources/rawfile/workflows/configs/default_weibo_hot_search.json",
-      "gitBlob": "00f1ba4c5cbde066130c4eaf9bc3d18fe6f0d4bd",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
+      "gitBlob": "dbc5bded7481a8cb841bf04b302f93e921fbd1e6",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab"
     },
     {
       "path": "entry/src/main/resources/rawfile/workflows/configs/default_weixin_chat.json",

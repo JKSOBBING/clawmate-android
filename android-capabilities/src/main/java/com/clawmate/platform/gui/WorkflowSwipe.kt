@@ -6,6 +6,16 @@ import kotlinx.serialization.json.intOrNull
 
 internal data class WorkflowSwipe(val start: Pair<Int, Int>, val end: Pair<Int, Int>, val durationMs: Long = 450)
 
+/** Keep authored pixels when possible; only the bundled WeChat history gesture has a known portable equivalent. */
+internal fun WorkflowSwipe.forViewport(width: Int, height: Int, stockWechatHistory: Boolean): WorkflowSwipe {
+    if (!stockWechatHistory || start != (540 to 800) || end != (540 to 2100) || width > 540 && height > 2100) return this
+    require(width > 1 && height > 1) { "微信虚拟屏尺寸无效" }
+    val top = height * WECHAT_CHAT_BODY_TOP / 999
+    val bottom = height * 915 / 999
+    val overlap = (bottom - top) / 4
+    return copy(start = width / 2 to top + overlap, end = width / 2 to bottom - 1 - overlap)
+}
+
 internal fun savedWorkflowSwipe(raw: JsonObject, automatic: Boolean): WorkflowSwipe {
     if (automatic) {
         val direction = (raw["direction"] as? JsonPrimitive)?.content?.trim()?.lowercase()

@@ -47,6 +47,9 @@ export interface WorkflowStep {
   action?: string;
   item_limit?: number;
   page_limit?: number;
+  route?: string[];
+  target_id?: string;
+  ready_id?: string;
   ready_text?: string;
   target_text?: string;
   duration_ms?: number;

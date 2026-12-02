@@ -7,8 +7,6 @@ import { AppLogger } from './AppLogger';
 import { parseJsonCompat, stringifyJsonCompat } from './JsonCompat';
 import { decodeUtf8Compat, encodeUtf8Compat } from './TextEncodingCompat';
 import {
-  WorkflowCondition,
-  WorkflowDefaults,
   WorkflowDefinition,
   WorkflowFileStats,
   WorkflowJsonMap,
@@ -54,6 +52,25 @@ export class SystemResourceManagerReader implements RawWorkflowResourceReader {
 }
 
 type DefaultWorkflowInstallFailureHandler = (rawFilePath: string, cause: Error) => void;
+
+interface LegacyCollectionRoute {
+  id: string;
+  packageName: string;
+  instruction: string;
+  pages: number;
+}
+
+// Exact defaults distributed before the common Harmony graphs.
+const LEGACY_COLLECTION_ROUTES: LegacyCollectionRoute[] = [
+  { id: 'default_alipay_bill', packageName: 'com.eg.android.AlipayGphone', instruction: '请打开「我的 → 账单」。', pages: 3 },
+  { id: 'default_bilibili_history', packageName: 'tv.danmaku.bili', instruction: '请打开「我的 → 历史记录」。', pages: 3 },
+  { id: 'default_ctrip_order', packageName: 'ctrip.android.view', instruction: '请打开「我的 → 待付款 → 全部」。', pages: 3 },
+  { id: 'default_dianping_order', packageName: 'com.dianping.v1', instruction: '请打开「我的 → 我的订单」。', pages: 3 },
+  { id: 'default_ele_order', packageName: 'me.ele', instruction: '请打开「我的 → 全部」。', pages: 7 },
+  { id: 'default_meituan_order', packageName: 'com.sankuai.meituan', instruction: '请打开「我的 → 全部订单」。', pages: 3 },
+  { id: 'default_tencent_video_history', packageName: 'com.tencent.qqlive', instruction: '请在个人中心打开「观看历史」。', pages: 3 },
+  { id: 'default_xiaohongshu_history', packageName: 'com.xingin.xhs', instruction: '请打开「我 → 浏览记录」。', pages: 3 }
+];
 
 const DEFAULT_WORKFLOW_CONFIGS: DefaultWorkflowConfig[] = [
   {
@@ -131,16 +148,6 @@ const DEFAULT_WORKFLOW_CONFIGS: DefaultWorkflowConfig[] = [
 ];
 
 const DEFAULT_WORKFLOW_JSON_CACHE: Record<string, string> = {};
-
-interface VlmJsonSchemaField {
-  type: string;
-  description: string;
-}
-
-interface WeixinTodayJsonSchema {
-  summary: VlmJsonSchemaField;
-  contains_today_chat: VlmJsonSchemaField;
-}
 
 interface DeletedDefaultTaskIndex {
   ids: string[];
@@ -588,7 +595,29 @@ export class WorkflowStorage {
       let defaultTask = defaultById[task.id];
       if (defaultTask) {
         storedDefaultIds[task.id] = true;
-        nextTasks.push(WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task));
+        const merged = WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);
+        if (task.configFileName) {
+          // Saving writes the config first. It can contain a newer edit even if the
+          // index already uses the current template or still lacks the modification flag.
+          try {
+            const file = WorkflowStorage.readText(WorkflowStorage.configPath(filesDir, task.configFileName));
+            if (file !== task.workflowJson) {
+              const upgraded = WorkflowStorage.migrateBundledWorkflow(task.id, file);
+              const candidate = upgraded || file;
+              const definition = WorkflowStorage.validateWorkflowJson(candidate, false);
+              const factory = WorkflowStorage.validateWorkflowJson(defaultTask.workflowJson, false);
+              const stock = WorkflowStorage.sameJsonValue(definition as Object, factory as Object);
+              if (upgraded && stock) {
+                // A stale factory file must never replace the updated index or its edits.
+                WorkflowStorage.writeConfig(filesDir, merged);
+              } else if (!task.isUserModified && !stock) {
+                merged.workflowJson = candidate;
+                merged.isUserModified = true;
+              }
+            }
+          } catch (error) { }
+        }
+        nextTasks.push(merged);
       } else if (WorkflowStorage.isCodeDefinedDefaultTaskId(task.id)) {
         continue;
       } else {
@@ -604,6 +633,18 @@ export class WorkflowStorage {
     return nextTasks;
   }
 
+  private static sameJsonValue(left: WorkflowJsonValue, right: WorkflowJsonValue): boolean {
+    if (left === right) { return true; }
+    if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object' ||
+      Array.isArray(left) !== Array.isArray(right)) { return false; }
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    const leftFields = left as WorkflowJsonMap;
+    const rightFields = right as WorkflowJsonMap;
+    return leftKeys.length === rightKeys.length && leftKeys.every((key: string): boolean =>
+      rightKeys.indexOf(key) >= 0 && WorkflowStorage.sameJsonValue(leftFields[key], rightFields[key]));
+  }
+
   private static syncTasksFromConfigFiles(filesDir: string, tasks: WorkflowTask[]): WorkflowTask[] {
     let synced: WorkflowTask[] = [];
     for (let i = 0; i < tasks.length; i++) {
@@ -617,7 +658,7 @@ export class WorkflowStorage {
       task.configFileName.length === 0;
     try {
       let currentJson = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
-      let rawJson = WorkflowStorage.migrateLegacyChatWorkflow(task.id, currentJson) || currentJson;
+      let rawJson = WorkflowStorage.migrateBundledWorkflow(task.id, currentJson) || currentJson;
       let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
       rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow);
       let title = usesIndex ? task.title : WorkflowStorage.titleForWorkflow(workflow);
@@ -759,22 +800,32 @@ export class WorkflowStorage {
   private static mergeStoredStateIntoDefaultTask(defaultTask: WorkflowTask, storedTask: WorkflowTask): WorkflowTask {
     let sceneId = storedTask.sceneId >= 0 ? storedTask.sceneId : defaultTask.sceneId;
     let userModified = storedTask.isUserModified === true;
-    let migratedChat = WorkflowStorage.migrateLegacyChatWorkflow(defaultTask.id, storedTask.workflowJson, userModified);
+    let migrated = WorkflowStorage.migrateBundledWorkflow(defaultTask.id, storedTask.workflowJson);
+    let workflowJson = migrated || (userModified ?
+      WorkflowStorage.nonEmptyOrDefault(storedTask.workflowJson, defaultTask.workflowJson) :
+      WorkflowStorage.defaultWithSavedSwipes(defaultTask.workflowJson, storedTask.workflowJson));
+    // Older indexes and tasks recovered from config files may lack the modification flag.
+    // Only recognized stock steps are eligible for replacement.
+    if (!userModified && !migrated &&
+      storedTask.workflowJson && storedTask.workflowJson !== workflowJson) {
+      try {
+        WorkflowStorage.validateWorkflowJson(storedTask.workflowJson, false);
+        workflowJson = storedTask.workflowJson;
+      } catch (error) { }
+    }
     return {
       id: defaultTask.id,
       sceneId: sceneId,
       icon: WorkflowStorage.nonEmptyOrDefault(storedTask.icon, WorkflowStorage.iconForScene(sceneId)),
       iconColor: WorkflowStorage.nonEmptyOrDefault(storedTask.iconColor, WorkflowStorage.colorForScene(sceneId)),
-      title: defaultTask.id === 'default_weibo_hot_search' && !userModified ? defaultTask.title :
-        defaultTask.id === 'default_weixin_chat' && storedTask.title === '收集指定微信用户近3页的聊天记录' &&
-          (!userModified || migratedChat.length > 0) ? defaultTask.title :
-        WorkflowStorage.nonEmptyOrDefault(storedTask.title, defaultTask.title),
-      source: defaultTask.id === 'default_weibo_hot_search' && !userModified ? defaultTask.source :
-        WorkflowStorage.nonEmptyOrDefault(storedTask.source, defaultTask.source),
+      title: migrated && ((defaultTask.id === 'default_weibo_hot_search' && storedTask.title === '读取微博热搜') ||
+        (defaultTask.id === 'default_weixin_chat' && storedTask.title === '收集指定微信用户近3页的聊天记录')) ?
+        defaultTask.title : WorkflowStorage.nonEmptyOrDefault(storedTask.title, defaultTask.title),
+      source: migrated && defaultTask.id === 'default_weibo_hot_search' && storedTask.source === 'android-weibo-hot-search' ?
+        defaultTask.source : WorkflowStorage.nonEmptyOrDefault(storedTask.source, defaultTask.source),
       enabled: storedTask.enabled === false ? false : storedTask.enabled === true ? true : defaultTask.enabled,
       configFileName: WorkflowStorage.nonEmptyOrDefault(storedTask.configFileName, defaultTask.configFileName),
-      workflowJson: migratedChat.length > 0 ? migratedChat : userModified ? WorkflowStorage.nonEmptyOrDefault(storedTask.workflowJson, defaultTask.workflowJson) :
-        WorkflowStorage.defaultWithSavedSwipes(defaultTask.workflowJson, storedTask.workflowJson),
+      workflowJson: workflowJson,
       lastStatus: WorkflowStorage.nonEmptyOrDefault(storedTask.lastStatus, defaultTask.lastStatus),
       lastRun: WorkflowStorage.nonEmptyOrDefault(storedTask.lastRun, defaultTask.lastRun),
       lastMessage: WorkflowStorage.nonEmptyOrDefault(storedTask.lastMessage, defaultTask.lastMessage),
@@ -1191,19 +1242,99 @@ export class WorkflowStorage {
   }
 
   private static androidWorkflowFallback(taskId: string): string {
-    if (taskId === 'default_alipay_bill') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看支付宝上的用户账单信息\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.eg.android.AlipayGphone\",\n      \"task_description\": \"请打开「我的 → 账单」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ],\n  \"context\": {}\n}"; }
-    if (taskId === 'default_ele_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看饿了么上的用户订单信息\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"me.ele\",\n      \"task_description\": \"请打开「我的 → 全部」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 7,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ],\n  \"context\": {}\n}"; }
-    if (taskId === 'default_bilibili_history') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看哔哩哔哩上的用户浏览记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"tv.danmaku.bili\",\n      \"task_description\": \"请打开「我的 → 历史记录」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ]\n}"; }
-    if (taskId === 'default_tencent_video_history') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看腾讯视频上的用户观看记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.tencent.qqlive\",\n      \"task_description\": \"请在个人中心打开「观看历史」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ],\n  \"context\": {}\n}"; }
-    if (taskId === 'default_weixin_chat') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"收集指定微信用户近5页的聊天记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.tencent.mm\",\n      \"task_description\": \"打开指定联系人的聊天，逐页核对截图中的消息。\",\n      \"name\": \"\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"loop\",\n      \"times\": 5,\n      \"steps\": [\n        {\n          \"id\": 1,\n          \"type\": \"gui_action\",\n          \"action\": \"screenshot\",\n          \"file_name\": \"chat_${loop.index}.jpg\"\n        },\n        {\n          \"id\": 2,\n          \"type\": \"tool\",\n          \"tool_name\": \"vlm_qa\",\n          \"inputs\": {\n            \"mode\": \"summary\",\n            \"image\": \"${steps.1.output.image_b64}\",\n            \"question\": \"【任务】\\n记录当前微信截图中的可见聊天内容。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\n按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n检查过程不要输出。\\n\\n【输出要求】\\n直接输出上述格式的纯文本聊天记录。\\n先输出会话类型、会话名称两行，再逐条输出消息记录，保留所有字段名。\\n记录完最后一个可见消息后立即停止，不输出额外解释或markdown代码块。\",\n            \"time_context\": \"capture_only\"\n          }\n        },\n        {\n          \"id\": 3,\n          \"type\": \"if\",\n          \"condition\": {\n            \"left\": \"${loop.last}\",\n            \"operator\": \"==\",\n            \"right\": false\n          },\n          \"then_steps\": [\n            {\n              \"id\": 1,\n              \"type\": \"gui_action\",\n              \"action\": \"swipe\",\n              \"direction\": \"down\"\n            },\n            {\n              \"id\": 2,\n              \"type\": \"gui_action\",\n              \"action\": \"sleep\",\n              \"seconds\": 1\n            }\n          ],\n          \"else_steps\": []\n        }\n      ],\n      \"name\": \"\",\n      \"on_error\": \"stop\"\n    }\n  ],\n  \"context\": {\n    \"contact_name\": \"\"\n  }\n}"; }
-    if (taskId === 'default_weixin_today_chat') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"收集指定微信用户的今天聊天记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.tencent.mm\",\n      \"task_description\": \"打开指定联系人的聊天，逐页核对截图中的消息。\",\n      \"name\": \"\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"loop\",\n      \"max_times\": 5,\n      \"break_if\": {\n        \"left\": \"${steps.2.output.structured_output.continue_history}\",\n        \"operator\": \"==\",\n        \"right\": false\n      },\n      \"steps\": [\n        {\n          \"id\": 1,\n          \"type\": \"gui_action\",\n          \"action\": \"screenshot\",\n          \"file_name\": \"chat_${loop.index}.jpg\",\n          \"name\": \"\",\n          \"on_error\": \"stop\"\n        },\n        {\n          \"id\": 2,\n          \"type\": \"tool\",\n          \"tool_name\": \"vlm_qa\",\n          \"inputs\": {\n            \"mode\": \"summary\",\n            \"image\": \"${steps.1.output.image_b64}\",\n            \"question\": \"【任务】\\n记录当前微信截图中的可见聊天内容，并判断当前页是否符合今天聊天的采集条件。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\nsummary按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【今日聊天判断】\\n只检查整张截图中微信自动显示的居中时间分隔标签。聊天气泡中的内容、会话名称、成员昵称、状态栏和提示词中的日期均不参与判断。\\n\\n按顺序判断：\\n1. 任意一个时间分隔标签出现“昨天”“前天”“上周”、星期几或具体年月日，contains_today_chat返回false。同页同时出现“上午/下午＋时间”也返回false。\\n2. 没有上述日期标记，只显示“上午/下午＋时间”，返回true。\\n3. 没有显示具体日期，也返回true。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n确认contains_today_chat遵循整页时间标签的判断结果。聊天气泡里面出现“昨天”“下周”“上个月”等时间词，不影响contains_today_chat。\\n检查过程不要输出。\\n\\n【输出要求】\\n只返回一个合法的JSON对象，顶层包含两个字段，顺序为summary、contains_today_chat。\\nsummary是字符串，填写上述格式的完整聊天记录。\\ncontains_today_chat是与summary并列的独立布尔字段，填写true或false。\\n\\n输出结构示例：\\n{\\\"summary\\\":\\\"聊天记录文本\\\",\\\"contains_today_chat\\\":true}\\n\\n示例中的“聊天记录文本”和true都需要替换为本次截图的实际结果。\\nsummary字符串内的换行写成\\\\n，内容中的英文双引号写成\\\\\\\"。\\n聊天记录写完后，用英文双引号结束summary字符串，再写逗号和\\\"contains_today_chat\\\"字段。contains_today_chat位于summary字符串外。\\n两个字段各输出一次，JSON对象结束后立即停止，不输出markdown代码块或额外解释。\\n\\n以下JSON Schema仅说明字段类型，不作为结果输出：\",\n            \"time_context\": \"capture_only\",\n            \"json_schema\": {\n              \"summary\": {\n                \"type\": \"string\",\n                \"description\": \"对当前截图中可见聊天内容的简要总结\"\n              },\n              \"contains_today_chat\": {\n                \"type\": \"boolean\",\n                \"description\": \"判断当前聊天内容是否为今天的聊天内容。\"\n              }\n            },\n            \"blocking\": false\n          }\n        },\n        {\n          \"id\": 3,\n          \"type\": \"if\",\n          \"condition\": {\n            \"left\": \"${loop.last}:${steps.2.output.structured_output.continue_history}\",\n            \"operator\": \"==\",\n            \"right\": \"false:true\"\n          },\n          \"then_steps\": [\n            {\n              \"id\": 1,\n              \"type\": \"gui_action\",\n              \"action\": \"swipe\",\n              \"direction\": \"down\"\n            },\n            {\n              \"id\": 2,\n              \"type\": \"gui_action\",\n              \"action\": \"sleep\",\n              \"seconds\": 1\n            }\n          ],\n          \"else_steps\": [],\n          \"name\": \"\",\n          \"on_error\": \"stop\"\n        }\n      ],\n      \"name\": \"\",\n      \"on_error\": \"stop\"\n    }\n  ],\n  \"context\": {\n    \"contact_name\": \"\"\n  }\n}"; }
-    if (taskId === 'default_dianping_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看大众点评上的用户订单记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.dianping.v1\",\n      \"task_description\": \"请打开「我的 → 我的订单」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ],\n  \"context\": {}\n}"; }
-    if (taskId === 'default_meituan_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看美团上的用户订单记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.sankuai.meituan\",\n      \"task_description\": \"请打开「我的 → 全部订单」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ]\n}"; }
-    if (taskId === 'default_xiaohongshu_history') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看小红书上的用户浏览记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"com.xingin.xhs\",\n      \"task_description\": \"请打开「我 → 浏览记录」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ],\n  \"context\": {}\n}"; }
-    if (taskId === 'default_ctrip_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看携程上的用户全部订单\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_open_app\",\n      \"package_name\": \"ctrip.android.view\",\n      \"task_description\": \"请打开「我的 → 待付款 → 全部」。\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_read_pages\",\n      \"page_limit\": 3,\n      \"direction\": \"down\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"android_accessibility\",\n      \"action\": \"collection_preview\"\n    }\n  ]\n}"; }
-    if (taskId === 'default_weibo_hot_search') { return "{\n  \"metadata\": {\n    \"name\": \"android-weibo-hot-search\",\n    \"description\": \"读取微博热搜\"\n  },\n  \"steps\": [\n    { \"id\": 1, \"type\": \"android_accessibility\", \"action\": \"weibo_open_board\" },\n    { \"id\": 2, \"type\": \"android_accessibility\", \"action\": \"weibo_select_hot\" },\n    { \"id\": 3, \"type\": \"android_accessibility\", \"action\": \"weibo_read_hot\", \"item_limit\": 0 },\n    { \"id\": 4, \"type\": \"android_accessibility\", \"action\": \"weibo_preview\" }\n  ]\n}\n"; }
-    if (taskId === 'default_xhs_public_notes') { return "{\n  \"metadata\": {\n    \"name\": \"android-xhs-public-notes\",\n    \"description\": \"小红书 AI 采集公开笔记\"\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"android_accessibility\",\n      \"action\": \"xhs_public_notes\",\n      \"text\": \"上海城市漫步\",\n      \"task_description\": \"采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。\",\n      \"on_error\": \"stop\"\n    }\n  ],\n  \"context\": {}\n}\n"; }
+    if (taskId === 'default_alipay_bill') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看支付宝上的用户账单信息\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开支付宝\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开支付宝，点击底部“我的”图标，进入账单页面，查看当前界面账单信息\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"alipay_bill.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的支付宝账单信息（不要使用markdown格式，也不要分点，尽量按照账单出现顺序描述每一条记录的类型、对象、金额和时间）\"\n      }\n    }\n  ],\n  \"context\": {}\n}\n"; }
+    if (taskId === 'default_ele_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看饿了么上的用户订单信息\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开饿了么\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"点击“我的”图标，点击全部全部订单，结束任务\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"ele_order.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的外卖订单信息（不要使用markdown格式，按照第一单，第二单，第三单的顺序描述，包括点了什么，花了多少钱）\"\n      }\n    }\n  ],\n  \"context\": {}\n}\n"; }
+    if (taskId === 'default_bilibili_history') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看哔哩哔哩上的用户浏览记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开哔哩哔哩\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"进入个人中心，打开历史记录页面，查看浏览记录\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"bilibili_history.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的哔哩哔哩浏览记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每个视频的标题、分区或观看进度等信息）\"\n      }\n    }\n  ]\n}\n"; }
+    if (taskId === 'default_tencent_video_history') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看腾讯视频上的用户观看记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开腾讯视频\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"进入个人中心，点击观看历史按钮，查看观看记录\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"tencent_video_history.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的腾讯视频观看记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每个视频的名称、观看进度或更新时间等关键信息）\"\n      }\n    }\n  ],\n  \"context\": {}\n}\n"; }
+    if (taskId === 'default_weixin_chat') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"收集指定微信用户近5页的聊天记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开微信\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"搜索${context.contact_name}，进入聊天界面\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"loop\",\n      \"times\": 5,\n      \"steps\": [\n        {\n          \"id\": 1,\n          \"type\": \"gui_action\",\n          \"action\": \"screenshot\",\n          \"file_name\": \"chat_${loop.index}.jpg\"\n        },\n        {\n          \"id\": 2,\n          \"type\": \"tool\",\n          \"tool_name\": \"vlm_qa\",\n          \"inputs\": {\n            \"mode\": \"summary\",\n            \"image\": \"${steps.1.output.image_b64}\",\n            \"question\": \"【任务】\\n记录当前微信截图中的可见聊天内容。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\n按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n检查过程不要输出。\\n\\n【输出要求】\\n直接输出上述格式的纯文本聊天记录。\\n先输出会话类型、会话名称两行，再逐条输出消息记录，保留所有字段名。\\n记录完最后一个可见消息后立即停止，不输出额外解释或markdown代码块。\",\n            \"time_context\": \"capture_only\"\n          }\n        },\n        {\n          \"id\": 3,\n          \"type\": \"if\",\n          \"condition\": {\n            \"left\": \"${loop.last}\",\n            \"operator\": \"==\",\n            \"right\": false\n          },\n          \"then_steps\": [\n            {\n              \"id\": 1,\n              \"type\": \"gui_action\",\n              \"action\": \"swipe_with_coords\",\n              \"start_x\": 540,\n              \"start_y\": 800,\n              \"end_x\": 540,\n              \"end_y\": 2100\n            },\n            {\n              \"id\": 2,\n              \"type\": \"gui_action\",\n              \"action\": \"sleep\",\n              \"seconds\": 1\n            }\n          ],\n          \"else_steps\": []\n        }\n      ],\n      \"name\": \"\",\n      \"on_error\": \"stop\"\n    }\n  ],\n  \"context\": {\n    \"contact_name\": \"\"\n  }\n}\n"; }
+    if (taskId === 'default_weixin_today_chat') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"收集指定微信用户的今天聊天记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开微信\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"搜索${context.contact_name}，进入聊天界面\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"loop\",\n      \"max_times\": 5,\n      \"break_if\": {\n        \"left\": \"${steps.2.output.structured_output.contains_today_chat}\",\n        \"operator\": \"==\",\n        \"right\": false\n      },\n      \"steps\": [\n        {\n          \"id\": 1,\n          \"type\": \"gui_action\",\n          \"action\": \"screenshot\",\n          \"file_name\": \"chat_${loop.index}.jpg\",\n          \"name\": \"\",\n          \"on_error\": \"stop\"\n        },\n        {\n          \"id\": 2,\n          \"type\": \"tool\",\n          \"tool_name\": \"vlm_qa\",\n          \"inputs\": {\n            \"mode\": \"summary\",\n            \"image\": \"${steps.1.output.image_b64}\",\n            \"question\": \"【任务】\\n记录当前微信截图中的可见聊天内容，并判断当前页是否符合今天聊天的采集条件。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\nsummary按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【今日聊天判断】\\n只检查整张截图中微信自动显示的居中时间分隔标签。聊天气泡中的内容、会话名称、成员昵称、状态栏和提示词中的日期均不参与判断。\\n\\n按顺序判断：\\n1. 任意一个时间分隔标签出现“昨天”“前天”“上周”、星期几或具体年月日，contains_today_chat返回false。同页同时出现“上午/下午＋时间”也返回false。\\n2. 没有上述日期标记，只显示“上午/下午＋时间”，返回true。\\n3. 没有显示具体日期，也返回true。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n确认contains_today_chat遵循整页时间标签的判断结果。聊天气泡里面出现“昨天”“下周”“上个月”等时间词，不影响contains_today_chat。\\n检查过程不要输出。\\n\\n【输出要求】\\n只返回一个合法的JSON对象，顶层包含两个字段，顺序为summary、contains_today_chat。\\nsummary是字符串，填写上述格式的完整聊天记录。\\ncontains_today_chat是与summary并列的独立布尔字段，填写true或false。\\n\\n输出结构示例：\\n{\\\"summary\\\":\\\"聊天记录文本\\\",\\\"contains_today_chat\\\":true}\\n\\n示例中的“聊天记录文本”和true都需要替换为本次截图的实际结果。\\nsummary字符串内的换行写成\\\\n，内容中的英文双引号写成\\\\\\\"。\\n聊天记录写完后，用英文双引号结束summary字符串，再写逗号和\\\"contains_today_chat\\\"字段。contains_today_chat位于summary字符串外。\\n两个字段各输出一次，JSON对象结束后立即停止，不输出markdown代码块或额外解释。\\n\\n以下JSON Schema仅说明字段类型，不作为结果输出：\",\n            \"time_context\": \"capture_only\",\n            \"json_schema\": {\n              \"summary\": {\n                \"type\": \"string\",\n                \"description\": \"对当前截图中可见聊天内容的简要总结\"\n              },\n              \"contains_today_chat\": {\n                \"type\": \"boolean\",\n                \"description\": \"判断当前聊天内容是否为今天的聊天内容。\"\n              }\n            },\n            \"blocking\": false\n          }\n        },\n        {\n          \"id\": 3,\n          \"type\": \"if\",\n          \"condition\": {\n            \"left\": \"${steps.2.output.structured_output.contains_today_chat}\",\n            \"operator\": \"==\",\n            \"right\": true\n          },\n          \"then_steps\": [\n            {\n              \"id\": 1,\n              \"type\": \"gui_action\",\n              \"action\": \"swipe_with_coords\",\n              \"start_x\": 540,\n              \"start_y\": 800,\n              \"end_x\": 540,\n              \"end_y\": 2100\n            },\n            {\n              \"id\": 2,\n              \"type\": \"gui_action\",\n              \"action\": \"sleep\",\n              \"seconds\": 1\n            }\n          ],\n          \"else_steps\": [],\n          \"name\": \"\",\n          \"on_error\": \"stop\"\n        }\n      ],\n      \"name\": \"\",\n      \"on_error\": \"stop\"\n    }\n  ],\n  \"context\": {\n    \"contact_name\": \"\"\n  }\n}\n"; }
+    if (taskId === 'default_dianping_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看大众点评上的用户订单记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开大众点评\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"点击“我的”图标，进入我的订单页面\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"dianping_order.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的大众点评订单记录（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的店铺、消费内容、金额和订单状态）\"\n      }\n    }\n  ],\n  \"context\": {}\n}\n"; }
+    if (taskId === 'default_meituan_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看美团上的用户订单记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开美团\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"点击“我的”图标，进入全部订单页面，查看订单记录\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"meituan_order.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的美团订单记录（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的商家、下单内容、金额和订单状态）\"\n      }\n    }\n  ]\n}\n"; }
+    if (taskId === 'default_xiaohongshu_history') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看小红书上的用户浏览记录\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开小红书\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开小红书，进入个人中心，打开浏览记录页面，查看浏览记录\",\n      \"on_error\": \"stop\",\n      \"name\": \"\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"xiaohongshu_history.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的小红书浏览记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每条内容的主题、标题或账号信息）\"\n      }\n    }\n  ],\n  \"context\": {}\n}\n"; }
+    if (taskId === 'default_ctrip_order') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看携程上的用户全部订单\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开携程旅行\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"点击“我的”，进入待付款界面，切换到“全部”标签，查看当前界面的订单\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"ctrip_order.jpg\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.3.output.image_b64}\",\n        \"question\": \"帮我用一段话简要总结当前页面上的携程全部订单内容（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的出行类型、目的地或酒店/车次/航班、时间、金额和订单状态）\"\n      }\n    }\n  ]\n}\n"; }
+    if (taskId === 'default_weibo_hot_search') { return "{\n  \"metadata\": {\n    \"name\": \"basic-gui-task\",\n    \"description\": \"查看微博热搜中排名第一的新闻。\"\n  },\n  \"defaults\": {\n    \"device\": \"Harmony\",\n    \"use_qwen3\": true,\n    \"use_e2e\": true,\n    \"use_experience\": false,\n    \"accept_planner_changes\": false\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开微博\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"点击App底部的发现图标，再点击“更多热搜”的文字按钮。\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 3,\n      \"type\": \"gui_task\",\n      \"task_description\": \"查看第一条微博热搜，注意不是置顶的那条微博热搜，而是左侧数字是1的那条微博热搜\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 4,\n      \"type\": \"gui_action\",\n      \"action\": \"screenshot\",\n      \"file_name\": \"vlm_input.jpg\"\n    },\n    {\n      \"id\": 5,\n      \"type\": \"tool\",\n      \"tool_name\": \"vlm_qa\",\n      \"inputs\": {\n        \"mode\": \"summary\",\n        \"image\": \"${steps.4.output.image_b64}\",\n        \"question\": \"帮我总结当前界面上新闻的内容。\"\n      }\n    }\n  ]\n}\n"; }
+    if (taskId === 'default_xhs_public_notes') { return "{\n  \"metadata\": {\n    \"name\": \"android-xhs-public-notes\",\n    \"description\": \"小红书 AI 采集公开笔记\"\n  },\n  \"steps\": [\n    {\n      \"id\": 1,\n      \"type\": \"gui_task\",\n      \"task_description\": \"打开小红书\",\n      \"on_error\": \"stop\"\n    },\n    {\n      \"id\": 2,\n      \"type\": \"gui_task\",\n      \"task_description\": \"搜索「${context.keyword}」的公开笔记，选择「${context.category}」分类。${context.prompt}\",\n      \"on_error\": \"stop\"\n    }\n  ],\n  \"context\": {\n    \"keyword\": \"上海城市漫步\",\n    \"category\": \"全部\",\n    \"prompt\": \"采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。\"\n  }\n}\n"; }
     return '';
+  }
+
+  private static migratePublicNotesWorkflow(raw: string): string {
+    try {
+      const stored = WorkflowStorage.validateWorkflowJson(raw);
+      const step = stored.steps[0];
+      if (stored.steps.length !== 1 || String(step.id) !== '1' || step.type !== 'android_accessibility' ||
+        step.action !== 'xhs_public_notes' || (step.on_error !== undefined && step.on_error !== 'stop') ||
+        Object.keys(step).some((key: string): boolean =>
+          ['id', 'type', 'name', 'on_error', 'action', 'text', 'target_text', 'task_description'].indexOf(key) < 0)) { return ''; }
+      // The two-step public reader has no workflow defaults and always selects a category.
+      // A custom legacy prompt without a category reads the current results directly.
+      if (stored.defaults !== undefined || (step.target_text === undefined &&
+        step.task_description?.trim() !== '采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。')) { return ''; }
+      const values: WorkflowJsonMap = {};
+      values['keyword'] = step.text || '';
+      values['category'] = step.target_text ?? '全部';
+      values['prompt'] = step.task_description || '';
+      const context: WorkflowJsonMap = stored.context || {};
+      for (const key of Object.keys(values)) {
+        const value = values[key];
+        if (typeof value !== 'string' || !value.trim() || value.trim().length > (key === 'prompt' ? 300 : 40) ||
+          /[\u0000-\u001f\u007f-\u009f]/.test(value.trim()) ||
+          (Object.keys(context).indexOf(key) >= 0 && context[key] !== value)) { return ''; }
+        context[key] = value;
+      }
+      const current = WorkflowStorage.validateWorkflowJson(WorkflowStorage.androidWorkflowFallback('default_xhs_public_notes'));
+      if (step.name) { current.steps[1].name = step.name; }
+      stored.context = context;
+      stored.steps = current.steps;
+      return stringifyJsonCompat(stored as Object, 2);
+    } catch (error) { return ''; }
+  }
+
+  private static migrateBundledWorkflow(taskId: string, raw: string): string {
+    if (taskId === 'default_weixin_today_chat' || taskId === 'default_weixin_chat') {
+      return WorkflowStorage.migrateLegacyChatWorkflow(taskId, raw);
+    }
+    if (taskId === 'default_xhs_public_notes') {
+      return WorkflowStorage.migratePublicNotesWorkflow(raw);
+    }
+    const route = LEGACY_COLLECTION_ROUTES.find((item: LegacyCollectionRoute): boolean => item.id === taskId);
+    const weibo = taskId === 'default_weibo_hot_search';
+    if (!route && !weibo) { return ''; }
+    try {
+      const stored = WorkflowStorage.validateWorkflowJson(raw, false);
+      if (stored.steps[0]?.type !== 'android_accessibility') { return ''; }
+      const original: WorkflowStep[] = route ? [
+        { id: 1, type: 'android_accessibility', action: 'collection_open_app', package_name: route.packageName,
+          task_description: route.instruction },
+        { id: 2, type: 'android_accessibility', action: 'collection_read_pages', page_limit: route.pages, direction: 'down' },
+        { id: 3, type: 'android_accessibility', action: 'collection_preview' }
+      ] : [
+        { id: 1, type: 'android_accessibility', action: 'weibo_open_board' },
+        { id: 2, type: 'android_accessibility', action: 'weibo_select_hot' },
+        { id: 3, type: 'android_accessibility', action: 'weibo_read_hot', item_limit: 0 },
+        { id: 4, type: 'android_accessibility', action: 'weibo_preview' }
+      ];
+      if (stored.steps.length !== original.length ||
+        !stored.steps.every((step: WorkflowStep, i: number): boolean => WorkflowStorage.matchesLegacyStep(step, original[i]))) {
+        return '';
+      }
+      const current = WorkflowStorage.validateWorkflowJson(WorkflowStorage.androidWorkflowFallback(taskId));
+      stored.steps = current.steps;
+      if (!stored.defaults && current.defaults) { stored.defaults = current.defaults; }
+      if (weibo && stored.metadata && current.metadata) {
+        if (stored.metadata.name === 'android-weibo-hot-search') { stored.metadata.name = current.metadata.name; }
+        if (stored.metadata.description === '读取微博热搜') { stored.metadata.description = current.metadata.description; }
+      }
+      return stringifyJsonCompat(stored as Object, 2);
+    } catch (error) { return ''; }
+  }
+
+  private static matchesLegacyStep(step: WorkflowStep, expected: WorkflowStep): boolean {
+    const fields = step as Object as WorkflowJsonMap;
+    const old = expected as Object as WorkflowJsonMap;
+    // The graph editor can materialize these defaults even when only the contact or title was edited.
+    return Object.keys(fields).every((key: string): boolean => (key === 'name' && fields[key] === '') ||
+      (key === 'on_error' && fields[key] === 'stop') || fields[key] === old[key]) &&
+      Object.keys(old).every((key: string): boolean => fields[key] === old[key]);
   }
 
   private static legacyChatSteps(taskId: string): string {
@@ -1218,11 +1349,15 @@ export class WorkflowStorage {
     return '';
   }
 
-  private static migrateLegacyChatWorkflow(taskId: string, raw: string, includeOlder: boolean = true): string {
+  private static migrateLegacyChatWorkflow(taskId: string, raw: string): string {
     let original = WorkflowStorage.legacyChatSteps(taskId);
     if (original.length === 0) { return ''; }
     try {
       let stored = WorkflowStorage.validateWorkflowJson(raw, false);
+      const today = taskId === 'default_weixin_today_chat';
+      if (WorkflowSwipeConfig.hasEditedChatSwipe(stored.steps[1]?.steps?.[2]?.then_steps?.[0])) {
+        return '';
+      }
       WorkflowSwipeConfig.clearSavedValues(stored.steps);
       let steps = stringifyJsonCompat(stored.steps as Object);
       let current = WorkflowStorage.validateWorkflowJson(WorkflowStorage.androidWorkflowFallback(taskId));
@@ -1232,40 +1367,36 @@ export class WorkflowStorage {
       let open = stored.steps[0];
       if (open.name === undefined) { open.name = ''; }
       if (open.on_error === undefined) { open.on_error = 'stop'; }
+      // The recent-chat loop has a fixed count on both platforms. Preserve an explicitly chosen count.
+      const editorStepsBeforeCount = stringifyJsonCompat(stored.steps as Object);
+      const recentLoop = !today && open.type === 'android_accessibility' && stored.steps[1]?.type === 'loop' ?
+        stored.steps[1] : undefined;
+      const savedTimes = recentLoop?.times;
+      if (recentLoop && typeof savedTimes === 'number' && Number.isInteger(savedTimes) && savedTimes > 0) {
+        recentLoop.times = 3; // historical baseline used by previousChatPageLimitSteps
+      }
       let editorSteps = stringifyJsonCompat(stored.steps as Object);
       const previousAndroid = taskId === 'default_weixin_today_chat' ? "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"max_times\":5,\"break_if\":{\"left\":\"${steps.2.output.structured_output.continue_history}\",\"operator\":\"==\",\"right\":false},\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容，并判断当前页是否符合今天聊天的采集条件。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\nsummary按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【今日聊天判断】\\n只检查整张截图中微信自动显示的居中时间分隔标签。聊天气泡中的内容、会话名称、成员昵称、状态栏和提示词中的日期均不参与判断。\\n\\n按顺序判断：\\n1. 任意一个时间分隔标签出现“昨天”“前天”“上周”、星期几或具体年月日，contains_today_chat返回false。同页同时出现“上午/下午＋时间”也返回false。\\n2. 没有上述日期标记，只显示“上午/下午＋时间”，返回true。\\n3. 没有显示具体日期，也返回true。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n确认contains_today_chat遵循整页时间标签的判断结果。聊天气泡里面出现“昨天”“下周”“上个月”等时间词，不影响contains_today_chat。\\n检查过程不要输出。\\n\\n【输出要求】\\n只返回一个合法的JSON对象，顶层包含两个字段，顺序为summary、contains_today_chat。\\nsummary是字符串，填写上述格式的完整聊天记录。\\ncontains_today_chat是与summary并列的独立布尔字段，填写true或false。\\n\\n输出结构示例：\\n{\\\"summary\\\":\\\"聊天记录文本\\\",\\\"contains_today_chat\\\":true}\\n\\n示例中的“聊天记录文本”和true都需要替换为本次截图的实际结果。\\nsummary字符串内的换行写成\\\\n，内容中的英文双引号写成\\\\\\\"。\\n聊天记录写完后，用英文双引号结束summary字符串，再写逗号和\\\"contains_today_chat\\\"字段。contains_today_chat位于summary字符串外。\\n两个字段各输出一次，JSON对象结束后立即停止，不输出markdown代码块或额外解释。\\n\\n以下JSON Schema仅说明字段类型，不作为结果输出：\",\"time_context\":\"capture_only\",\"json_schema\":{\"summary\":{\"type\":\"string\",\"description\":\"对当前截图中可见聊天内容的简要总结\"},\"contains_today_chat\":{\"type\":\"boolean\",\"description\":\"判断当前聊天内容是否为今天的聊天内容。\"},\"continue_history\":{\"type\":\"boolean\"}},\"blocking\":false}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${loop.last}:${steps.2.output.structured_output.continue_history}\",\"operator\":\"==\",\"right\":\"false:true\"},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe\",\"direction\":\"down\"},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[],\"name\":\"\",\"on_error\":\"stop\"}],\"name\":\"\",\"on_error\":\"stop\"}]" : '';
       const previousTrial = taskId === 'default_weixin_today_chat' ? "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"max_times\":5,\"break_if\":{\"left\":\"${steps.2.output.structured_output.contains_today_chat}\",\"operator\":\"==\",\"right\":false},\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容，并判断当前页是否符合今天聊天的采集条件。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\nsummary按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【今日聊天判断】\\n只检查整张截图中微信自动显示的居中时间分隔标签。聊天气泡中的内容、会话名称、成员昵称、状态栏和提示词中的日期均不参与判断。\\n\\n按顺序判断：\\n1. 任意一个时间分隔标签出现“昨天”“前天”“上周”、星期几或具体年月日，contains_today_chat返回false。同页同时出现“上午/下午＋时间”也返回false。\\n2. 没有上述日期标记，只显示“上午/下午＋时间”，返回true。\\n3. 没有显示具体日期，也返回true。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n确认contains_today_chat遵循整页时间标签的判断结果。聊天气泡里面出现“昨天”“下周”“上个月”等时间词，不影响contains_today_chat。\\n检查过程不要输出。\\n\\n【输出要求】\\n只返回一个合法的JSON对象，顶层包含两个字段，顺序为summary、contains_today_chat。\\nsummary是字符串，填写上述格式的完整聊天记录。\\ncontains_today_chat是与summary并列的独立布尔字段，填写true或false。\\n\\n输出结构示例：\\n{\\\"summary\\\":\\\"聊天记录文本\\\",\\\"contains_today_chat\\\":true}\\n\\n示例中的“聊天记录文本”和true都需要替换为本次截图的实际结果。\\nsummary字符串内的换行写成\\\\n，内容中的英文双引号写成\\\\\\\"。\\n聊天记录写完后，用英文双引号结束summary字符串，再写逗号和\\\"contains_today_chat\\\"字段。contains_today_chat位于summary字符串外。\\n两个字段各输出一次，JSON对象结束后立即停止，不输出markdown代码块或额外解释。\\n\\n以下JSON Schema仅说明字段类型，不作为结果输出：\",\"time_context\":\"capture_only\",\"json_schema\":{\"summary\":{\"type\":\"string\",\"description\":\"对当前截图中可见聊天内容的简要总结\"},\"contains_today_chat\":{\"type\":\"boolean\",\"description\":\"判断当前聊天内容是否为今天的聊天内容。\"}},\"blocking\":false}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${loop.last}:${steps.2.output.structured_output.contains_today_chat}\",\"operator\":\"==\",\"right\":\"false:true\"},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe\",\"direction\":\"down\"},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[],\"name\":\"\",\"on_error\":\"stop\"}],\"name\":\"\",\"on_error\":\"stop\"}]" : '';
-      if (editorSteps === WorkflowStorage.previousChatPageLimitSteps(taskId) || editorSteps === previousAndroid ||
-        editorSteps === previousTrial) {
-        let saved = WorkflowStorage.validateWorkflowJson(raw, false);
-        saved.steps[0] = open;
-        let loop = saved.steps[1];
-        let currentLoop = current.steps[1];
-        loop.times = currentLoop.times;
-        loop.max_times = currentLoop.max_times;
-        loop.break_if = currentLoop.break_if;
-        if (loop.steps && currentLoop.steps) {
-          loop.steps[1].inputs = currentLoop.steps[1].inputs;
-          loop.steps[2].condition = currentLoop.steps[2].condition;
-        }
-        if (saved.metadata?.description === '收集指定微信用户近3页的聊天记录') {
-          saved.metadata.description = current.metadata?.description;
-        }
-        return stringifyJsonCompat(saved as Object, 2);
-      }
-      if (!includeOlder) { return ''; }
+      // The last shipped Android graph removed continue_history from the model's response schema.
+      const lastAndroidToday = today && editorSteps === previousAndroid.replace(',"continue_history":{"type":"boolean"}', '');
+      const knownAndroid = editorSteps === WorkflowStorage.previousChatPageLimitSteps(taskId) ||
+        editorSteps === previousAndroid || editorSteps === previousTrial || lastAndroidToday;
       let fixedSwipe = taskId === 'default_weixin_chat' ? "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"times\":3,\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\n按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n检查过程不要输出。\\n\\n【输出要求】\\n直接输出上述格式的纯文本聊天记录。\\n先输出会话类型、会话名称两行，再逐条输出消息记录，保留所有字段名。\\n记录完最后一个可见消息后立即停止，不输出额外解释或markdown代码块。\",\"time_context\":\"capture_only\"}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${loop.last}\",\"operator\":\"==\",\"right\":false},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe_with_coords\",\"start_x\":540,\"start_y\":800,\"end_x\":540,\"end_y\":2100},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[]}],\"name\":\"\",\"on_error\":\"stop\"}]" :
         "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"max_times\":100,\"break_if\":{\"left\":\"${steps.2.output.structured_output.continue_history}\",\"operator\":\"==\",\"right\":false},\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容，并判断当前页是否符合今天聊天的采集条件。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\nsummary按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【今日聊天判断】\\n只检查整张截图中微信自动显示的居中时间分隔标签。聊天气泡中的内容、会话名称、成员昵称、状态栏和提示词中的日期均不参与判断。\\n\\n按顺序判断：\\n1. 任意一个时间分隔标签出现“昨天”“前天”“上周”、星期几或具体年月日，contains_today_chat返回false。同页同时出现“上午/下午＋时间”也返回false。\\n2. 没有上述日期标记，只显示“上午/下午＋时间”，返回true。\\n3. 没有显示具体日期，也返回true。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n确认contains_today_chat遵循整页时间标签的判断结果。聊天气泡里面出现“昨天”“下周”“上个月”等时间词，不影响contains_today_chat。\\n检查过程不要输出。\\n\\n【输出要求】\\n只返回一个合法的JSON对象，顶层包含两个字段，顺序为summary、contains_today_chat。\\nsummary是字符串，填写上述格式的完整聊天记录。\\ncontains_today_chat是与summary并列的独立布尔字段，填写true或false。\\n\\n输出结构示例：\\n{\\\"summary\\\":\\\"聊天记录文本\\\",\\\"contains_today_chat\\\":true}\\n\\n示例中的“聊天记录文本”和true都需要替换为本次截图的实际结果。\\nsummary字符串内的换行写成\\\\n，内容中的英文双引号写成\\\\\\\"。\\n聊天记录写完后，用英文双引号结束summary字符串，再写逗号和\\\"contains_today_chat\\\"字段。contains_today_chat位于summary字符串外。\\n两个字段各输出一次，JSON对象结束后立即停止，不输出markdown代码块或额外解释。\\n\\n以下JSON Schema仅说明字段类型，不作为结果输出：\",\"time_context\":\"capture_only\",\"json_schema\":{\"summary\":{\"type\":\"string\",\"description\":\"对当前截图中可见聊天内容的简要总结\"},\"contains_today_chat\":{\"type\":\"boolean\",\"description\":\"判断当前聊天内容是否为今天的聊天内容。\"},\"continue_history\":{\"type\":\"boolean\"}},\"blocking\":false}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${steps.2.output.structured_output.continue_history}\",\"operator\":\"==\",\"right\":true},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe_with_coords\",\"start_x\":540,\"start_y\":800,\"end_x\":540,\"end_y\":2100},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[],\"name\":\"\",\"on_error\":\"stop\"}],\"name\":\"\",\"on_error\":\"stop\"}]";
       let priorRecent = taskId === 'default_weixin_chat' ? "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"times\":5,\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\n按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n检查过程不要输出。\\n\\n【输出要求】\\n直接输出上述格式的纯文本聊天记录。\\n先输出会话类型、会话名称两行，再逐条输出消息记录，保留所有字段名。\\n记录完最后一个可见消息后立即停止，不输出额外解释或markdown代码块。\",\"time_context\":\"capture_only\"}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${loop.last}\",\"operator\":\"==\",\"right\":false},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe_with_coords\",\"start_x\":540,\"start_y\":800,\"end_x\":540,\"end_y\":2100},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[]}],\"name\":\"\",\"on_error\":\"stop\"}]" : '';
       let blockingRecent = taskId === 'default_weixin_chat' ? "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"times\":3,\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\n按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n检查过程不要输出。\\n\\n【输出要求】\\n直接输出上述格式的纯文本聊天记录。\\n先输出会话类型、会话名称两行，再逐条输出消息记录，保留所有字段名。\\n记录完最后一个可见消息后立即停止，不输出额外解释或markdown代码块。\",\"time_context\":\"capture_only\",\"blocking\":true,\"json_schema\":{\"summary\":{\"type\":\"string\"}}}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${loop.last}\",\"operator\":\"==\",\"right\":false},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe_with_coords\",\"start_x\":540,\"start_y\":800,\"end_x\":540,\"end_y\":2100},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[]}],\"name\":\"\",\"on_error\":\"stop\"}]" : '';
       let priorToday = taskId === 'default_weixin_today_chat' ? "[{\"id\":1,\"type\":\"android_accessibility\",\"action\":\"collection_open_app\",\"package_name\":\"com.tencent.mm\",\"task_description\":\"打开指定联系人的聊天，逐页核对截图中的消息。\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":3,\"type\":\"loop\",\"max_times\":5,\"break_if\":{\"left\":\"${steps.2.output.structured_output.contains_today_chat}\",\"operator\":\"==\",\"right\":false},\"steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"screenshot\",\"file_name\":\"chat_${loop.index}.jpg\",\"name\":\"\",\"on_error\":\"stop\"},{\"id\":2,\"type\":\"tool\",\"tool_name\":\"vlm_qa\",\"inputs\":{\"mode\":\"summary\",\"image\":\"${steps.1.output.image_b64}\",\"question\":\"【任务】\\n记录当前微信截图中的可见聊天内容，并判断当前页是否符合今天聊天的采集条件。这是第${loop.index}次截图。任务的聊天对象或者群聊名是${context.contact_name}，仅在顶部名称不可见时参考。\\n\\n【聊天内容记录】\\nsummary按以下格式填写。会话类型、会话名称各写一行；之后每个消息气泡写一条记录，每条都保留“位置、发送人、聊天对象、时间原文、原文”五个字段名和“｜”分隔符。带斜杠的内容只选一个。\\n“按下方私聊或群聊规则填写”为填写说明，实际输出时替换为规则确定的人名、“我”或群名。\\n\\n会话类型：私聊/群聊/无法确定\\n会话名称：顶部联系人名或群名；无法辨认时写“当前会话”\\n- 位置：左侧/右侧｜发送人：按下方私聊或群聊规则填写｜聊天对象：按下方私聊或群聊规则填写｜时间原文：截图聊天时间分隔符｜原文：完整消息\\n\\n记录规则：\\n1. 从上到下记录，每个可见消息气泡对应一条记录。一个气泡中的多段文字合在同一条中。可见文字完整照录，截断处保留可见部分和省略号，看不清处写[无法识别]。图片、视频和分享卡片保留可见文字，无文字时标记[图片]或[视频]。\\n2. 逐个气泡独立判断位置、发送人和聊天对象。引用、转发中的原作者和气泡文字不改变当前气泡的发送人。\\n3. 私聊：左侧聊天头像旁没有成员昵称，聊天界面顶部的人名就是私聊对象的人名。左侧气泡的发送人填写私聊对象的人名，聊天对象填写“我”；右侧气泡的发送人填写“我”，聊天对象填写私聊对象的人名。填写截图中显示的人名，不直接填写“私聊对象”。\\n4. 群聊：顶部群名末尾的“(数字)”或“（数字）”通常表示群人数。左侧气泡的发送人填写对应头像旁的成员昵称，右侧气泡的发送人填写“我”。聊天对象根据截图中的@、称呼、回复关系和上下文判断，可能是“我”或其他群成员；涉及其他成员时填写截图中可确认的人名，多人同时被明确指向时都保留。无法确定具体接收人时填写群名，不猜测姓名。\\n5. 从截图顶部向下读取时，时间原文初始为“未显示”。遇到微信居中时间分隔标签后，将其完整照录为后续消息的时间原文，直到遇到下一个标签。已经记录的上方消息不使用新出现的下方标签。完整保留“上午/下午”等文字。时间标签本身不生成消息记录，聊天气泡中的时间表达保留在原文中。\\n\\n【今日聊天判断】\\n只检查整张截图中微信自动显示的居中时间分隔标签。聊天气泡中的内容、会话名称、成员昵称、状态栏和提示词中的日期均不参与判断。\\n\\n按顺序判断：\\n1. 任意一个时间分隔标签出现“昨天”“前天”“上周”、星期几或具体年月日，contains_today_chat返回false。同页同时出现“上午/下午＋时间”也返回false。\\n2. 没有上述日期标记，只显示“上午/下午＋时间”，返回true。\\n3. 没有显示具体日期，也返回true。\\n\\n【输出前检查】\\n确认每条记录保留了五个字段名，右侧发送人为“我”，时间取自消息上方的时间标签。\\n确认contains_today_chat遵循整页时间标签的判断结果。聊天气泡里面出现“昨天”“下周”“上个月”等时间词，不影响contains_today_chat。\\n检查过程不要输出。\\n\\n【输出要求】\\n只返回一个合法的JSON对象，顶层包含两个字段，顺序为summary、contains_today_chat。\\nsummary是字符串，填写上述格式的完整聊天记录。\\ncontains_today_chat是与summary并列的独立布尔字段，填写true或false。\\n\\n输出结构示例：\\n{\\\"summary\\\":\\\"聊天记录文本\\\",\\\"contains_today_chat\\\":true}\\n\\n示例中的“聊天记录文本”和true都需要替换为本次截图的实际结果。\\nsummary字符串内的换行写成\\\\n，内容中的英文双引号写成\\\\\\\"。\\n聊天记录写完后，用英文双引号结束summary字符串，再写逗号和\\\"contains_today_chat\\\"字段。contains_today_chat位于summary字符串外。\\n两个字段各输出一次，JSON对象结束后立即停止，不输出markdown代码块或额外解释。\\n\\n以下JSON Schema仅说明字段类型，不作为结果输出：\",\"time_context\":\"capture_only\",\"json_schema\":{\"summary\":{\"type\":\"string\",\"description\":\"对当前截图中可见聊天内容的简要总结\"},\"contains_today_chat\":{\"type\":\"boolean\",\"description\":\"判断当前聊天内容是否为今天的聊天内容。\"}},\"blocking\":false}},{\"id\":3,\"type\":\"if\",\"condition\":{\"left\":\"${steps.2.output.structured_output.contains_today_chat}\",\"operator\":\"==\",\"right\":true},\"then_steps\":[{\"id\":1,\"type\":\"gui_action\",\"action\":\"swipe_with_coords\",\"start_x\":540,\"start_y\":800,\"end_x\":540,\"end_y\":2100},{\"id\":2,\"type\":\"gui_action\",\"action\":\"sleep\",\"seconds\":1}],\"else_steps\":[],\"name\":\"\",\"on_error\":\"stop\"}],\"name\":\"\",\"on_error\":\"stop\"}]" : '';
-      if (steps !== original && editorSteps !== fixedSwipe && editorSteps !== priorRecent &&
-        editorSteps !== blockingRecent && editorSteps !== priorToday && editorSteps !== currentSteps) {
+      const older = [fixedSwipe, priorRecent, blockingRecent, priorToday];
+      if (!knownAndroid && steps !== original && !older.includes(editorSteps) && !older.includes(editorStepsBeforeCount)) {
         // Contact-only edits in the pre-Android upstream defaults have these exact step digests.
         let digest = taskId === 'default_weixin_chat' ? '3b9f1dfb8052fedc6051e09e3bb6586561e97c01f402c7234b257dde1b0eabe3' : '7f160813b6c9e58c3b0afb759f3094b24a83b4de042b131423156e68d496c3d5';
         if (new DataManagerStorage().sha256Text(steps) !== digest) { return ''; }
       }
       stored.steps = current.steps;
+      if (!today && typeof savedTimes === 'number' && Number.isInteger(savedTimes) && savedTimes > 0) {
+        stored.steps[2].times = savedTimes;
+      }
       if (stored.metadata?.description === '收集指定微信用户近3页的聊天记录') {
         stored.metadata.description = current.metadata?.description;
       }
@@ -1342,254 +1473,27 @@ export class WorkflowStorage {
     return WorkflowStorage.defaultAlipayWorkflow();
   }
 
-  private static defaultWorkflowDefaults(): WorkflowDefaults {
-    return {
-      device: 'Harmony',
-      use_qwen3: true,
-      use_e2e: true,
-      use_experience: false,
-      accept_planner_changes: false
-    };
-  }
+  static defaultAlipayWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_alipay_bill'); }
 
-  private static basicGuiWorkflow(description: string, steps: WorkflowStep[], context?: WorkflowJsonMap): string {
-    let workflow: WorkflowDefinition = {
-      metadata: {
-        name: 'basic-gui-task',
-        description: description
-      },
-      defaults: WorkflowStorage.defaultWorkflowDefaults(),
-      steps: steps
-    };
-    if (context) {
-      workflow.context = context;
-    }
-    return stringifyJsonCompat(workflow as Object, 2);
-  }
+  static defaultCtripWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_ctrip_order'); }
 
-  private static openAppStep(appName: string): WorkflowStep {
-    return { id: 1, type: 'gui_task', task_description: '打开' + appName, on_error: 'stop' };
-  }
+  static defaultBilibiliWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_bilibili_history'); }
 
-  private static guiTaskStep(id: number, taskDescription: string): WorkflowStep {
-    return { id: id, type: 'gui_task', task_description: taskDescription, on_error: 'stop' };
-  }
+  static defaultDianpingWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_dianping_order'); }
 
-  private static screenshotStep(id: number, fileName: string): WorkflowStep {
-    return { id: id, type: 'gui_action', action: 'screenshot', file_name: fileName };
-  }
+  static defaultEleWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_ele_order'); }
 
-  private static summaryToolStep(id: number, imageVariable: string, question: string): WorkflowStep {
-    return {
-      id: id,
-      type: 'tool',
-      tool_name: 'vlm_qa',
-      inputs: {
-        mode: 'summary',
-        image: imageVariable,
-        question: question
-      }
-    };
-  }
+  static defaultMeituanWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_meituan_order'); }
 
-  private static condition(left: WorkflowJsonValue, operator: string, right: WorkflowJsonValue): WorkflowCondition {
-    return {
-      left: left,
-      operator: operator,
-      right: right
-    };
-  }
+  static defaultTencentVideoWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_tencent_video_history'); }
 
-  private static swipeWithCoordsStep(id: number, startX: number, startY: number, endX: number, endY: number): WorkflowStep {
-    return {
-      id: id,
-      type: 'gui_action',
-      action: 'swipe_with_coords',
-      start_x: startX,
-      start_y: startY,
-      end_x: endX,
-      end_y: endY
-    };
-  }
-
-  private static sleepStep(id: number, seconds: number): WorkflowStep {
-    return {
-      id: id,
-      type: 'gui_action',
-      action: 'sleep',
-      seconds: seconds
-    };
-  }
-
-  private static ifStep(id: number, condition: WorkflowCondition, thenSteps: WorkflowStep[]): WorkflowStep {
-    let elseSteps: WorkflowStep[] = [];
-    return {
-      id: id,
-      type: 'if',
-      condition: condition,
-      then_steps: thenSteps,
-      else_steps: elseSteps
-    };
-  }
-
-  private static loopStep(id: number, steps: WorkflowStep[], times: number): WorkflowStep {
-    return {
-      id: id,
-      type: 'loop',
-      times: times,
-      steps: steps
-    };
-  }
-
-  private static loopUntilStep(id: number, steps: WorkflowStep[], maxTimes: number,
-    breakIf: WorkflowCondition): WorkflowStep {
-    return {
-      id: id,
-      type: 'loop',
-      max_times: maxTimes,
-      break_if: breakIf,
-      steps: steps
-    };
-  }
-
-  private static contactNameContext(name: string): WorkflowJsonMap {
-    let context: WorkflowJsonMap = {};
-    context['contact_name'] = name;
-    return context;
-  }
-
-  private static weixinTodayJsonSchema(): WeixinTodayJsonSchema {
-    let summary: VlmJsonSchemaField = {
-      type: 'string',
-      description: '对当前截图中可见聊天内容的简要总结'
-    };
-    let containsTodayChat: VlmJsonSchemaField = {
-      type: 'boolean',
-      description: '如果当前截图中的聊天记录属于任务执行日期对应的今天则为 true；如果截图中已经出现早于任务执行日期的聊天日期分隔符、明确更早日期内容，或当前可见聊天记录已经不属于任务执行日期，则为 false'
-    };
-    return {
-      summary: summary,
-      contains_today_chat: containsTodayChat
-    };
-  }
-
-  private static weixinTodaySummaryToolStep(): WorkflowStep {
-    return {
-      id: 2,
-      type: 'tool',
-      tool_name: 'vlm_qa',
-      inputs: {
-        mode: 'summary',
-        image: '${steps.1.output.image_b64}',
-        question: '请分析当前微信聊天界面，这是第${loop.index}次截图。忽略手机状态栏/页面顶部系统时间，不要将其作为聊天消息时间。\n' +
-          '请总结当前截图中可见聊天内容，并尽量识别：聊天对象、消息发送人、消息发送绝对时间、消息原文，以及原文中相对时间对应的事件绝对时间。\n' +
-          '输出格式：\n' +
-          '聊天对象：xxx\n' +
-          '- 发送人｜消息发送绝对时间：消息原文（如含相对时间，在原文对应位置补充[事件绝对时间]）\n' +
-          '规则：\n' +
-          '1. 聊天对象能识别则输出名称；无法识别用“当前聊天对象”，不要编造。\n' +
-          '2. 右侧绿色气泡通常为“我”；左侧白色气泡通常为“对方”。若顶部“联系人”名可识别，左侧消息发送人用该名称；不确定用“未知发送人”。\n' +
-          '3. 消息发送绝对时间优先依据截图中的聊天日期分隔符和消息时间解析，如“昨天 下午 09:15”“上午 00:00”；结合【任务执行时间】解析“昨天/今天/周几”等日期。\n' +
-          '4. 同一时间锚点下方、下一个时间锚点之前的消息，默认继承最近的上方时间锚点。\n' +
-          '5. 只有截图中完全没有聊天时间锚点时，才使用【任务执行时间】兜底，并标注“不确定时间”，不要强行编造具体时分。\n' +
-          '6. 原文中的“明天、后天、今晚、明早、下午两点、下周一”等事件相对时间，必须以该消息的发送绝对时间为基准解析，并用[]补充；原文无事件时间则不补充。\n' +
-          '7. 不输出复杂 JSON；不编造不可见消息；看不清内容用“[无法识别]”。\n' +
-          '示例：\n' +
-          '任务执行时间：2026年06月09日 星期二 04:42\n' +
-          '截图时间锚点：昨天 下午 09:15\n' +
-          '消息：明天下午两点前修复新的 bug\n' +
-          '最终输出：\n' +
-          '- 我｜2026年06月08日 21:15：明天下午两点[2026年06月09日14:00]前修复新的 bug',
-        json_schema: WorkflowStorage.weixinTodayJsonSchema() as Object
-      }
-    };
-  }
-
-  static defaultAlipayWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看支付宝上的用户账单信息', [
-      WorkflowStorage.openAppStep('支付宝'),
-      WorkflowStorage.guiTaskStep(2, '点击我的，进入账单页面，查看当前界面账单信息'),
-      WorkflowStorage.screenshotStep(3, 'alipay_bill.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的支付宝账单信息（不要使用markdown格式，也不要分点，尽量按照账单出现顺序描述每一条记录的类型、对象、金额和时间）')
-    ]);
-  }
-
-  static defaultCtripWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看携程上的用户全部订单', [
-      WorkflowStorage.openAppStep('携程旅行'),
-      WorkflowStorage.guiTaskStep(2, '点击“我的”，进入待付款界面，切换到“全部”标签，查看当前界面的订单'),
-      WorkflowStorage.screenshotStep(3, 'ctrip_order.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的携程全部订单内容（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的出行类型、目的地或酒店/车次/航班、时间、金额和订单状态）')
-    ]);
-  }
-
-  static defaultBilibiliWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看哔哩哔哩上的用户浏览记录', [
-      WorkflowStorage.openAppStep('哔哩哔哩'),
-      WorkflowStorage.guiTaskStep(2, '进入个人中心，打开历史记录页面，查看浏览记录'),
-      WorkflowStorage.screenshotStep(3, 'bilibili_history.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的哔哩哔哩浏览记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每个视频的标题、分区或观看进度等信息）')
-    ]);
-  }
-
-  static defaultDianpingWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看大众点评上的用户订单记录', [
-      WorkflowStorage.openAppStep('大众点评'),
-      WorkflowStorage.guiTaskStep(2, '点击“我的”图标，进入我的订单页面，查看订单记录'),
-      WorkflowStorage.screenshotStep(3, 'dianping_order.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的大众点评订单记录（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的店铺、消费内容、金额和订单状态）')
-    ]);
-  }
-
-  static defaultEleWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看饿了么上的用户订单信息', [
-      WorkflowStorage.openAppStep('饿了么'),
-      WorkflowStorage.guiTaskStep(2, '点击“我的”图标，点击我的订单，结束任务'),
-      WorkflowStorage.screenshotStep(3, 'ele_order.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的外卖订单信息（不要使用markdown格式，按照第一单，第二单，第三单的顺序描述，包括点了什么，花了多少钱）')
-    ]);
-  }
-
-  static defaultMeituanWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看美团上的用户订单记录', [
-      WorkflowStorage.openAppStep('美团'),
-      WorkflowStorage.guiTaskStep(2, '点击“我的”图标，进入全部订单页面，查看订单记录'),
-      WorkflowStorage.screenshotStep(3, 'meituan_order.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的美团订单记录（不要使用markdown格式，也不要分点，尽量按照订单出现顺序描述每一单的商家、下单内容、金额和订单状态）')
-    ]);
-  }
-
-  static defaultTencentVideoWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看腾讯视频上的用户观看记录', [
-      WorkflowStorage.openAppStep('腾讯视频'),
-      WorkflowStorage.guiTaskStep(2, '进入个人中心，点击观看历史，查看观看记录'),
-      WorkflowStorage.screenshotStep(3, 'tencent_video_history.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的腾讯视频观看记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每个视频的名称、观看进度或更新时间等关键信息）')
-    ]);
-  }
-
-  static defaultWeiboWorkflow(): string { return "{\n  \"metadata\": {\n    \"name\": \"android-weibo-hot-search\",\n    \"description\": \"读取微博热搜\"\n  },\n  \"steps\": [\n    { \"id\": 1, \"type\": \"android_accessibility\", \"action\": \"weibo_open_board\" },\n    { \"id\": 2, \"type\": \"android_accessibility\", \"action\": \"weibo_select_hot\" },\n    { \"id\": 3, \"type\": \"android_accessibility\", \"action\": \"weibo_read_hot\", \"item_limit\": 0 },\n    { \"id\": 4, \"type\": \"android_accessibility\", \"action\": \"weibo_preview\" }\n  ]\n}\n"; }
+  static defaultWeiboWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weibo_hot_search'); }
 
   static defaultWeixinWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weixin_chat'); }
 
   static defaultWeixinTodayWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weixin_today_chat'); }
 
-  static defaultXiaohongshuWorkflow(): string {
-    return WorkflowStorage.basicGuiWorkflow('查看小红书上的用户浏览记录', [
-      WorkflowStorage.openAppStep('小红书'),
-      WorkflowStorage.guiTaskStep(2, '进入个人中心，打开浏览记录页面，查看浏览记录'),
-      WorkflowStorage.screenshotStep(3, 'xiaohongshu_history.jpg'),
-      WorkflowStorage.summaryToolStep(4, '${steps.3.output.image_b64}',
-        '帮我用一段话简要总结当前页面上的小红书浏览记录（不要使用markdown格式，也不要分点，尽量按照记录出现顺序描述每条内容的主题、标题或账号信息）')
-    ]);
-  }
+  static defaultXiaohongshuWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_xiaohongshu_history'); }
 
   static listConfigFiles(filesDir: string): WorkflowManagedFile[] {
     WorkflowStorage.ensureWorkspace(filesDir);

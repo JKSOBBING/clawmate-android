@@ -6,12 +6,20 @@
   "steps": [
     {
       "id": 1,
-      "type": "android_accessibility",
-      "action": "xhs_public_notes",
-      "text": "上海城市漫步",
-      "task_description": "采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。",
+      "type": "gui_task",
+      "task_description": "打开小红书",
+      "on_error": "stop"
+    },
+    {
+      "id": 2,
+      "type": "gui_task",
+      "task_description": "搜索「${context.keyword}」的公开笔记，选择「${context.category}」分类。${context.prompt}",
       "on_error": "stop"
     }
   ],
-  "context": {}
+  "context": {
+    "keyword": "上海城市漫步",
+    "category": "全部",
+    "prompt": "采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。"
+  }
 }

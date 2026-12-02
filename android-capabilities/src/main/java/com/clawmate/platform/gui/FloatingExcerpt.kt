@@ -21,6 +21,12 @@ internal data class FloatingExcerpt(
 )
 
 internal object FloatingExcerpts {
+    private val collectionLaunches = mapOf(
+        "打开支付宝" to "com.eg.android.AlipayGphone", "打开饿了么" to "me.ele", "打开淘宝闪购" to "me.ele",
+        "打开哔哩哔哩" to "tv.danmaku.bili", "打开腾讯视频" to "com.tencent.qqlive", "打开微信" to "com.tencent.mm",
+        "打开大众点评" to "com.dianping.v1", "打开美团" to "com.sankuai.meituan",
+        "打开微博" to WeiboGuiWorkflow.PACKAGE, "打开小红书" to XhsGuiWorkflow.PACKAGE, "打开携程旅行" to "ctrip.android.view",
+    )
     private val commonControls = setOf("返回", "换算", "科学计算器", "以浮窗显示计算器", "更多选项", "清除", "百分号", "退格",
         "除", "乘", "减", "加", "等于", "关闭", "更多", "分享", "搜索", "首页", "取消", "菜单", "收藏", "刷新",
         "back", "home", "menu", "share", "search", "more options", "ac", "c")
@@ -80,16 +86,27 @@ internal object FloatingExcerpts {
     internal fun targets(raw: String, pkg: String): Boolean {
         val workflow = (WorkflowJsonParser.parse(raw) as? WorkflowJsonParser.Result.Ok)?.definition ?: return false
         val steps = workflow.steps
-        if (pkg == XhsGuiWorkflow.PACKAGE && steps.any { it.action == XhsGuiWorkflow.ACTION })
-            return runCatching { XhsGuiWorkflow.validate(steps) }.isSuccess
+        if (XhsGuiWorkflow.matches(workflow) || steps.any { it.action == XhsGuiWorkflow.ACTION })
+            return pkg == XhsGuiWorkflow.PACKAGE && runCatching { XhsGuiWorkflow.plan(workflow) }.isSuccess
         if (pkg == WeiboGuiWorkflow.PACKAGE && steps.any { it.action == "weibo_open_board" })
             return runCatching { WeiboGuiWorkflow.validate(steps) }.isSuccess
+        val launch = steps.firstOrNull()?.takeIf { it.type == "gui_task" && it.action == null }
+        val fromNamedLaunch = launch?.taskDescription?.let(collectionLaunches::get) == pkg
+        var opensAnotherApp = false
+        var hasWindowSummary = fromNamedLaunch && summarizesScreenshot(steps)
         var opened = false
         var reads = false
         var inspected = 0
         val pending = ArrayDeque<WorkflowStep>().apply { addAll(steps) }
         while (pending.isNotEmpty() && ++inspected <= 256) {
             val step = pending.removeFirst()
+            if (fromNamedLaunch && step.type == "gui_task" && step.action == null) {
+                val nextApp = step.taskDescription?.let(collectionLaunches::get)
+                if (nextApp != null && nextApp != pkg) opensAnotherApp = true
+            }
+            if (fromNamedLaunch && !hasWindowSummary) {
+                hasWindowSummary = summarizesScreenshot(step.steps) || summarizesScreenshot(step.thenSteps) || summarizesScreenshot(step.elseSteps)
+            }
             if (step.type == GuiCollectionWorkflow.TYPE || step.type == "gui_task") {
                 if (step.action == GuiCollectionWorkflow.OPEN && (step.raw["package_name"] as? JsonPrimitive)?.content == pkg) opened = true
                 if (step.action in setOf(GuiCollectionWorkflow.READ, GuiCollectionWorkflow.MODEL_READ)) reads = true
@@ -100,7 +117,14 @@ internal object FloatingExcerpts {
             pending.addAll(step.thenSteps)
             pending.addAll(step.elseSteps)
         }
-        return pending.isEmpty() && opened && reads
+        return pending.isEmpty() && (opened && reads || hasWindowSummary && !opensAnotherApp)
+    }
+
+    private fun summarizesScreenshot(steps: List<WorkflowStep>): Boolean = steps.zipWithNext().any { (shot, tool) ->
+        val inputs = tool.raw["inputs"] as? JsonObject
+        shot.type == "gui_action" && shot.action == "screenshot" && tool.type == "tool" && tool.toolName == "vlm_qa" &&
+            inputs?.get("mode") == JsonPrimitive("summary") &&
+            inputs?.get("image") == JsonPrimitive("\${steps.${shot.id}.output.image_b64}")
     }
 
     fun scene(pkg: String, lines: List<String>, matches: List<Pair<String, Int>>): Int {

@@ -284,9 +284,10 @@ class GuiControlService : AccessibilityService() {
                 if (!weibo.windowReady(if (tabs.isEmpty()) null else candidate.id to bounds, SystemClock.elapsedRealtime())) return
             }
             if (xhs != null && Build.VERSION.SDK_INT >= 34) {
+                xhs.displayId = candidate.displayId
                 val bounds = Rect().also(candidate::getBoundsInScreen)
                 val area = safeBounds(bounds)
-                val ready = if (xhs.localPolicy || "target_text" in xhs.step.raw) {
+                val ready = if (xhs.localPolicy || xhs.search.category != null) {
                     XhsGuiWorkflow.tabs(root, area, xhs.keyword).isNotEmpty()
                 } else !XhsGuiWorkflow.page(root, area, xhs.keyword)?.excerpts.isNullOrEmpty()
                 val next = if (ready) candidate.id to bounds else null
@@ -1085,8 +1086,7 @@ class GuiControlService : AccessibilityService() {
             try {
                 val initial = currentWindow()
                 val initialBounds = Rect().also(initial::getBoundsInScreen)
-                run.displayId = checkNotNull(backgroundDisplay).id
-                if (run.localPolicy || "target_text" in run.step.raw) selectXhsPublicTab(run, initial.id, initialBounds)
+                if (run.localPolicy || run.search.category != null) selectXhsPublicTab(run, initial.id, initialBounds)
                 fun observe(): Triple<Int, Rect, XhsPublicPage>? {
                     clearCache()
                     val window = collectionWindow(initial.id, initialBounds)
@@ -1159,8 +1159,11 @@ class GuiControlService : AccessibilityService() {
                             val record = GuiCollection(XhsGuiWorkflow.PACKAGE, "${XhsGuiWorkflow.LABEL} · ${run.keyword}",
                                 System.currentTimeMillis(), if (run.collection.results.autoSave) excerpts.filter(dated::contains) else excerpts.toList(),
                                 partial = true, pages = pages, reviewDay = run.collection.results.review?.day?.toString().orEmpty())
-                            status.text = "正在保存"
-                            val saved = saveCollection(record, turn, id, bounds)
+                            val approved = if (run.collection.results.autoSave) true else {
+                                status.text = "等待确认采集预览"
+                                confirmXhsPreview(record)
+                            }
+                            val saved = approved && saveCollection(record, turn, id, bounds)
                             if (saved) run.finish(RunStatus.SUCCESS, "已保存 ${excerpts.size} 条小红书公开笔记摘录", record.lines.joinToString("\n"))
                             else run.finish(RunStatus.CANCELLED, "已取消预览，未保存小红书记录")
                             stop("小红书 AI 采集已结束")
@@ -1182,6 +1185,19 @@ class GuiControlService : AccessibilityService() {
         }
         collectionJob = job
         job.start()
+    }
+
+    private suspend fun confirmXhsPreview(record: GuiCollection): Boolean = suspendCancellableCoroutine { answer ->
+        val style = GuiCollectionStyle(this)
+        var confirmed = false
+        val sheet = style.sheet("${record.displaySourceLabel} · 采集预览", record.description(), "保存到本机",
+            content = style.recordContent(record), overlay = true, secure = true) { confirmed = true }
+        dialog = sheet
+        sheet.setOnDismissListener {
+            if (dialog === sheet) dialog = null
+            if (answer.isActive) answer.resume(confirmed)
+        }
+        answer.invokeOnCancellation { handler.post { sheet.dismiss() } }
     }
 
     @RequiresApi(34)

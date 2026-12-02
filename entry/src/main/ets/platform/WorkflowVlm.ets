@@ -36,8 +36,9 @@ function olderSeparator(time: string, day: string): boolean {
   return !label.startsWith(fullDate) && !label.startsWith(shortDate) && label.slice(0, 10).replace(/[/.]/g, '-') !== day;
 }
 
-function chatTranscript(text: string, day: string): WechatTranscript | null {
+function chatTranscript(text: string, day: string, olderOnScreen: boolean = false): WechatTranscript | null {
   const messages: string[] = [];
+  const datedMessages: string[] = [];
   let records = 0;
   let older = false;
   // A wrapped field or a line in a long bubble remains part of the same record.
@@ -49,10 +50,15 @@ function chatTranscript(text: string, day: string): WechatTranscript | null {
       older = true;
       continue;
     }
-    messages.push('位置：' + row[1] + '｜发送人：' + (row[1] === '右侧' ? '我' : row[2].trim()) +
-      '｜聊天对象：' + row[3].trim() + '｜时间原文：' + (row[4].trim() || '未显示') + '｜原文：' + row[5]);
+    const message = '位置：' + row[1] + '｜发送人：' + (row[1] === '右侧' ? '我' : row[2].trim()) +
+      '｜聊天对象：' + row[3].trim() + '｜时间原文：' + (row[4].trim() || '未显示') + '｜原文：' + row[5];
+    messages.push(message);
+    const time = row[4].replace(/\s+/g, '').replace(/：/g, ':');
+    if (/^(?:今天)?(?:凌晨|早上|上午|中午|下午|晚上)?(?:[01]?\d|2[0-3]):[0-5]\d$/.test(time) ||
+      nonTodayWechatTimeLabel(message).length > 0) { datedMessages.push(message); }
   }
-  return records > 0 ? { summary: messages.join('\n'), older: older } : null;
+  // If either the frame or the transcript shows a date boundary, undated rows cannot be assigned to today.
+  return records > 0 ? { summary: (older || olderOnScreen ? datedMessages : messages).join('\n'), older: older } : null;
 }
 
 function workflowObject(value: WorkflowJsonValue | undefined): WorkflowJsonMap | null {
@@ -463,12 +469,12 @@ export class WorkflowVlm {
           try { parsedSummary = structuredWechatSummary(response, request.schema as WorkflowJsonMap); }
           catch (error) {
             // Some Decider deployments return the transcription without its JSON envelope.
-            transcript = chatTranscript(response, day);
+            transcript = chatTranscript(response, day, olderOnScreen);
             const empty = /^(?:EMPTY|NONE|\[\])[\s。.!]*$/i.test(response);
             if (transcript === null && !empty) { throw error as Error; }
             parsedSummary = { summary: empty ? '' : response, contains_today_chat: transcript !== null };
           }
-          transcript = transcript ?? chatTranscript(parsedSummary.summary, day);
+          transcript = transcript ?? chatTranscript(parsedSummary.summary, day, olderOnScreen);
           const hasOtherText = parsedSummary.summary.split('\n').some((line: string): boolean =>
             line.trim() !== '' && !/^(?:会话类型|会话名称)\s*[:：]/.test(line));
           if (transcript === null && hasOtherText) { throw new Error('Decider 未返回可核对的微信气泡原文'); }

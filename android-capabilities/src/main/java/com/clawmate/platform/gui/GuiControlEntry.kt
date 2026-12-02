@@ -32,8 +32,8 @@ object GuiControlEntry {
         destination: String, collection: VirtualWorkflowCollection,
     ): WorkflowRunResult {
         val steps = definition.steps
-        if (steps.any { it.action == XhsGuiWorkflow.ACTION }) {
-            return runXhsWorkflow(activity, steps, model, destination, collection)
+        if (XhsGuiWorkflow.matches(definition) || steps.any { it.action == XhsGuiWorkflow.ACTION }) {
+            return runXhsWorkflow(activity, definition, model, destination, collection)
         }
         if (steps.any { it.type == WeiboGuiWorkflow.TYPE && it.action?.startsWith("weibo_") == true }) {
             return runWeiboWorkflow(activity, steps, collection)
@@ -100,17 +100,20 @@ object GuiControlEntry {
         return MikaPhoneEntry.runPublicAction(activity, "采集微博热搜榜", PublicWorkflowAction.Board(run))
     }
 
-    private suspend fun runXhsWorkflow(activity: Activity, steps: List<WorkflowStep>, model: WorkflowModelTool,
+    private suspend fun runXhsWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
         destination: String, collection: VirtualWorkflowCollection,
     ): WorkflowRunResult {
-        val (keyword, task) = try { XhsGuiWorkflow.validate(steps) }
+        val search = try { XhsGuiWorkflow.plan(definition) }
         catch (failure: IllegalArgumentException) {
             return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "小红书 AI 采集配置有误")
         }
-        val local = task == XhsGuiWorkflow.DEFAULT_PROMPT
+        val local = search.prompt == XhsGuiWorkflow.DEFAULT_PROMPT
         if (!local && destination.isBlank()) return WorkflowRunResult(RunStatus.BLOCKED, "自定义笔记采集需要配置 Decider，请从任务卡运行")
-        val run = XhsGuiRun(steps.single(), keyword, task, model, collection)
-        return MikaPhoneEntry.runPublicAction(activity, "在小红书搜索「$keyword」。$task", PublicWorkflowAction.Notes(run, keyword))
+        val run = XhsGuiRun(search, model, collection)
+        val result = MikaPhoneEntry.runPublicAction(activity, "在小红书搜索「${search.keyword}」。${search.prompt}",
+            PublicWorkflowAction.Notes(run, search.keyword))
+        run.finish(result.status, result.message)
+        return run.result.await()
     }
 
     private fun beginAfterConfirmation(activity: Activity, request: GuiControlRequest) {

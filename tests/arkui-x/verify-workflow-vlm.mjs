@@ -143,7 +143,7 @@ await check('today capture sends the workflow prompt with the screenshot and kee
   const run = 'android-88-1';
   const record = (time, text) => '位置：右侧｜发送人：我｜聊天对象：测试｜时间原文：' + time + '｜原文：' + text;
   const large = '跨行消息第一行\n清单第二行\n清单第三行';
-  h.state.response = async () => JSON.stringify({summary: [record('昨天 22:00', '旧消息'),record('09:30','9'),record('09:30',large)].join('\n'),
+  h.state.response = async () => JSON.stringify({summary: [record('未显示','日期不明'),record('昨天 22:00', '旧消息'),record('09:30','9'),record('09:30',large)].join('\n'),
     contains_today_chat: false });
   const req = {...h.request, mode:'summary', captureOnly:true, captureDay:'2026-11-30',
     schema:{summary:{type:'string'},contains_today_chat:{type:'boolean'}},image:'workflows/runs/'+run+'/shot-1/page.jpg'};
@@ -575,43 +575,64 @@ await check('actual workflow loop forwards model result, records provenance and 
   await Workflow.run('/fixture',{id:'task',title:'fixture',sceneId:12},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}});
   assert.equal(marked,1); assert.equal(closed,1); assert.ok([...files.values()].every(v=>v.includes('android_workflow_model')));
 });
-await check('interactive Xiaohongshu run binds Decider and forwards a single native action choice', async () => {
-  const raw = '{"steps":[{"type":"android_accessibility","action":"xhs_public_notes"}]}';
-  const config = { baseUrl: 'https://vision.invalid', model: 'saved-model', apiKey: 'private-key' };
-  let authorized = false; let replied = false; let receipt;
-  const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
-    Bridge: { createBridge: () => ({ async callMethod(method, run, request, payload) {
-      if (method === 'workflowStartCollection') {
-        assert.equal(authorized, true); assert.equal(run, raw);
-        assert.match(request, /^android-/); assert.equal(payload, false);
-        assert.equal(arguments[4], 'https://vision.invalid（saved-model）'); return 'native-run';
-      }
-      assert.equal(run, 'native-run');
-      if (method === 'workflowToolReply') {
-        assert.equal(request, 'choice');
-        assert.equal(JSON.parse(payload).response, '{"action":"read_visible"}');
-        replied = true; return true;
-      }
+await check('the default public notes graph starts collection without requesting a model', async () => {
+  const raw = fs.readFileSync('entry/src/main/resources/rawfile/workflows/configs/default_xhs_public_notes.json', 'utf8');
+  const isPublicNotesGraph = module('entry/src/main/ets/platform/TaskServices.ets', 'isPublicNotesGraph', {});
+  const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId, isPublicNotesGraph,
+    Bridge:{createBridge:()=>({ async callMethod(method, payload, runName, autoSave, destination) {
+      if (method === 'workflowStartCollection') { assert.equal(payload, raw); assert.equal(destination, ''); return 'run'; }
       assert.equal(method, 'workflowPoll');
-      return JSON.stringify(replied ? { v: 1, status: 'done', result: JSON.stringify({
-        status: 'success', message: 'native save', steps: [], resultSummary: ''
-      }) } : { v: 1, status: 'running', tool: { id: 'choice', mode: 'xhs_public_choice' } });
-    } }) },
-    WorkflowVlm: class {
-      async prepareGui(authorize) { await authorize(); return config; }
-      async executeGui(run, tool, savedConfig) {
-        assert.equal(savedConfig, config); assert.equal(tool.mode, 'xhs_public_choice'); return '{"action":"read_visible"}';
-      }
-      cancel() {}
-    },
-    WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture/runs' },
-    DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic: (_, value) => { receipt = value; } }; ensureReady() {} }
+      return JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'已预览',resultSummary:'',steps:[],collectionModelRequests:0})});
+    }})},
+    WorkflowStorage:{updateTaskRun(){},readTaskWorkflowJson:()=>raw,runsDir:()=>'/fixture/runs'},
+    DataManagerFacade:class{storage={ensureDir(){},writeJsonAtomic(){}};ensureReady(){}}
   });
-  assert.equal(await Workflow.run('/fixture', { id: 'xhs' }, {
-    throwIfCancelled() {}, isCancelled: () => false, setHandler() {}
-  }, async () => { authorized = true; }, true), false);
-  assert.equal(receipt.message, 'native save');
-  assert.equal(receipt.result_summary, '');
+  assert.equal(await Workflow.run('/fixture',{ id:'default_xhs_public_notes' },
+    {throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},()=>{ throw Error('unexpected model authorization'); }), false);
+});
+
+await check('custom public notes preserve authorization in both the Harmony graph and the legacy action', async () => {
+  const stock = JSON.parse(fs.readFileSync('entry/src/main/resources/rawfile/workflows/configs/default_xhs_public_notes.json', 'utf8'));
+  const isPublicNotesGraph = module('entry/src/main/ets/platform/TaskServices.ets', 'isPublicNotesGraph', {});
+  stock.context.prompt = '只采集一页';
+  const legacy = { steps:[{type:'android_accessibility',action:'xhs_public_notes',text:'苏州',task_description:'只采集一页'}] };
+  for (const raw of [JSON.stringify(stock), JSON.stringify(legacy)]) {
+    const config = { baseUrl: 'https://vision.invalid', model: 'saved-model', apiKey: 'private-key' };
+    let authorized = false; let replied = false; let receipt;
+    const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId, isPublicNotesGraph,
+      Bridge: { createBridge: () => ({ async callMethod(method, run, request, payload) {
+        if (method === 'workflowStartCollection') {
+          assert.equal(authorized, true); assert.equal(run, raw);
+          assert.match(request, /^android-/); assert.equal(payload, false);
+          assert.equal(arguments[4], 'https://vision.invalid（saved-model）'); return 'native-run';
+        }
+        assert.equal(run, 'native-run');
+        if (method === 'workflowToolReply') {
+          assert.equal(request, 'choice');
+          assert.equal(JSON.parse(payload).response, '{"action":"read_visible"}');
+          replied = true; return true;
+        }
+        assert.equal(method, 'workflowPoll');
+        return JSON.stringify(replied ? { v: 1, status: 'done', result: JSON.stringify({
+          status: 'success', message: 'native save', steps: [], resultSummary: ''
+        }) } : { v: 1, status: 'running', tool: { id: 'choice', mode: 'xhs_public_choice' } });
+      } }) },
+      WorkflowVlm: class {
+        async prepareGui(authorize) { await authorize(); return config; }
+        async executeGui(run, tool, savedConfig) {
+          assert.equal(savedConfig, config); assert.equal(tool.mode, 'xhs_public_choice'); return '{"action":"read_visible"}';
+        }
+        cancel() {}
+      },
+      WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture/runs' },
+      DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic: (_, value) => { receipt = value; } }; ensureReady() {} }
+    });
+    assert.equal(await Workflow.run('/fixture', { id: 'xhs' }, {
+      throwIfCancelled() {}, isCancelled: () => false, setHandler() {}
+    }, async () => { authorized = true; }, true), false);
+    assert.equal(receipt.message, 'native save');
+    assert.equal(receipt.result_summary, '');
+  }
 });
 await check('later deterministic summary preserves existing model provenance in an appended log', async () => {
   let saved='';

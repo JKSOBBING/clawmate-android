@@ -4,6 +4,7 @@ import com.clawmate.app.task.json.WorkflowJsonParser
 import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -45,6 +46,25 @@ class WorkflowRunnerTest {
         assertEquals("屏幕上的原文", result.steps[1].output?.get("response")?.let {
             (it as kotlinx.serialization.json.JsonPrimitive).content
         })
+    }
+
+    @Test
+    fun `first open node only launches even if no later gui task exists`() = runBlocking {
+        for (goal in listOf("打开微信", "打开微信并查看朋友圈", "计算器计算一加一")) {
+          for (tail in listOf("", """,{"id":2,"type":"gui_action","action":"screenshot"}""")) {
+            val modes = mutableListOf<Boolean>()
+            val definition = parse("""{"steps":[{"id":1,"type":"gui_task","task_description":"$goal"}$tail]}""")
+            WorkflowRunnerImpl(guiTask = object : WorkflowGuiTask {
+                override fun isStandaloneLaunch(goal: String) = com.clawmate.platform.gui.MikaAppRequest
+                    .isStandaloneLaunch(goal, listOf("com.tencent.mm" to "微信", "com.android.calculator" to "计算器"))
+                override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome {
+                    modes += openOnly
+                    return StepOutcome.Success(buildJsonObject {})
+                }
+            }).run(definition)
+            assertEquals(listOf(goal == "打开微信"), modes)
+          }
+        }
     }
 
     @Test

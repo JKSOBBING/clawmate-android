@@ -48,4 +48,12 @@ class MikaAppRequestTest {
         assertEquals("fixture.calculator", MikaAppRequest.target("Open Calculator, compute 36 times 17", installed + ("fixture.calculator" to "计算器")))
         assertEquals("tv.danmaku.bili", MikaAppRequest.target("open bilibili", installed + listOf("tv.danmaku.bili" to "哔哩哔哩")))
     }
+
+    @Test fun harmonyElemeLaunchMatchesTheRenamedAndroidPackage() {
+        val renamed = listOf("me.ele" to "淘宝闪购", "fixture.other" to "淘宝闪购")
+        assertEquals("me.ele", MikaAppRequest.target("打开饿了么", renamed))
+        org.junit.Assert.assertTrue(MikaAppRequest.isStandaloneLaunch("打开饿了么", renamed))
+        assertNull(MikaAppRequest.target("打开饿了么", renamed.drop(1)))
+        assertNull(MikaAppRequest.target("打开饿了么", renamed + ("fixture.duplicate" to "饿了么")))
+    }
 }
