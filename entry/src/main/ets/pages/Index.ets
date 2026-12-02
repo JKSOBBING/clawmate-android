@@ -283,8 +283,8 @@ struct Index {
       let request = await Bridge.createBridge('ClawMatePlatform').callMethod('reminderRequest') as string;
       if (request.length === 0 || request === this.reminderNavigation) { return; }
       if (Number(router.getLength()) > 1) {
-        let answer = await promptAction.showDialog({ title: '打开采集任务？', message: '将离开当前页面，请先保存尚未完成的编辑。提醒不会自行执行任务。',
-          buttons: [{ text: '留在当前页', color: '#65718B' }, { text: '打开任务页', color: '#276EF1' }] });
+        let answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '打开采集任务？', message: '将离开当前页面，请先保存尚未完成的编辑。提醒不会自行执行任务。',
+          buttons: [{ text: '留在当前页', color: $r('app.color.ui_text_secondary') }, { text: '打开任务页', color: $r('app.color.ui_accent_blue') }] });
         if (answer.index !== 1) { await Bridge.createBridge('ClawMatePlatform').callMethod('reminderClear', request); return; }
         await router.back({ url: 'pages/Index' });
       }
@@ -492,9 +492,9 @@ struct Index {
       let config: DataManagerModelConfig = { baseUrl: '', apiKey: '', enabled: false };
       if ((AppStorage.get<string>('cloudPlannerBaseUrl') || '').trim()) {
         const target = this.cloudOptions();
-        const choice = await promptAction.showDialog({ title: '同步采集结果',
+        const choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '同步采集结果',
           message: '生成画像会将待整理的采集日志、相关历史证据和已有的画像摘要发送至 ' + target.baseUrl + '（' + target.model + '）。结果保存在本机。',
-          buttons: [{ text: '稍后', color: '#65718B' }, { text: '生成画像', color: '#276EF1' }] });
+          buttons: [{ text: '稍后', color: $r('app.color.ui_text_secondary') }, { text: '生成画像', color: $r('app.color.ui_accent_blue') }] });
         if (choice.index !== 1) { throw new Error('采集结果已保留，可稍后同步'); }
         await this.authorizeCloud();
         const ensure = (): void => {
@@ -566,8 +566,8 @@ struct Index {
     if (interrupted) { this.persistChat(); }
   }
   private async deleteSession(id: string): Promise<void> {
-    let choice = await promptAction.showDialog({ title: '删除会话', message: '删除后无法恢复，是否继续？',
-      buttons: [{ text: '取消', color: '#65718B' }, { text: '删除', color: '#B42318' }] });
+    let choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '删除会话', message: '删除后无法恢复，是否继续？',
+      buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '删除', color: $r('app.color.ui_accent_red') }] });
     if (choice.index !== 1) { return; }
     if (id === this.sessionId) { this.stopVoice(); this.voiceMessageId = ''; this.cancelChat(); this.activeRecord = null; this.sessionId = ''; this.messages = []; }
     if (!ChatSessionStorage.deleteSession(this.context().filesDir, id)) { showToastSafely('删除会话失败'); }
@@ -777,10 +777,10 @@ struct Index {
       await this.authorizeCloud(); this.ensureGeneration(generation);
       let options = this.cloudOptions();
       if (selected.length > 0) {
-        let answer = await promptAction.showDialog({ title: '发送图片到云端聊天？',
+        let answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '发送图片到云端聊天？',
           message: '将准备并发送 ' + String(selected.length) + ' 张图片至 ' + options.baseUrl + '，模型 ' + options.model +
             '。去除元数据并缩放后上传；仅本回合包含图片，历史只发送文字，不运行工具。照片副本保存在本机会话中。',
-          buttons: [{ text: '取消', color: '#65718B' }, { text: '确认发送图片', color: '#4F68FF' }] });
+          buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '确认发送图片', color: $r('app.color.ui_accent_blue') }] });
         this.ensureGeneration(generation);
         if (answer.index !== 1) { return; }
         let latest = this.cloudOptions();
@@ -1000,9 +1000,9 @@ struct Index {
     this.sending = true; this.preparing = true; this.stopAsr();
     try {
       if (!resume && !noteKey && AppStorage.get<string>('androidTaskControlMode') === 'pc') {
-        const answer = await promptAction.showDialog({ title: '本次使用手机执行？',
+        const answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '本次使用手机执行？',
           message: '当前选择了电脑控制。安卓聊天任务可由本机 Mika 执行，本次选择仅用于这条任务。',
-          buttons: [{ text: '取消', color: '#65718B' }, { text: '使用手机', color: '#4F68FF' }] });
+          buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '使用手机', color: $r('app.color.ui_accent_blue') }] });
         this.ensureGeneration(generation);
         if (answer.index !== 1) { return { status: 'cancelled', message: '已取消下发，草稿已保留' }; }
       }
@@ -1484,13 +1484,13 @@ struct Index {
             onOpenLocalCaptures: (): void => {
               Bridge.createBridge('ClawMatePlatform').callMethod('guiCollectionHistory').catch((): void => { showToastSafely('暂时无法打开本机采集记录'); });
             },
-            onOpenMeeting: (): void => { this.stopAsr(); this.stopVoice(); router.pushUrl({ url: 'pages/meeting/MeetingPage' }); },
+            onOpenMeeting: (): void => { this.stopAsr(); this.stopVoice(); router.pushUrl({ url: 'pages/recording/RecordingPage' }); },
             wechatAutoSummaryRunning: this.wechatRunning, wechatAutoSummaryCanStop: this.wechatCanStop,
             wechatAutoSummaryStatus: this.wechatStatus,
             onRunWechatAutoSummary: (request: WechatAutoSummaryRequest): Promise<void> => this.runWechat(request),
             onOpenWechatSummary: (): void => {
-              promptAction.showDialog({ title: '最近采集摘要', message: AndroidWechatCollection.lastSummary(this.context().filesDir) || '尚无已完成的微信采集。',
-                buttons: [{ text: '关闭', color: '#4F68FF' }] }).catch(() => {});
+              promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '最近采集摘要', message: AndroidWechatCollection.lastSummary(this.context().filesDir) || '尚无已完成的微信采集。',
+                buttons: [{ text: '关闭', color: $r('app.color.ui_accent_blue') }] }).catch(() => {});
             },
             onStopWechatAutoSummary: (): void => { this.stopWechat(); }
           })

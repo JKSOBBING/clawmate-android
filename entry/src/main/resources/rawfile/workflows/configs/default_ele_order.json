@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "name": "basic-gui-task",
+    "description": "查看饿了么上的用户订单信息"
+  },
+  "defaults": {
+    "device": "Harmony",
+    "use_qwen3": true,
+    "use_e2e": true,
+    "use_experience": false,
+    "accept_planner_changes": false
+  },
+  "steps": [
+    {
+      "id": 1,
+      "type": "android_accessibility",
+      "action": "collection_open_app",
+      "package_name": "me.ele",
+      "task_description": "请打开「我的 → 全部」。"
+    },
+    {
+      "id": 2,
+      "type": "android_accessibility",
+      "action": "collection_read_pages",
+      "page_limit": 7,
+      "direction": "down"
+    },
+    {
+      "id": 3,
+      "type": "android_accessibility",
+      "action": "collection_preview"
+    }
+  ],
+  "context": {}
+}

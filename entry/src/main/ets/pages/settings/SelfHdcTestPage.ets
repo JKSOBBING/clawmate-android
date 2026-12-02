@@ -23,6 +23,7 @@ interface SetupRow {
 @Entry
 @Component
 struct SelfHdcTestPage {
+  onBackPress(): boolean { router.back(); return true; }
   private scroller: Scroller = new Scroller();
   private bridge = Bridge.createBridge('ClawMatePlatform');
   @State checked: boolean = false;

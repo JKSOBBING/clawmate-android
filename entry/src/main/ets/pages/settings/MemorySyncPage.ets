@@ -40,9 +40,9 @@ struct MemorySyncPage {
       AiServiceAccess.requireAllowed(); let config = this.config();
       if (!await PrivacyConsentDialog.show(this.getUIContext())) { return; }
       if (generation !== this.generation) { return; }
-      let choice = await promptAction.showDialog({ title: '同步聊天长期记忆？',
+      let choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '同步聊天长期记忆？',
         message: '将向 ' + config.baseUrl + ' 的模型 ' + config.model + ' 发送近7天未处理的云端及本地聊天文字、有限上下文，以及待整理日志。排除工具记录和推理。提取结果写入本机长期记忆；删除聊天不会删除已保存记忆。可取消并保留已完成批次。',
-        buttons: [{ text: '取消', color: '#65718B' }, { text: '确认同步', color: '#4F68FF' }] });
+        buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '确认同步', color: $r('app.color.ui_accent_blue') }] });
       if (choice.index !== 1) { return; }
       if (generation !== this.generation) { throw new Error('页面已关闭，同步未执行'); }
       config.ensureActive = (): void => {

@@ -3,6 +3,7 @@ import { router } from '@kit.ArkUI';
 @Entry
 @Component
 struct OpTest {
+  onBackPress(): boolean { router.back(); return true; }
   build() {
     Column({ space: 16 }) {
       AppHeader({ title: '原生推理诊断', showBackButton: true, onBackClick: (): void => { router.back(); } })

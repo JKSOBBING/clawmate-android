@@ -1,0 +1,34 @@
+{
+  "metadata": {
+    "name": "basic-gui-task",
+    "description": "查看哔哩哔哩上的用户浏览记录"
+  },
+  "defaults": {
+    "device": "Harmony",
+    "use_qwen3": true,
+    "use_e2e": true,
+    "use_experience": false,
+    "accept_planner_changes": false
+  },
+  "steps": [
+    {
+      "id": 1,
+      "type": "android_accessibility",
+      "action": "collection_open_app",
+      "package_name": "tv.danmaku.bili",
+      "task_description": "请打开「我的 → 历史记录」。"
+    },
+    {
+      "id": 2,
+      "type": "android_accessibility",
+      "action": "collection_read_pages",
+      "page_limit": 3,
+      "direction": "down"
+    },
+    {
+      "id": 3,
+      "type": "android_accessibility",
+      "action": "collection_preview"
+    }
+  ]
+}

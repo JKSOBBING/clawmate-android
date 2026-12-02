@@ -47,11 +47,6 @@ Push-Location $repoRoot
 try {
     $bootstrapArguments = @('shared-frontend/bootstrap.mjs', '--check-toolchain', '--arkuix-sdk', $resolvedArkuiSdk,
         '--openharmony-sdk', $resolvedOhSdk, '--build-tools', $resolvedBuildTools, '--build-node', $buildNodeExe)
-    if (-not $SourceRoot -and -not ((Test-Path -LiteralPath (Join-Path $scratchRoot 'reference')) -and (Test-Path -LiteralPath $toolFile))) {
-        & $buildNodeExe scripts/export-frontend-inputs.mjs
-        if ($LASTEXITCODE -ne 0) { throw 'Unable to download pinned public frontend sources' }
-        $SourceRoot = Join-Path $scratchRoot 'upstream-inputs'
-    }
     if ($SourceRoot) { $bootstrapArguments += @('--source-root', (Resolve-Path -LiteralPath $SourceRoot).Path) }
     & $buildNodeExe @bootstrapArguments
     if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain/source bootstrap failed' }

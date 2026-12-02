@@ -143,9 +143,9 @@ struct MailSourcesPage {
   }
   private async changeAi(value: boolean): Promise<void> {
     if (!value) { this.aiAllowed = false; this.analysis = ''; return; }
-    let answer = await promptAction.showDialog({ title: '允许 AI 筛选邮件？',
+    let answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '允许 AI 筛选邮件？',
       message: '筛选时会将邮箱中的主题、发件人、有限正文和你的关注偏好发送到所选云模型。发送前会请你确认。',
-      buttons: [{ text: '取消', color: '#667085' }, { text: '允许', color: '#6372D8' }] });
+      buttons: [{ text: '取消', color: $r('app.color.ui_accent_blue') }, { text: '允许', color: $r('app.color.ui_accent_blue') }] });
     this.aiAllowed = answer.index === 1;
   }
   private async save(andRead: boolean): Promise<void> {
@@ -212,8 +212,8 @@ struct MailSourcesPage {
 
   private async clear(): Promise<void> {
     if (this.busy || PersonalSources.busy) { return; }
-    let answer = await promptAction.showDialog({ title: '移除邮箱？', message: '删除本机邮件缓存、邮箱凭据和筛选偏好。服务器上的邮件会保留。',
-      buttons: [{ text: '取消', color: '#667085' }, { text: '移除', color: '#D54A59' }] });
+    let answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '移除邮箱？', message: '删除本机邮件缓存、邮箱凭据和筛选偏好。服务器上的邮件会保留。',
+      buttons: [{ text: '取消', color: $r('app.color.ui_accent_blue') }, { text: '移除', color: $r('app.color.ui_accent_blue') }] });
     if (answer.index !== 1 || !this.active || this.busy || PersonalSources.busy) { return; }
     this.busy = true;
     try {

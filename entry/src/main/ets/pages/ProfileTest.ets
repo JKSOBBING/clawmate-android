@@ -3,6 +3,7 @@ import { router } from '@kit.ArkUI';
 @Entry
 @Component
 struct ProfileTest {
+  onBackPress(): boolean { router.back(); return true; }
   build() {
     Column({ space: 16 }) {
       AppHeader({ title: '原生性能分析', showBackButton: true, onBackClick: (): void => { router.back(); } })

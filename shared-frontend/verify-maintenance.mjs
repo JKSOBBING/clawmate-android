@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { prepareProject } from './prepare.mjs';
 import { fileURLToPath } from 'node:url';
 import { replaceChecked, applyPatches } from './source-patches.mjs';
-import { syncOverlays, recordPrepared, verifyPrepared, sealRuntime, verifyRuntime } from './build-state.mjs';
+import { verifyPrepared, sealRuntime, verifyRuntime } from './build-state.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let passed = 0;
@@ -32,80 +32,76 @@ check('checked regular expressions retain native replacement cursor semantics', 
 });
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'clawmate-maintenance-'));
 try {
-  const put = (file, content = '') => { const full = path.join(fixture, file); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, content); };
-  const source = path.join(fixture, 'authored');
-  const target = path.join(fixture, 'generated/overlays');
-  put('authored/Current.ets', 'current'); put('generated/overlays/Removed.ets', 'stale');
-  check('overlay regeneration removes deleted adaptations and retains authored inputs', () => {
-    syncOverlays(source, target, fixture);
-    assert.ok(!fs.existsSync(path.join(target, 'Removed.ets')));
-    assert.equal(fs.readFileSync(path.join(target, 'Current.ets'), 'utf8'), 'current');
-    assert.equal(fs.readFileSync(path.join(source, 'Current.ets'), 'utf8'), 'current');
-  });
-  check('overlay cleanup refuses paths outside its generated workspace', () => {
-    assert.throws(() => syncOverlays(source, path.join(fixture, '../escape'), fixture), /workspace/);
-  });
-  // A minimal independent project exercises freshness, without modifying the
-  // pinned reference or borrowing the developer's live compiled runtime.
-  for (const file of ['shared-frontend/Input.ets', 'scripts/build-shared.sh', 'experiments/arkui-x/prepare-project.mjs',
-    'experiments/arkui-x/package-android.py', 'experiments/arkui-x/toolchain-lock.json',
-    'entry/src/main/resources/base/media/onboarding_agent.png',
-    'entry/src/main/resources/base/media/onboarding_data_home.png']) put(file, 'fixture');
-  for (const file of ['shared-frontend/upstream-lock.json', 'experiments/arkui-x/ui-upstream-lock.json', 'shared-frontend/resource-lock.json']) put(file, '{"files":[]}');
-  for (const base of ['shared-frontend/template', '.arkui-x-validation/application/project']) {
-    for (const file of ['AppScope/app.json5', 'hvigor/config.json5', 'entry/src/main/resources/strings.json',
-      'entry/src/main/ets/entryability/EntryAbility.ets', 'hvigorfile.ts', 'oh-package.json5', 'entry/oh-package.json5',
-      'entry/hvigorfile.ts', 'entry/src/main/module.json5']) put(base === 'shared-frontend/template' && /^(AppScope|entry)\//.test(file) ? file : base + '/' + file, '{}');
-  }
-  for (const file of ['build-profile.json5', 'entry/build-profile.json5', '.arkui-x/arkui-x-config.json5', 'staged-sources.json']) {
-    put('.arkui-x-validation/application/project/' + file, '{}');
-  }
+  const put = (name, value = '') => {
+    const file = path.join(fixture, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  };
+  const app = 'entry/src/main/';
+  const ets = app + 'ets/';
+  const project = '.arkui-x-validation/application/project/';
+  const settings = ets + 'pages/settings/SettingsCenterPage.ets';
+  const chat = ets + 'pages/chat/ChatPage.ets';
+  put(settings, "import '../../utils/Colors';\nexport const title = 'Settings';");
+  put(chat, "export { color } from '../../utils/Colors';");
+  put(ets + 'utils/Colors.ets', 'export const color = 1;');
+  put(ets + 'entryability/EntryAbility.ets', 'export default class EntryAbility {}');
+  put(ets + 'Unused.ets', 'export const unused = true;');
+  put(app + 'module.json5', JSON.stringify({ module: { pages: '$profile:main_pages', abilities: [{ srcEntry: './ets/entryability/EntryAbility.ets' }] } }));
+  put(app + 'resources/base/profile/main_pages.json', JSON.stringify({ src: ['pages/settings/SettingsCenterPage', 'pages/chat/ChatPage'] }));
+  for (const file of ['AppScope/app.json5', 'entry/build-profile.json5', 'entry/hvigorfile.ts', 'entry/oh-package.json5',
+    'shared-frontend/template/hvigor/hvigor-config.json5', 'shared-frontend/template/build-profile.json5',
+    'shared-frontend/template/.arkui-x/arkui-x-config.json5', 'shared-frontend/template/hvigorfile.ts',
+    'shared-frontend/template/oh-package.json5', 'shared-frontend/bootstrap.mjs', 'shared-frontend/prepare.mjs',
+    'shared-frontend/build-state.mjs', 'experiments/arkui-x/package-android.py', 'shared-frontend/build.ps1',
+    'scripts/build-shared.sh', 'experiments/arkui-x/toolchain-lock.json', '.arkui-x-validation/build-tools/node_modules/fixture']) put(file, '{}');
+  const lock = JSON.stringify({ repository: 'doulujiyao12/mobiinfra-oh', ref: 'a'.repeat(40), files: [] });
+  for (const file of ['shared-frontend/upstream-lock.json', 'experiments/arkui-x/ui-upstream-lock.json', 'shared-frontend/resource-lock.json']) put(file, lock);
+
   const runtimeFile = '.arkui-x-validation/application/runtime/src/main/assets/arkui-x/entry/ets/modules.abc';
   put(runtimeFile, 'compiled'); put('.arkui-x-validation/application/runtime/libs/arm64-v8a/libfixture.so', 'native');
-  check('unchanged preparation and runtime verify with stable digests', () => {
-    const first = recordPrepared(fixture); assert.equal(recordPrepared(fixture).digest, first.digest);
+  const first = prepareProject(fixture);
+  check('checkout sources, route-only pages, imports and ability entries stage without an upstream checkout', () => {
+    for (const name of [settings, chat, ets + 'utils/Colors.ets', ets + 'entryability/EntryAbility.ets']) {
+      assert.deepEqual(fs.readFileSync(path.join(fixture, project + name)), fs.readFileSync(path.join(fixture, name)));
+    }
+    assert.ok(!fs.existsSync(path.join(fixture, project + ets + 'Unused.ets')));
     sealRuntime(fixture); assert.equal(verifyRuntime(fixture).runtimeFiles, 2);
   });
-  check('editing source, generated code or resources invalidates preparation', () => {
-    for (const file of ['shared-frontend/Input.ets', '.arkui-x-validation/application/project/entry/src/main/module.json5',
-      'entry/src/main/resources/strings.json', '.arkui-x-validation/application/project/hvigor/config.json5',
-      'scripts/build-shared.sh']) {
-      const full = path.join(fixture, file), before = fs.readFileSync(full);
-      put(file, 'changed'); assert.throws(() => verifyPrepared(fixture), /stale/); fs.writeFileSync(full, before);
-    }
+  check('a second prepare removes stale generated source and wrappers and preserves the inputs', () => {
+    put(project + ets + 'Removed.ets', 'stale'); put(project + 'hvigor/old.ts', 'stale');
+    const next = prepareProject(fixture);
+    assert.deepEqual(next, first);
+    assert.ok(!fs.existsSync(path.join(fixture, project + ets + 'Removed.ets')));
+    assert.ok(!fs.existsSync(path.join(fixture, project + 'hvigor/old.ts')));
   });
-  check('new preparation requires recompilation and changed runtime fails verification', () => {
-    put('shared-frontend/Input.ets', 'next version'); recordPrepared(fixture);
-    assert.throws(() => verifyRuntime(fixture), /runtime is stale/);
-    sealRuntime(fixture); put(runtimeFile, 'changed binary');
-    assert.throws(() => verifyRuntime(fixture), /runtime is stale/);
+  check('editing a canonical page propagates and invalidates the previous compiled runtime', () => {
+    for (const file of [chat, settings]) {
+      const edit = 'export const updated = true;';
+      put(file, edit);
+      assert.throws(() => verifyPrepared(fixture), /stale/);
+      prepareProject(fixture);
+      assert.equal(fs.readFileSync(path.join(fixture, project + file), 'utf8'), edit);
+      assert.throws(() => verifyRuntime(fixture), /stale/);
+      sealRuntime(fixture);
+    }
+    put(runtimeFile, 'changed binary'); assert.throws(() => verifyRuntime(fixture), /stale/);
+    put(project + app + 'module.json5', 'stale'); assert.throws(() => verifyPrepared(fixture), /stale/);
+  });
+  check('preparation rejects a link inside generated source before cleanup', () => {
+    const target = path.join(fixture, project + ets + 'Redirect');
+    fs.symlinkSync(path.join(fixture, 'AppScope'), target, 'junction');
+    try { assert.throws(() => prepareProject(fixture), /link/i); }
+    finally { fs.unlinkSync(target); }
+    assert.equal(fs.readFileSync(path.join(fixture, 'AppScope/app.json5'), 'utf8'), '{}');
   });
 } finally {
-  // fixture is a direct mkdtemp result under the OS temp directory.
   assert.ok(path.resolve(fixture).startsWith(path.resolve(os.tmpdir()) + path.sep));
   fs.rmSync(fixture, { recursive: true, force: true });
 }
 if (process.argv.includes('--prepare-twice')) {
-  const prepare = () => {
-    const result = spawnSync(process.execPath, ['shared-frontend/prepare.mjs'], { cwd: repo, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-    return verifyPrepared(repo);
-  };
-  check('two real preparations are identical despite a stale overlay from an older adaptation', () => {
-    const first = prepare();
-    const stale = path.join(repo, '.arkui-x-validation/application/overlays/pages/onboarding/FirstLaunchOnboarding.ets');
-    const staleSource = path.join(repo, '.arkui-x-validation/application/project/entry/src/main/ets/platform/Abandoned.ets');
-    const staleWrapper = path.join(repo, '.arkui-x-validation/application/project/hvigor/orphan-wrapper.js');
-    assert.ok(!fs.existsSync(stale), 'Do not overwrite a live overlay');
-    fs.mkdirSync(path.dirname(stale), { recursive: true });
-    fs.writeFileSync(stale, '// stale adaptation must never enter the compilation input');
-    assert.ok(!fs.existsSync(staleSource) && !fs.existsSync(staleWrapper));
-    fs.writeFileSync(staleSource, '// untracked old generated source');
-    fs.writeFileSync(staleWrapper, '// wrapper from an older template');
-    const second = prepare();
-    assert.equal(second.digest, first.digest);
-    assert.ok(!fs.existsSync(stale));
-    assert.ok(!fs.existsSync(staleSource) && !fs.existsSync(staleWrapper));
+  check('two real preparations produce identical source and output digests', () => {
+    assert.deepEqual(prepareProject(repo), prepareProject(repo));
   });
 }
-console.log(JSON.stringify({ passed, scope: 'Source adaptation, preparation determinism and stale runtime prevention' }));
+console.log(JSON.stringify({ passed }));

@@ -69,3 +69,11 @@ const bridge = fs.readFileSync(path.join(repo, 'shared-app/src/main/java/com/cla
 assert(!bridge.includes('DataManager') || bridge.includes('ArkTS owns'));
 assert(!bridge.includes('SQLite') && !bridge.includes('dailyLogRoot'));
 console.log('PASS native bridge does not write a second copy of host business storage');
+
+const ets = path.join(repo, 'entry/src/main/ets');
+const routes = JSON.parse(fs.readFileSync(path.join(repo, 'entry/src/main/resources/base/profile/main_pages.json'))).src;
+assert.ok(routes.includes('pages/meeting/MeetingPage') && routes.includes('pages/recording/RecordingPage'));
+const legacyRoute = fs.readFileSync(path.join(ets, 'pages/meeting/MeetingPage.ets'), 'utf8');
+assert.match(legacyRoute, /router\.replaceUrl\(\{ url: 'pages\/recording\/RecordingPage', params: router\.getParams\(\)/);
+assert.match(fs.readFileSync(path.join(ets, 'pages/Index.ets'), 'utf8'), /router\.pushUrl\(\{ url: 'pages\/recording\/RecordingPage'/);
+console.log('PASS recording navigation preserves the previous Android route and back stack');

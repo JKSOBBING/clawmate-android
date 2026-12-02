@@ -17,7 +17,7 @@ export class AndroidPrivacyPolicy {
 
   static reviewConsent(ui: UIContext): void {
     const allowed = AiServiceAccess.isAllowed() && PrivacyConsent.isAccepted();
-    ui.showAlertDialog({
+    ui.showAlertDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD, cornerRadius: 24, 
       title: '云端处理授权',
       message: PRIVACY_DECLARATION,
       autoCancel: true,

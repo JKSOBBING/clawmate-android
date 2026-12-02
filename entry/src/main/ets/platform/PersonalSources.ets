@@ -96,9 +96,9 @@ export class PersonalSources {
       let key = InstalledModels.key('Planner', base, AppStorage.get<string>('cloudPlannerApiKey') || AppStorage.get<string>('cloudApiKey') || '');
       if (expected && (expected.baseUrl !== base || expected.model !== model || expected.apiKey !== key)) { throw new Error('聊天模型配置已变化，请重新发送'); }
       validatePlanner(base.trim(), model.trim());
-      let choice = await promptAction.showDialog({ title: kind === 'calendar' ? '允许本次日历问答？' : '允许本次邮件问答？',
+      let choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: kind === 'calendar' ? '允许本次日历问答？' : '允许本次邮件问答？',
         message: '将向 ' + base + '（' + model + '）发送最多10项匹配记录的标题、时间及有限正文。同步于 ' + new Date(snapshot.syncedAt).toLocaleString() + '。内容可能含私人信息，回答将保存在聊天记录。',
-        buttons: [{ text: '取消', color: '#666666' }, { text: '允许本次', color: '#4F68FF' }] });
+        buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '允许本次', color: $r('app.color.ui_accent_blue') }] });
       if (choice.index !== 1 || !active()) { throw new Error('用户未同意或请求已取消'); }
       AiServiceAccess.requireAllowed(); PrivacyConsent.requireAccepted();
       if (key !== (InstalledModels.key('Planner', base, AppStorage.get<string>('cloudPlannerApiKey') || AppStorage.get<string>('cloudApiKey') || ''))) { throw new Error('模型凭据改变，请重试'); }

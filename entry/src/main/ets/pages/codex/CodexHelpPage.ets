@@ -1,5 +1,5 @@
-import { common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import Bridge from '@arkui-x.bridge';
+import { pasteboard } from '../../platform/Pasteboard';
 import { router } from '@kit.ArkUI';
 import { AppTheme } from '../../utils/AppTheme';
 import { AppHeader, APP_HEADER_CONTENT_GAP } from '../../components/AppHeader';
@@ -45,8 +45,9 @@ struct CodexHelpPage {
 
   private async openLink(url: string): Promise<void> {
     try {
-      const context = getContext(this) as common.UIAbilityContext;
-      await context.openLink(url);
+      const bridge: ESObject = Bridge.createBridge('ClawMatePlatform');
+      const opened = await bridge.callMethod('openLink', url) as boolean;
+      if (!opened) { throw new Error('no handler'); }
     } catch (e) {
       showToastSafely('无法打开浏览器，可复制链接后访问', 2200);
     }

@@ -1,0 +1,11 @@
+{
+  "apiType": "stageMode",
+  "targets": [
+    {
+      "name": "default"
+    }
+  ],
+  "buildOption": {
+    "arkOptions": {}
+  }
+}

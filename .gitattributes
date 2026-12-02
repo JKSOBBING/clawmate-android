@@ -16,6 +16,12 @@ shared-app/integrations/meeting/android/meeting-sdk/src/main/python/** text eol=
 shared-app/integrations/meeting/android/meeting-sdk/src/main/assets/notices/meeting/** -text whitespace=-trailing-space
 shared-app/integrations/meeting/codec-sources/** -text whitespace=-trailing-space
 
-# Frontend overlays are matched against pinned LF source fragments.
+# Keep source bytes stable when comparing the two platform trees.
 *.ets text eol=lf
 *.mjs text eol=lf
+
+AppScope/**/*.json* text eol=lf
+entry/**/*.json* text eol=lf
+entry/**/*.ts text eol=lf
+entry/**/*.svg text eol=lf
+entry/src/main/resources/rawfile/codex_math/** -text

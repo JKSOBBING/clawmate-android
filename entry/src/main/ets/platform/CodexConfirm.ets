@@ -32,7 +32,7 @@ export class CodexConfirm {
       setTimeout((): void => { finish(false); }, CONFIRM_TIMEOUT_MS);
     });
     try {
-      ui.showAlertDialog({
+      ui.showAlertDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD, cornerRadius: 24, 
         title: title,
         message: message,
         autoCancel: false,

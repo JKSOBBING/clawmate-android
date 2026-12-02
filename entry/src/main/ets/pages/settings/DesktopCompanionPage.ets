@@ -6,6 +6,7 @@ import { showToastSafely } from '../../utils/PromptSafe';
 @Entry
 @Component
 struct DesktopCompanionPage {
+  onBackPress(): boolean { router.back(); return true; }
   @StorageLink('desktopCompanionDownloadUrl') downloadUrl: string = '';
   build() {
     Column({ space: 16 }) {

@@ -323,12 +323,12 @@ export class WorkflowVlm {
     const history = today && !!request.schema && Object.keys(request.schema).includes('continue_history');
     if (this.automaticFrames && ownFrame && (!guiResult || this.captureDestination !== null)) { this.pinDestination(config); }
     else {
-      let answer = await promptAction.showDialog({ title: '发送图片进行视觉问答？',
+      let answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '发送图片进行视觉问答？',
         message: '将发送' + paths.length.toString() + '张图片和以下完整问题至 ' + config.baseUrl + '，模型 ' + (config.model || '服务端默认 Decider') +
           (config.baseUrl.startsWith('http://') ? '。此测试服务使用 HTTP 明文传输。' : '。') + '\n图片：' + paths.join('\n') + '\n问题：' + request.question +
           (request.schema ? '\n包含任务中配置的JSON输出要求。' : '') + '\n' +
           (summary ? '成功摘要将保存到本机日志。' : '回答将保存在本次运行结果中。'),
-        buttons: [{ text: '取消', color: '#65718B' }, { text: '发送图片', color: '#276EF1' }] });
+        buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '发送图片', color: $r('app.color.ui_accent_blue') }] });
       if (answer.index !== 1) { throw new Error('用户取消视觉问答，未发送图片'); }
       if (guiResult) { this.pinDestination(config); }
     }

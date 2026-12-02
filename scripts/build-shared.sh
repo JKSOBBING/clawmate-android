@@ -29,10 +29,6 @@ done
 bootstrap=(--check-toolchain --arkuix-sdk "$ARKUIX_SDK_HOME" --openharmony-sdk "$OpenHarmony_HOME"
            --build-tools "$ARKUI_BUILD_TOOLS" --build-node "$build_node")
 cd "$repo"
-if [ -z "$upstream" ] && { [ ! -d "$repo/.arkui-x-validation/reference" ] || [ ! -f "$repo/.arkui-x-validation/toolchain.local.json" ]; }; then
-    "$build_node" scripts/export-frontend-inputs.mjs
-    upstream="$repo/.arkui-x-validation/upstream-inputs"
-fi
 [ -z "$upstream" ] || bootstrap+=(--source-root "$upstream")
 "$build_node" shared-frontend/bootstrap.mjs "${bootstrap[@]}"
 "$build_node" shared-frontend/prepare.mjs

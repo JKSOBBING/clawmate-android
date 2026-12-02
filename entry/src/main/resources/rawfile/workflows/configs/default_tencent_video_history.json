@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "name": "basic-gui-task",
+    "description": "查看腾讯视频上的用户观看记录"
+  },
+  "defaults": {
+    "device": "Harmony",
+    "use_qwen3": true,
+    "use_e2e": true,
+    "use_experience": false,
+    "accept_planner_changes": false
+  },
+  "steps": [
+    {
+      "id": 1,
+      "type": "android_accessibility",
+      "action": "collection_open_app",
+      "package_name": "com.tencent.qqlive",
+      "task_description": "请在个人中心打开「观看历史」。"
+    },
+    {
+      "id": 2,
+      "type": "android_accessibility",
+      "action": "collection_read_pages",
+      "page_limit": 3,
+      "direction": "down"
+    },
+    {
+      "id": 3,
+      "type": "android_accessibility",
+      "action": "collection_preview"
+    }
+  ],
+  "context": {}
+}

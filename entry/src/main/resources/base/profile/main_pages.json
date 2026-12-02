@@ -1,0 +1,22 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/gallery/GalleryPage",
+    "pages/collection/CollectionGroupDetailPage",
+    "pages/collection/PeopleInfoPage",
+    "pages/collection/PersonInfoPage",
+    "pages/task/WorkflowFileViewer",
+    "pages/settings/DesktopCompanionPage",
+    "pages/settings/SelfHdcTestPage",
+    "pages/LogView",
+    "pages/OpTest",
+    "pages/ProfileTest",
+    "pages/settings/MemorySyncPage",
+    "pages/settings/CalendarSourcesPage",
+    "pages/settings/MailSourcesPage",
+    "pages/recording/RecordingPage",
+    "pages/meeting/MeetingPage",
+    "pages/task/GuiPlanPage",
+    "pages/codex/CodexHelpPage"
+  ]
+}

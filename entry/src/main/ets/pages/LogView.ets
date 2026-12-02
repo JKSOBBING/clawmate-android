@@ -58,6 +58,7 @@ interface ExportResult {
 @Entry
 @Component
 struct LogView {
+  onBackPress(): boolean { router.back(); return true; }
   @StorageProp('cloudAgentLogs') cloudLogs: string = '';
   @StorageProp('galleryLogs') galleryLogs: string = '';
   @State private mikaHistory: string = '正在读取…';

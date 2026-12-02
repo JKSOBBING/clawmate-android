@@ -18,7 +18,7 @@ export async function ensureCollectionAccess(cancellation: WorkflowCancellation,
     const buttons: promptAction.Button[] = [{ text: '取消任务', color: $r('app.color.ui_text_secondary') }];
     if (access) { buttons.push({ text: '开启无障碍', color: $r('app.color.ui_accent_blue') }); }
     if (pair) { buttons.push({ text: '连接无线助手', color: $r('app.color.ui_accent_blue') }); }
-    const choice = await promptAction.showDialog({ title: '开启采集所需服务', message: message, buttons: buttons })
+    const choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '开启采集所需服务', message: message, buttons: buttons })
       .catch((): promptAction.ShowDialogSuccessResponse => { return { index: -1 }; });
     if (choice.index <= 0) { cancellation.cancel(); cancellation.throwIfCancelled(); }
     cancellation.throwIfCancelled();

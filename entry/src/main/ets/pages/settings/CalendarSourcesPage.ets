@@ -276,8 +276,8 @@ struct PersonalSourcesPage {
 
   private async clear(): Promise<void> {
     if (this.busy || PersonalSources.busy) { return; }
-    let choice = await promptAction.showDialog({ title: '清除日历记忆？', message: '仅清除本机副本，不删除系统日程。已保存在聊天中的回答需自行删除会话。',
-      buttons: [{ text: '取消', color: '#667085' }, { text: '清除', color: '#D94848' }] });
+    let choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '清除日历记忆？', message: '仅清除本机副本，不删除系统日程。已保存在聊天中的回答需自行删除会话。',
+      buttons: [{ text: '取消', color: $r('app.color.ui_accent_blue') }, { text: '清除', color: $r('app.color.ui_accent_blue') }] });
     if (choice.index !== 1 || !this.active || this.busy || PersonalSources.busy) { return; }
     try {
       await PersonalSources.call('sourcesClear', 'calendar');
