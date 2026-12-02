@@ -21,7 +21,7 @@ for (let index = 2; index < process.argv.length; index++) {
   if (!allowed.has(argument)) throw new Error(`Unknown argument: ${argument}`);
 }
 if (process.argv.includes('--help')) {
-  console.log('Stage pinned sources into the generated probe: [--raw] [--original-transport] [--simulate-upstream]');
+  console.log('Stage a probe: [--project <prepared probe>] [--entry <page.ets>] [--overlay <ets directory>] [--routes <profile.json>] [--raw] [--original-transport] [--simulate-upstream]');
   process.exit(0);
 }
 const repo = path.resolve(here, '../..');
@@ -178,14 +178,6 @@ if (simulateUpstream) {
   sources.set('pages/home/HomePage.ets', replaceChecked(home, "Text('今日概览')", "Text('今日概览 · 同步验证')"));
 }
 
-if (options.has('--overlay')) {
-  const overlay = path.resolve(options.get('--overlay'));
-  for (const item of fs.readdirSync(overlay, { recursive: true, withFileTypes: true })) {
-    if (!item.isFile() || !item.name.endsWith('.ets')) continue;
-    const file = path.join(item.parentPath, item.name);
-    sources.set(path.relative(overlay, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8'));
-  }
-}
 // Platform adaptations that introduce new imports must run before the reachability walk,
 // otherwise the modules they reference are never picked up.
 if (sources.has('pages/codex/CodexPage.ets')) {
@@ -208,6 +200,15 @@ if (sources.has('pages/codex/CodexPage.ets')) {
   if (sources.has('pages/codex/CodexHelpPage.ets')) {
     const { adaptCodexHelpPage } = await import('./patches/codex/codex-help-patches.mjs');
     sources.set('pages/codex/CodexHelpPage.ets', adaptCodexHelpPage(sources.get('pages/codex/CodexHelpPage.ets')));
+  }
+}
+// Explicit overlays are already adapted and take precedence over probe transforms.
+if (options.has('--overlay')) {
+  const overlay = path.resolve(options.get('--overlay'));
+  for (const item of fs.readdirSync(overlay, { recursive: true, withFileTypes: true })) {
+    if (!item.isFile() || !item.name.endsWith('.ets')) continue;
+    const file = path.join(item.parentPath, item.name);
+    sources.set(path.relative(overlay, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8'));
   }
 }
 // A page reached only through router.pushUrl is not an import, so the reachability walk

@@ -89,4 +89,4 @@ For a development build, use `-BuildMode debug` on Windows or omit `--release` o
    node tests/arkui-x/verify.mjs
    ```
 
-`experiments/arkui-x/prepare-project.mjs` 保留独立的上游探针，`tools/arkui-x/patches/` 中的转换供探针或对照测试使用。工作流资源还内置了离线回退和旧版数据迁移逻辑，调整默认步骤时也需核对 `utils/WorkflowStorage.ets`。相关用例在 `tests/arkui-x/verify-integration.mjs`。
+`experiments/arkui-x/prepare-project.mjs` 保留独立的上游探针。在已初始化的探针工程中，传入 `--project <探针目录> --overlay entry/src/main/ets` 可验证采用 Android 适配源码的依赖图。`tools/arkui-x/patches/` 中的转换供探针或对照测试使用。工作流资源还内置了离线回退和旧版数据迁移逻辑，调整默认步骤时也需核对 `utils/WorkflowStorage.ets`。相关用例在 `tests/arkui-x/verify-integration.mjs`。
