@@ -21,6 +21,9 @@ await check('old and new system activity labels render consistently', () => {
   assert.equal(phoneActivityText('手机任务 · 已完成'), '手机任务 · 已完成');
   assert.equal(phoneSessionPreview('任务未完成：无法启动或继续 Mika 手机任务'), '任务未完成：无法启动或继续手机任务');
   assert.equal(phoneSessionPreview('查找 Mika 的资料'), '查找 Mika 的资料');
+  assert.equal(phoneActivityText('[E1] 联系人 Mika 手机控制小组'), '[E1] 联系人 Mika 手机控制小组');
+  assert.equal(phoneActivityText('Mika 和 Mikado 出席了会议'), 'Mika 和 Mikado 出席了会议');
+  assert.equal(phoneSessionPreview('任务未完成：Mika 无法读取页面'), '任务未完成：手机助手无法读取页面');
 });
 
 const { MemoryQuery } = module('entry/src/main/ets/platform/MemoryQuery.ets', 'MemoryQuery');
