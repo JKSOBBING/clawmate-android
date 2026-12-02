@@ -54,6 +54,8 @@ For a development build, use `-BuildMode debug` on Windows or omit `--release` o
 
 ## 源码对应与上游更新
 
+桌面和应用内的产品名统一为 `ClawMate`。页面、提示和通知用「手机任务」「记忆管理」「运行记录」等功能名称。
+
 在 Android 仓库直接编辑下列路径。构建脚本将当前分支的文件复制到 `.arkui-x-validation/application/project/` 供 Hvigor 编译。该目录可以重新生成。
 
 | 在两端查找的内容 | Android 仓库路径 |
