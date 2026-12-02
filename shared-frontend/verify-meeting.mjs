@@ -73,7 +73,12 @@ console.log('PASS native bridge does not write a second copy of host business st
 const ets = path.join(repo, 'entry/src/main/ets');
 const routes = JSON.parse(fs.readFileSync(path.join(repo, 'entry/src/main/resources/base/profile/main_pages.json'))).src;
 assert.ok(routes.includes('pages/meeting/MeetingPage') && routes.includes('pages/recording/RecordingPage'));
-const legacyRoute = fs.readFileSync(path.join(ets, 'pages/meeting/MeetingPage.ets'), 'utf8');
-assert.match(legacyRoute, /router\.replaceUrl\(\{ url: 'pages\/recording\/RecordingPage', params: router\.getParams\(\)/);
+for (const route of ['pages/recording/RecordingPage', 'pages/meeting/MeetingPage']) {
+  const page = fs.readFileSync(path.join(ets, route + '.ets'), 'utf8');
+  assert.match(page, /RecordingContent\(\{ visibility: this\.visibility \}\)/);
+  assert.match(page, /onPageHide\(\): void \{ this\.visibility\.hide\(\); \}/);
+  assert.match(page, /onPageShow\(\): void \{ this\.visibility\.show\(\); \}/);
+  assert.doesNotMatch(page, /router\.(push|replace)/);
+}
 assert.match(fs.readFileSync(path.join(ets, 'pages/Index.ets'), 'utf8'), /router\.pushUrl\(\{ url: 'pages\/recording\/RecordingPage'/);
 console.log('PASS recording navigation preserves the previous Android route and back stack');

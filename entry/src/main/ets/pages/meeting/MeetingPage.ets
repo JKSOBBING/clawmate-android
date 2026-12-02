@@ -1,14 +1,15 @@
-import { router } from '@kit.ArkUI';
+import { RecordingContent, RecordingVisibility } from '../recording/RecordingContent';
 
-// Preserve callers of the original Android route and their back stack.
+// Legacy Android route. Render the same screen in the current router entry.
 @Entry
 @Component
 struct MeetingPage {
-  aboutToAppear(): void {
-    router.replaceUrl({ url: 'pages/recording/RecordingPage', params: router.getParams() });
-  }
+  private visibility: RecordingVisibility = new RecordingVisibility();
+
+  onPageShow(): void { this.visibility.show(); }
+  onPageHide(): void { this.visibility.hide(); }
 
   build() {
-    Column() {}
+    RecordingContent({ visibility: this.visibility })
   }
 }
