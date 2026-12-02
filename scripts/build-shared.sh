@@ -30,15 +30,15 @@ bootstrap=(--check-toolchain --arkuix-sdk "$ARKUIX_SDK_HOME" --openharmony-sdk "
            --build-tools "$ARKUI_BUILD_TOOLS" --build-node "$build_node")
 cd "$repo"
 [ -z "$upstream" ] || bootstrap+=(--source-root "$upstream")
-"$build_node" shared-frontend/bootstrap.mjs "${bootstrap[@]}"
-"$build_node" shared-frontend/prepare.mjs
+"$build_node" tools/arkui-x/bootstrap.mjs "${bootstrap[@]}"
+"$build_node" tools/arkui-x/prepare.mjs
 (
     cd "$project"
     "$build_node" "$ARKUI_BUILD_TOOLS/node_modules/@ohos/hvigor/bin/hvigor.js" --mode module \
         -p module=entry@default -p product=default -p "buildMode=$mode" assembleHap --no-daemon --no-parallel
 )
-python3 experiments/arkui-x/package-android.py --project "$project" --sdk "$ARKUIX_SDK_HOME/20/arkui-x" --android-app "$runtime"
-"$build_node" shared-frontend/build-state.mjs seal
+python3 tools/arkui-x/package-android.py --project "$project" --sdk "$ARKUIX_SDK_HOME/20/arkui-x" --android-app "$runtime"
+"$build_node" tools/arkui-x/build-state.mjs seal
 if [ "$skip_gradle" -eq 0 ]; then
     variant=Debug
     if [ "$mode" = release ]; then variant=Release; fi
@@ -48,9 +48,9 @@ if [ "$skip_gradle" -eq 0 ]; then
     apk_name="shared-app-debug.apk"
     if [ "$mode" = release ]; then apk_name="shared-app-release-unsigned.apk"; fi
     apk="$repo/shared-app/build/outputs/apk/$mode/$apk_name"
-    python3 -B shared-frontend/verify-meeting-native.py --sdk-root "${MEETING_SDK_ROOT:-$repo/shared-app/integrations/meeting}" \
+    python3 -B tests/arkui-x/verify-meeting-native.py --sdk-root "${MEETING_SDK_ROOT:-$repo/shared-app/integrations/meeting}" \
         --ndk "$ANDROID_HOME/ndk/25.2.9519653" --apk "$apk"
-    python3 -B shared-frontend/audit-apk.py "$apk" --runtime-root "$runtime" \
+    python3 -B tools/arkui-x/audit-apk.py "$apk" --runtime-root "$runtime" \
         --output "$repo/.arkui-x-validation/application/apk-native-audit.json" --require-16kb
     "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
 fi

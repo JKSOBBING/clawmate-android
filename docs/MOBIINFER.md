@@ -35,7 +35,7 @@ Mika 的手机任务涉及结构化工具调用、逐应用授权、可能的截
 
 ## 回归
 
-运行 `:android-capabilities:testDebugUnitTest --tests "com.clawmate.platform.localmodel.*"`、`node shared-frontend/verify-context.mjs` 和 `node shared-frontend/verify-integration.mjs`。按共享宿主流程重新编译 ArkTS、构建 APK，并核对新增 ELF 的 LOAD 对齐和 APK 的 zipalign 结果。
+运行 `:android-capabilities:testDebugUnitTest --tests "com.clawmate.platform.localmodel.*"`、`node tests/arkui-x/verify-context.mjs` 和 `node tests/arkui-x/verify-integration.mjs`。按共享宿主流程重新编译 ArkTS、构建 APK，并核对新增 ELF 的 LOAD 对齐和 APK 的 zipalign 结果。
 
 复测 App 推荐的 Mobi 2B 时，分别记录两种交付物。推荐下载包的 `llm.mnn.weight` 为 2,120,738,968 字节，SHA-256 为 `23c072fb9a870812cdf4c859bf2fe57b3b9594852fb8794dc34dbf62c0c29095`。同一检查点的文本 GGUF 可从 [原始模型仓库](https://modelscope.cn/models/YYDH21/mobi0402_2B_halfimage_rl) 的版本 `02bd014300496e99cedc74d47de6708a76dba22d` 导出。原始 `model.safetensors` 的 SHA-256 为 `573cc1807edf146c088e60d09e2a9dbe9028dbaf2e29b38a7f0cc4c0a4066efc`。使用固定 MobiInfer 源码中的 `convert_hf_to_gguf.py`，输入包含模型配置、权重和原始分词器的完整目录。Q8_0 会重新量化语言主干；此导出用于复现文字模型元数据。运行时从 MNN 包转换的语言权重经过另一轮量化，两个 GGUF 的文件摘要会不同。
 

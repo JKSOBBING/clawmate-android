@@ -27,7 +27,7 @@ export class RecordingVisibility {
 
 @Component
 export struct RecordingContent {
-  visibility: RecordingVisibility = new RecordingVisibility();
+  pageLifecycle: RecordingVisibility = new RecordingVisibility();
   @State message: string = '正在准备本地语音纪要服务…';
   @State ready: boolean = false;
   @State busy: boolean = false;
@@ -64,8 +64,8 @@ export struct RecordingContent {
   private polling: boolean = false;
 
   aboutToAppear(): void {
-    this.visibility.show = (): void => { this.resumePage(); };
-    this.visibility.hide = (): void => { this.pausePage(); };
+    this.pageLifecycle.show = (): void => { this.resumePage(); };
+    this.pageLifecycle.hide = (): void => { this.pausePage(); };
     this.active = true;
     this.api.initialize().then((): void => { this.initialized = true; this.api.attach().then((): void => { this.tick(); }); })
       .catch((error: Error): void => {
@@ -74,8 +74,8 @@ export struct RecordingContent {
       });
   }
   aboutToDisappear(): void {
-    this.visibility.show = (): void => {};
-    this.visibility.hide = (): void => {};
+    this.pageLifecycle.show = (): void => {};
+    this.pageLifecycle.hide = (): void => {};
     this.pausePage();
     this.api.close();
   }

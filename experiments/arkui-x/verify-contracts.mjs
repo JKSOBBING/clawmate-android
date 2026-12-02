@@ -13,7 +13,7 @@ if (rootArg < 0 || !process.argv[rootArg + 1]) {
   throw new Error('Usage: node verify-contracts.mjs --source-root <read-only HarmonyOS checkout>');
 }
 const root = path.resolve(process.argv[rootArg + 1]);
-const lock = JSON.parse(readFileSync(path.join(here, 'upstream-lock.json'), 'utf8'));
+const lock = JSON.parse(readFileSync(path.join(here, '../../tools/arkui-x/locks/probe-lock.json'), 'utf8'));
 const modules = {};
 for (const file of lock.files) {
   const bytes = readFileSync(path.join(root, file.path));

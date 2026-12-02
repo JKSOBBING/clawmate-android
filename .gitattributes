@@ -25,3 +25,4 @@ entry/**/*.json* text eol=lf
 entry/**/*.ts text eol=lf
 entry/**/*.svg text eol=lf
 entry/src/main/resources/rawfile/codex_math/** -text
+tools/arkui-x/template/** text eol=lf

@@ -17,7 +17,7 @@
 *.sqlite3
 *.sqlite-*
 *.sqlite3-*
-/shared-frontend/verification-*.json
+/tests/arkui-x/verification-*.json
 /experiments/arkui-x/*-results.json
 /experiments/arkui-x/audit-summary.json
 

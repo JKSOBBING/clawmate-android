@@ -4,12 +4,14 @@ import { RecordingContent, RecordingVisibility } from '../recording/RecordingCon
 @Entry
 @Component
 struct MeetingPage {
-  private visibility: RecordingVisibility = new RecordingVisibility();
+  private pageLifecycle: RecordingVisibility = new RecordingVisibility();
 
-  onPageShow(): void { this.visibility.show(); }
-  onPageHide(): void { this.visibility.hide(); }
+  onPageShow(): void { this.pageLifecycle.show(); }
+  onPageHide(): void { this.pageLifecycle.hide(); }
 
   build() {
-    RecordingContent({ visibility: this.visibility })
+    Stack() {
+      RecordingContent({ pageLifecycle: this.pageLifecycle })
+    }.width('100%').height('100%')
   }
 }

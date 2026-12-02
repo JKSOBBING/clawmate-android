@@ -150,11 +150,11 @@ dependencies {
 tasks.named('preBuild').configure {
     doFirst {
         if (!new File(runtimeDir, 'src/main/assets/arkui-x/entry/ets/modules.abc').isFile()) {
-            throw new GradleException('Compile and package shared-frontend first; see shared-frontend/README.md')
+            throw new GradleException('Compile and package shared-frontend first; see tools/arkui-x/README.md')
         }
         project.exec {
             workingDir rootProject.projectDir
-            commandLine 'node', 'shared-frontend/build-state.mjs', 'verify'
+            commandLine 'node', 'tools/arkui-x/build-state.mjs', 'verify'
         }
     }
 }

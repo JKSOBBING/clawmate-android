@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { adaptCodexApprovalCard } from '../../shared-frontend/adapters/pages/codex/codex-approval-patches.mjs';
-import { adaptCodexPage, adaptCodexTypes } from '../../shared-frontend/adapters/pages/codex/codex-page-patches.mjs';
 
-const reference = new URL('../../.arkui-x-validation/reference/entry/src/main/ets/', import.meta.url);
-const read = path => readFileSync(new URL(path, reference), 'utf8');
+const sources = new URL('../../entry/src/main/ets/', import.meta.url);
+const read = path => readFileSync(new URL(path, sources), 'utf8');
 const load = async text => import('data:text/javascript;base64,' +
   Buffer.from(stripTypeScriptTypes(text, { mode: 'transform' })).toString('base64'));
 
-const page = adaptCodexPage(read('pages/codex/CodexPage.ets'));
+const page = read('pages/codex/CodexPage.ets');
 assert.match(page, /CodexPickers\.scanPairingCode\(\)/);
 assert.match(page, /CodexPickers\.pickDocument\('pairing'\)/);
 assert.match(page, /CodexPickers\.pickDocument\(image \? 'image' : 'file'\)/);
@@ -17,11 +15,11 @@ assert.doesNotMatch(page, /DocumentViewPicker|@kit\.ScanKit/);
 const pair = page.slice(page.indexOf('private async pairFromInput()'), page.indexOf('private chooseModel('));
 assert.match(pair, /await candidate\.pair\(bundle\)[\s\S]*?if \(this\.remember\) \{\s*try \{ await CodexCredentialStore\.save\(connection, bundle\.name\); \}[\s\S]*?await this\.connect\('', bundle\.name\)/);
 
-const approval = adaptCodexApprovalCard(read('pages/codex/CodexApprovalCard.ets'));
+const approval = read('pages/codex/CodexApprovalCard.ets');
 assert.match(approval, /Button\('拒绝'\)\.enabled\(!this\.busy\)\.onClick\(.*'decline'/);
 assert.match(approval, /'accept', \[\]/);
 
-const { mergeCodexTask } = await load(adaptCodexTypes(read('pages/codex/CodexTypes.ets')));
+const { mergeCodexTask } = await load(read('pages/codex/CodexTypes.ets'));
 const current = { id: 'task', revision: 1, items: [{ id: 'answer', kind: 'assistant', text: '正在' }] };
 const taskDelta = {
   baseRevision: 1,

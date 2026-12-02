@@ -15,7 +15,7 @@
    | `PGYER_CHANNEL_KEY` | 有单独的蒲公英分发渠道时选填 |
 
 3. 打开 `https://<更新域名>/android?packageName=com.clawmate.experience&versionCode=1` 检查配置。若已发布高于 1 的可下载版本，应返回版本信息。对应版本已经是最新时返回 HTTP 204。请用目标手机的实际网络测试。响应的下载链接是短期凭据，按蒲公英文档管理。[蒲公英检查更新接口](https://www.pgyer.com/doc/view/api_version)
-4. 向已有的体验版打包命令加上 `-PclawmateAndroidUpdateUrl=https://<更新域名>/android` 与 `-PclawmateExperienceBetaSequence=<下一期序号>`。序号 8 会生成 Android `versionCode=17`。用实际 APK 的 `versionCode` 确认其高于所有已分发的版本。可将公开更新地址放在本机的 `GRADLE_USER_HOME/gradle.properties`，属性名为 `clawmateAndroidUpdateUrl`。体验版模型配置和签名流程沿用原发布设置。[Release 构建与签名](../shared-frontend/README.md)
+4. 向已有的体验版打包命令加上 `-PclawmateAndroidUpdateUrl=https://<更新域名>/android` 与 `-PclawmateExperienceBetaSequence=<下一期序号>`。序号 8 会生成 Android `versionCode=17`。用实际 APK 的 `versionCode` 确认其高于所有已分发的版本。可将公开更新地址放在本机的 `GRADLE_USER_HOME/gradle.properties`，属性名为 `clawmateAndroidUpdateUrl`。体验版模型配置和签名流程沿用原发布设置。[Release 构建与签名](../tools/arkui-x/README.md)
 5. 对 APK 用原来的发布证书签名，检查包名、证书及 `versionCode`，上传到蒲公英的同一个应用并发布。用户从安装页手动覆盖安装这次的包，后续即可通过应用内弹窗升级。
 
 ## 每次发布新版
@@ -24,4 +24,4 @@
 
 构建时省略更新地址会禁用检查。遇到下载失败可在弹窗点「重试」，App 会重新向服务请求临时下载链接。
 
-如果通过 `shared-frontend/build.ps1` 或 `scripts/build-shared.sh` 构建，可在调用前设置环境变量 `ORG_GRADLE_PROJECT_clawmateAndroidUpdateUrl` 和 `ORG_GRADLE_PROJECT_clawmateExperienceBetaSequence`，Gradle 会读入同名属性。
+如果通过 `scripts/build-shared.ps1` 或 `scripts/build-shared.sh` 构建，可在调用前设置环境变量 `ORG_GRADLE_PROJECT_clawmateAndroidUpdateUrl` 和 `ORG_GRADLE_PROJECT_clawmateExperienceBetaSequence`，Gradle 会读入同名属性。

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkedPath, lockedInputs, verifySources } from '../shared-frontend/bootstrap.mjs';
+import { checkedPath, lockedInputs, verifySources } from '../tools/arkui-x/bootstrap.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const [upstream] = process.argv.slice(2);
