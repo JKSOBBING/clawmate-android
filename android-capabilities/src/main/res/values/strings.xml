@@ -1,4 +1,4 @@
 <resources>
-    <string name="clawmate_gui_accessibility_name">ClawMate 界面控制</string>
+    <string name="clawmate_gui_accessibility_name">ClawMate ADB 测试版 · 界面读取</string>
     <string name="clawmate_gui_accessibility_description">手动控制在你选择的应用中执行已确认的点按、滑动和返回。点停止、离开目标应用、锁屏或断开服务会结束控制。Mika 云端任务可在后台屏操作任务指定的应用。启用自动配对时，ClawMate 会读取系统无线配对窗口中的配对码和端口。空闲时单击悬浮便签可看提醒，双击可采集当前应用的可见文字并保存到本机。需要 Android 14 及以上。</string>
 </resources>

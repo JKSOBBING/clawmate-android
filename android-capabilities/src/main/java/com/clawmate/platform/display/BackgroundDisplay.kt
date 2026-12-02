@@ -39,6 +39,10 @@ class BackgroundDisplay private constructor(val id: Int, private val host: IDisp
     val connected: Boolean get() = host.asBinder().isBinderAlive
 
     internal fun pressKey(keyCode: Int): Boolean = host.pressKey(id, keyCode)
+    internal fun touch(x1: Int, y1: Int, x2: Int, y2: Int, duration: Int = 0): Boolean =
+        host.touch(id, x1, y1, x2, y2, duration)
+
+    internal fun seekListBoundary(last: Boolean): Boolean = host.seekListBoundary(id, last)
     internal fun selectEditorText(): Boolean = host.selectEditorText(id)
     fun relaunch(packageName: String): Boolean = host.relaunch(id, packageName)
     fun reopenLink(): Boolean = host.reopenLink(id)

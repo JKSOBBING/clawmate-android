@@ -11,4 +11,6 @@ interface IDisplayHost {
     boolean relaunch(int displayId, String packageName);
     boolean reopenLink(int displayId);
     boolean selectEditorText(int displayId);
+    boolean seekListBoundary(int displayId, boolean last);
+    boolean touch(int displayId, int x1, int y1, int x2, int y2, int durationMs);
 }

@@ -12,7 +12,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  */
 object MikaEndpoints {
     fun experienceProfile(context: android.content.Context): org.json.JSONObject =
-        if (context.packageName == "com.clawmate.experience") {
+        if (context.packageName == "com.clawmate.adbtrial") {
             context.assets.open("experience-models.json").bufferedReader().use { org.json.JSONObject(it.readText()) }
         } else org.json.JSONObject()
 

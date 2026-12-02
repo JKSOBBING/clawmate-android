@@ -32,7 +32,7 @@ android {
     }
     buildTypes {
         release {
-            manifestPlaceholders = [clawmateReleaseLabel: experience ? 'ClawMate 体验版' : 'ClawMate']
+            manifestPlaceholders = [clawmateReleaseLabel: 'ClawMate ADB 测试版']
         }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -99,10 +99,10 @@ def addDeciderResources = { variant, endpoint ->
 }
 def debugDecider = providers.gradleProperty('clawmateDebugDeciderOrigin')
 androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
-    variant.applicationId.set(experience ? 'com.clawmate.experience' : 'com.clawmate.app')
+    variant.applicationId.set('com.clawmate.adbtrial')
     variant.outputs.each {
         it.versionCode.set(experience ? 9 + betaSequence : 3)
-        it.versionName.set(experience ? "Clawmate-Android-beta.${betaSequence}" : '1.1.0-rc.1')
+        it.versionName.set("ADB-test.1")
     }
     if (experience) {
         // Pin the upstream Decider (including scheme and port). Private deployment inputs stay out of Git.

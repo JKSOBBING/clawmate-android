@@ -22,7 +22,7 @@ data class MikaVisionConfig(
     companion object {
         /** Only an opted-in build contains this resource. Production uses HTTPS. */
         fun workflowHttpOrigin(context: Context): String {
-            if (context.packageName != "com.clawmate.experience" && context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return ""
+            if (context.packageName != "com.clawmate.adbtrial" && context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return ""
             val id = context.resources.getIdentifier("workflow_decider_http_origin", "string", context.packageName)
             return if (id == 0) "" else context.getString(id)
         }

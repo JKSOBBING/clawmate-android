@@ -210,14 +210,46 @@ private class DisplayHost(
     }
 
     @Synchronized
+    override fun touch(displayId: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+        enforceOwner()
+        val target = display?.display ?: return false
+        if (target.displayId != displayId || displayId <= 0 || durationMs !in 0..5000) return false
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        target.getRealSize(size)
+        if (listOf(x1, x2).any { it !in 0 until size.x } || listOf(y1, y2).any { it !in 0 until size.y }) return false
+        val command = mutableListOf("/system/bin/input", "-d", displayId.toString())
+        val tap = x1 == x2 && y1 == y2 && durationMs <= 100
+        val action = if (tap) "tap" else "swipe"
+        command.addAll(listOf(action, x1.toString(), y1.toString()))
+        if (!tap) command.addAll(listOf(x2.toString(), y2.toString(), durationMs.toString()))
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val ok = try { process.waitFor(durationMs + 1800L, TimeUnit.MILLISECONDS) && process.exitValue() == 0 }
+        finally { process.destroyForcibly() }
+        android.util.Log.i("ClawMateAdbInput", "display=$displayId action=$action accepted=$ok")
+        return ok
+    }
+
+    @Synchronized
     override fun pressKey(displayId: Int, keyCode: Int): Boolean {
         enforceOwner()
         if (display?.display?.displayId != displayId || displayId <= 0 ||
-            keyCode !in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_PASTE, KeyEvent.KEYCODE_COPY, KeyEvent.KEYCODE_DPAD_RIGHT)) return false
+            keyCode !in setOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_PASTE, KeyEvent.KEYCODE_COPY, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DEL)) return false
         val input = ProcessBuilder("/system/bin/input", "-d", displayId.toString(),
             "keyevent", keyCode.toString()).redirectErrorStream(true).start()
         return try { input.waitFor(2, TimeUnit.SECONDS) && input.exitValue() == 0 }
         finally { input.destroy() }
+    }
+
+    @Synchronized
+    override fun seekListBoundary(displayId: Int, last: Boolean): Boolean {
+        enforceOwner()
+        if (displayId <= 0 || display?.display?.displayId != displayId) return false
+        val end = if (last) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME
+        val input = ProcessBuilder("/system/bin/input", "-d", displayId.toString(), "keycombination",
+            KeyEvent.KEYCODE_CTRL_LEFT.toString(), end.toString()).redirectErrorStream(true).start()
+        return try { input.waitFor(2, TimeUnit.SECONDS) && input.exitValue() == 0 }
+        finally { input.destroyForcibly() }
     }
 
     @Synchronized

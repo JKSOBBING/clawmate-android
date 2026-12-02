@@ -404,7 +404,7 @@ internal class MikaScreenPort(
     }
 
     private suspend fun act(ref: String?, snapshotId: String?, action: Int, args: Bundle? = null,
-        coordinateFallback: Boolean = false, verifyText: String? = null,
+        coordinateFallback: Boolean = false,
         eligible: (UiElement) -> Boolean,
     ): ActionResult {
         val current = readFrame()
@@ -425,48 +425,7 @@ internal class MikaScreenPort(
                 service.mikaAction(run, current.window, match.node, action, args)
             } else ActionResult.Failed("action_not_supported")
         }
-        val result = if (verifyText != null) {
-            // AndroidScreen.typeField: establish focus and verify the editor, not just dispatch.
-            val textsBefore = current.screen.elements.map { it.name }.toSet()
-            val placeholder = mikaInputPlaceholder(match.node.text?.toString(),
-                match.element.placeholder, match.element.hint)
-            if (!match.node.isFocused) {
-                service.mikaAction(run, current.window, match.node, AccessibilityNodeInfo.ACTION_FOCUS)
-                if (match.node.refresh() && !match.node.isFocused) {
-                    val point = match.element.centerX to match.element.centerY
-                    service.mikaGesture(run, current.window, listOf(listOf(point, point)), TAP_MS)
-                    delay(200)
-                }
-            }
-            var dispatched: ActionResult = ActionResult.Failed("action_rejected")
-            val io = object : com.wangzan101.mika.core.uistate.TextField {
-                override fun read(): String? {
-                    if (service.mikaWindow(run).id != current.window || !match.node.refresh() ||
-                        !match.node.isVisibleToUser) return null
-                    return mikaFieldText(match.node.text?.toString(), match.node.isShowingHintText,
-                        match.node.isPassword || match.node.isAccessibilityDataSensitive,
-                        placeholder, verifyText)
-                }
-                override fun write(text: String): Boolean {
-                    dispatched = service.mikaAction(run, current.window, match.node, action,
-                        Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) })
-                    return dispatched is ActionResult.Ok
-                }
-            }
-            var frozen = false
-            val verification = com.wangzan101.mika.core.uistate.typeAndVerify(io, verifyText,
-                settle = { delay(200) },
-                reacted = {
-                    val fresh = readCurrentFrame()
-                    val wanted = verifyText.filterNot(Char::isWhitespace)
-                    (fresh.window == current.window && !fresh.screen.protected && wanted.isNotEmpty() &&
-                        (fresh.screen.elements.map { it.name }.toSet() - textsBefore).any {
-                            wanted in it.filterNot(Char::isWhitespace)
-                        }).also { frozen = it }
-                })
-            (dispatched as? ActionResult.Ok)?.copy(verification = verification,
-                hint = if (frozen) "The field keeps reporting the same text; the screen reacted to the input, but readback could not verify it." else null) ?: dispatched
-        } else if (coordinateFallback) {
+        val result = if (coordinateFallback) {
             val element = match.element
             val point = element.centerX to element.centerY
             val fallback: suspend () -> ActionResult = {
@@ -549,31 +508,32 @@ internal class MikaScreenPort(
 
     override suspend fun typeText(ref: String?, snapshotId: String?, text: String): ActionResult {
         if (!MikaInput.allowed(run.goal, text)) return ActionResult.Failed("invalid_input_text")
-        val data = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-        if (ref != null) {
-            return act(ref, snapshotId, AccessibilityNodeInfo.ACTION_SET_TEXT, data, verifyText = text) { it.editable }
-        }
-        // 对齐 AndroidScreen.focusedField：等待可见编辑框取得焦点后输入。
-        val deadline = SystemClock.elapsedRealtime() + 2_000
-        var last: ActionResult = ActionResult.Failed("target_missing_or_ambiguous")
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val frame = readFrame()
-            if (!frame.screen.protected) {
-                val picked = pickEditableTarget(frame.nodes.map { it.element })
-                if (picked != null) {
-                    val result = act(
-                        null, null, AccessibilityNodeInfo.ACTION_SET_TEXT, data,
-                        verifyText = text,
-                    ) { it.editable && it.focused }
-                    if (result != ActionResult.Failed("target_missing_or_ambiguous")) return result
-                    last = result
-                }
-            }
-            delay(120)
-        }
         val frame = readFrame()
-        return if (!frame.screen.protected && run.backgroundMode && last == ActionResult.Failed("target_missing_or_ambiguous"))
-            service.typeInFocusedEditor(run, frame.window, text) else last
+        if (frame.screen.protected) return ActionResult.Failed("target_unavailable")
+        val field = if (ref != null) resolve(ref, snapshotId.orEmpty(), frame)?.first
+            else frame.nodes.singleOrNull { it.element.editable && it.element.focused }
+        if (field == null && ref == null && run.backgroundMode)
+            return service.typeInFocusedEditor(run, frame.window, text)
+        if (field == null || !field.element.editable || !field.node.isEnabled || field.node.isPassword ||
+            field.node.isAccessibilityDataSensitive) return ActionResult.Failed("target_missing_or_ambiguous")
+        if (!field.node.isFocused) {
+            val pt = field.element.centerX to field.element.centerY
+            val clicked = service.mikaGesture(run, frame.window, listOf(listOf(pt, pt)), TAP_MS)
+            if (clicked !is ActionResult.Ok) return clicked
+            delay(150)
+        }
+        if (service.mikaWindow(run).id != frame.window || !field.node.refresh() || !field.node.isFocused)
+            return ActionResult.Failed("stale_snapshot")
+        val pasted = service.pasteOnTaskDisplay(run, frame.window, text)
+        if (pasted !is ActionResult.Ok) return pasted
+        repeat(8) {
+            if (service.mikaWindow(run).id != frame.window) return ActionResult.Failed("stale_snapshot")
+            if (field.node.refresh() && field.node.isFocused &&
+                (field.node.text?.toString().orEmpty() == text || text.isEmpty() && field.node.isShowingHintText))
+                return ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
+            delay(100)
+        }
+        return ActionResult.Failed("text_not_verified_inspect_before_retry")
     }
 
     override suspend fun clearText(ref: String?, snapshotId: String?) = typeText(ref, snapshotId, "")
@@ -700,14 +660,9 @@ internal class MikaScreenPort(
 
     private suspend fun submitFocusedField(): ActionResult {
         val current = readFrame()
-        val result = act(null, null, AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) {
-            it.focused && it.editable
-        }
-        return if (result == ActionResult.Failed("action_not_supported") || result == ActionResult.Failed("action_rejected")) {
-            val fresh = readFrame()
-            if (!sameObservation(current, fresh)) ActionResult.Failed("stale_snapshot")
-            else service.mikaKey(run, fresh.window, KeyEvent.KEYCODE_ENTER)
-        } else result
+        if (current.screen.protected || current.nodes.none { it.element.focused && it.element.editable })
+            return ActionResult.Failed("no_focused_editor")
+        return service.mikaKey(run, current.window, KeyEvent.KEYCODE_ENTER)
     }
 
     override suspend fun openApp(packageName: String, cold: Boolean) =

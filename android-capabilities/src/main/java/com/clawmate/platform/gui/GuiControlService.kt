@@ -328,10 +328,10 @@ class GuiControlService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastSkipAt < 1000) return true
         lastSkipAt = now
-        if (button.isClickable && performCollectionAction(button, window.id, bounds, AccessibilityNodeInfo.ACTION_CLICK)) {
+        if (performCollectionAction(button, window.id, bounds, AccessibilityNodeInfo.ACTION_CLICK)) {
             displayCard?.status?.text = "正在跳过开屏广告"
         }
-        // Non-clickable countdowns disappear on their own. The normal launch deadline still applies.
+        // The validated visible label is also a coordinate target when the node has no click action.
         return true
     }
 
@@ -740,10 +740,9 @@ class GuiControlService : AccessibilityService() {
         val content = connection.getSurroundingText(1000, 1000, 0) ?: return ActionResult.Failed("editor_unavailable")
         if (content.text.toString() == value) return ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
         if (content.offset != 0 || content.text.length >= 1000) return ActionResult.Failed("editor_unavailable")
-        if (content.text.isNotEmpty()) connection.setSelection(0, content.text.length)
         if (ime.currentInputEditorInfo?.packageName != target || mikaWindow(run).id != windowId) return ActionResult.Failed("stale_snapshot")
-        connection.commitText(value, 1, null)
-        run.recordDispatch("focused_editor_commit", window.displayId, true)
+        val pasted = pasteOnTaskDisplay(run, windowId, value)
+        if (pasted !is ActionResult.Ok) return pasted
         val verified = withTimeoutOrNull(1200) {
             while (connection.getSurroundingText(value.length + 1, value.length + 1, 0)?.text?.toString() != value) delay(80)
             true
@@ -759,6 +758,7 @@ class GuiControlService : AccessibilityService() {
             return ActionResult.Failed("stale_snapshot")
         if (!withContext(Dispatchers.IO) { display.selectEditorText() } || mikaWindow(run).id != windowId)
             return ActionResult.Failed("editor_selection_failed")
+        if (value.isEmpty()) return mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_DEL)
         getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("ClawMate 输入", value))
         return mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_PASTE)
     }
@@ -786,6 +786,22 @@ class GuiControlService : AccessibilityService() {
         }
     }
 
+    private fun adbNodeAction(displayId: Int, node: AccessibilityNodeInfo, window: Rect, action: Int): Boolean {
+        val display = backgroundDisplay?.takeIf { it.id == displayId } ?: return false
+        val rect = Rect().also(node::getBoundsInScreen)
+        if (!rect.intersect(safeBounds(window)) || rect.isEmpty) return false
+        val x = rect.centerX()
+        val y = rect.centerY()
+        return when (action) {
+            AccessibilityNodeInfo.ACTION_CLICK, AccessibilityNodeInfo.ACTION_FOCUS -> display.touch(x, y, x, y)
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id ->
+                display.touch(x, y + rect.height()/4, x, y - rect.height()/4, 400)
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id ->
+                display.touch(x, y - rect.height()/4, x, y + rect.height()/4, 400)
+            else -> false
+        }
+    }
+
     internal fun mikaAction(run: MikaPhoneRun, windowId: Int, node: AccessibilityNodeInfo?, action: Int,
         arguments: Bundle? = null,
     ): ActionResult {
@@ -798,7 +814,13 @@ class GuiControlService : AccessibilityService() {
         val session = checkNotNull(grant)
         session.consume(SystemClock.elapsedRealtime(), session.target,
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked, 1)
-        val accepted = if (node == null) performGlobalAction(action) else node.performAction(action, arguments)
+        val requestedRow = arguments?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_ROW_INT, -1)
+        val accepted = if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION.id && node != null) {
+            val count = node.collectionInfo?.rowCount ?: 0
+            val display = backgroundDisplay?.takeIf { it.id == window.displayId }
+            count > 0 && (requestedRow == 0 || requestedRow == count - 1) &&
+                display?.seekListBoundary(requestedRow != 0) == true
+        } else node != null && adbNodeAction(window.displayId, node, Rect().also(window::getBoundsInScreen), action)
         run.recordDispatch(if (node == null) "global_$action" else "node_$action", window.displayId, accepted)
         return if (accepted) ActionResult.Ok() else ActionResult.Failed("action_rejected")
     }
@@ -930,53 +952,22 @@ class GuiControlService : AccessibilityService() {
             panel?.getLocationOnScreen(position)
             covered.set(position[0], position[1], position[0] + (panel?.width ?: 0), position[1] + (panel?.height ?: 0))
         }
-        val strokes = ArrayList<GestureDescription.StrokeDescription>(paths.size)
-        for (points in paths) {
-            if (points.size < 2 || points.size > 32) return@withContext ActionResult.Failed("invalid_gesture")
-            val pixels = points.map { (rawX, rawY) ->
-                if (rawX !in 0 until bounds.width() || rawY !in 0 until bounds.height()) {
-                    return@withContext ActionResult.Failed("outside_app_area")
-                }
-                val x = bounds.left + rawX
-                val y = bounds.top + rawY
-                if (!safe.contains(x, y)) return@withContext ActionResult.Failed("outside_app_area")
-                if (!covered.isEmpty && covered.contains(x, y)) return@withContext ActionResult.Failed("covered_by_panel")
-                x.toFloat() to y.toFloat()
-            }
-            val path = Path().apply {
-                moveTo(pixels.first().first, pixels.first().second)
-                if (pixels.size == 2 && pixels[0] == pixels[1]) {
-                    // 单点点按也要有一段路径，系统才认这是手势。
-                    lineTo(pixels.first().first + 0.5f, pixels.first().second + 0.5f)
-                } else {
-                    pixels.drop(1).forEach { (x, y) -> lineTo(x, y) }
-                }
-            }
-            strokes += GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(40, 5_000))
-        }
-        if (strokes.isEmpty()) return@withContext ActionResult.Failed("invalid_gesture")
+        val points = paths.singleOrNull()?.takeIf { it.size == 2 }
+            ?: return@withContext ActionResult.Failed("adb_gesture_requires_two_endpoints")
+        val pixels = points.map { (x, y) -> bounds.left + x to bounds.top + y }
+        if (pixels.any { (x, y) -> !safe.contains(x, y) || covered.contains(x, y) })
+            return@withContext ActionResult.Failed("outside_app_area")
+        val display = backgroundDisplay?.takeIf { it.id == window.displayId }
+            ?: return@withContext ActionResult.Failed("no_task_display")
         val session = checkNotNull(grant)
         session.consume(SystemClock.elapsedRealtime(), session.target,
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked, 1)
-        val finished = CompletableDeferred<Boolean>()
-        val gesture = GestureDescription.Builder().setDisplayId(window.displayId)
-            .also { builder -> strokes.forEach(builder::addStroke) }.build()
-        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (finished.isActive) finished.complete(true)
-            }
-
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (finished.isActive) finished.complete(false)
-            }
-        }, null)
-        run.recordDispatch("gesture", window.displayId, accepted)
-        if (!accepted) return@withContext ActionResult.Failed("gesture_rejected")
-        when (withTimeoutOrNull(durationMs.coerceIn(40, 5_000) + 3_000) { finished.await() }) {
-            true -> ActionResult.Ok()
-            false -> ActionResult.Failed("gesture_cancelled")
-            null -> ActionResult.Failed("gesture_timeout")
+        val (from, to) = pixels
+        val ok = withContext(Dispatchers.IO) {
+            display.touch(from.first, from.second, to.first, to.second, durationMs.coerceIn(40, 5000).toInt())
         }
+        run.recordDispatch("adb_touch", display.id, ok)
+        if (ok) ActionResult.Ok() else ActionResult.Failed("adb_input_rejected")
     }
 
     /** 任务运行中补一句话：交给 Mika 的 RunInbox，在下一步之前读到，不另开任务。 */
@@ -1287,8 +1278,9 @@ class GuiControlService : AccessibilityService() {
         if (title == null) return boardId to null
         val root = collectionWindow(boardId, bounds).root ?: return boardId to null
         val button = WeiboGuiWorkflow.titleBounds(root, area, title) ?: return boardId to null
-        val tap = Path().apply { moveTo(button.exactCenterX(), button.exactCenterY()) }
-        if (!dispatchCollectionGesture(boardId, bounds, tap, 70)) return boardId to null
+        val x = button.centerX()
+        val y = button.centerY()
+        if (!dispatchCollectionGesture(boardId, bounds, x, y, x, y, 70)) return boardId to null
 
         var detailId: Int? = null
         var lead: WeiboLead? = null
@@ -1400,8 +1392,7 @@ class GuiControlService : AccessibilityService() {
         if (height < 200) return false
         val start = list.bottom - height * .22f
         val end = list.top + height * .34f
-        val stroke = Path().apply { moveTo(list.centerX().toFloat(), start); lineTo(list.centerX().toFloat(), end) }
-        return dispatchCollectionGesture(id, bounds, stroke, 830)
+        return dispatchCollectionGesture(id, bounds, list.centerX(), start.toInt(), list.centerX(), end.toInt(), 830)
     }
 
     @RequiresApi(34)
@@ -1415,22 +1406,17 @@ class GuiControlService : AccessibilityService() {
         val fresh = awaitHotTab(id, bounds, area, label)
         if (fresh.isSelected) return
         val target = checkNotNull(WeiboGuiWorkflow.hotTabBounds(fresh, area)) { "无法识别热搜标签位置" }
-        val tap = Path().apply { moveTo(target.exactCenterX(), target.exactCenterY()) }
-        check(dispatchCollectionGesture(id, bounds, tap, 70)) { "微博未接受热搜标签操作" }
+        val x = target.centerX()
+        val y = target.centerY()
+        check(dispatchCollectionGesture(id, bounds, x, y, x, y, 70)) { "微博未接受热搜标签操作" }
     }
 
     @RequiresApi(34)
-    private suspend fun dispatchCollectionGesture(id: Int, bounds: Rect, stroke: Path, duration: Long): Boolean {
-        val display = authorizeCollectionAction(id, bounds).displayId
-        return suspendCancellableCoroutine { ready ->
-            val gesture = GestureDescription.Builder().setDisplayId(display)
-                .addStroke(GestureDescription.StrokeDescription(stroke, 0, duration)).build()
-            val callback = object : GestureResultCallback() {
-                override fun onCompleted(description: GestureDescription?) { if (ready.isActive) ready.resume(true) }
-                override fun onCancelled(description: GestureDescription?) { if (ready.isActive) ready.resume(false) }
-            }
-            if (!dispatchGesture(gesture, callback, handler) && ready.isActive) ready.resume(false)
-        }
+    private suspend fun dispatchCollectionGesture(id: Int, bounds: Rect, x1: Int, y1: Int, x2: Int, y2: Int, duration: Int): Boolean {
+        val window = authorizeCollectionAction(id, bounds)
+        val display = backgroundDisplay?.takeIf { it.id == window.displayId } ?: return false
+        if (!safeBounds(bounds).let { it.contains(x1,y1) && it.contains(x2,y2) }) return false
+        return withContext(Dispatchers.IO) { display.touch(x1, y1, x2, y2, duration) }
     }
 
     @RequiresApi(34)
@@ -1779,8 +1765,8 @@ class GuiControlService : AccessibilityService() {
         if (node.windowId != windowId || !node.refresh() || !node.isVisibleToUser || !node.isEnabled ||
             node.isPassword || node.isAccessibilityDataSensitive ||
             node.packageName?.toString() != grant?.target || !eligible(node)) return false
-        authorizeCollectionAction(windowId, bounds)
-        return node.performAction(action)
+        val window = authorizeCollectionAction(windowId, bounds)
+        return adbNodeAction(window.displayId, node, bounds, action)
     }
 
     @RequiresApi(34)
