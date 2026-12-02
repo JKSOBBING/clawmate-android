@@ -3,6 +3,19 @@ plugins.withId('com.android.library') {
     // Ninja on Windows cannot use the SDK checkout's non-ASCII output path.
     // All dependency outputs stay in this host's ignored build workspace.
     layout.buildDirectory.set(rootProject.layout.buildDirectory.dir('meeting-sdk'))
+    // An older external SDK can still invoke the packager at the host's former path.
+    def bundledRoot = rootProject.file('shared-app/integrations/meeting')
+    if (projectDir != new File(bundledRoot, 'android/meeting-sdk')) {
+        afterEvaluate {
+            def backend = tasks.findByName('packageMeetingBackend')
+            def formerPackager = rootProject.file('meeting/package_backend.py')
+            if (backend instanceof Exec && backend.args && backend.args[0] == formerPackager.path) {
+                def packager = new File(bundledRoot, 'package_backend.py')
+                backend.inputs.file(packager)
+                backend.setArgs([packager] + backend.args.drop(1))
+            }
+        }
+    }
     tasks.matching { it.name == 'syncMeetingBackend' }.configureEach {
         from(rootProject.file('gradle/meeting-python')) { into 'meeting_host' }
         filteringCharset = 'UTF-8'

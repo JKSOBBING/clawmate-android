@@ -33,7 +33,7 @@ $env:JAVA_HOME = (Resolve-Path -LiteralPath $JavaHome).Path
 $env:ANDROID_HOME = (Resolve-Path -LiteralPath $AndroidSdk).Path
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 if (-not $MeetingSdkRoot) {
-    $MeetingSdkRoot = if ($env:MEETING_SDK_ROOT) { $env:MEETING_SDK_ROOT } else { Join-Path $repoRoot 'meeting' }
+    $MeetingSdkRoot = if ($env:MEETING_SDK_ROOT) { $env:MEETING_SDK_ROOT } else { Join-Path $repoRoot 'shared-app/integrations/meeting' }
 }
 $env:MEETING_SDK_ROOT = (Resolve-Path -LiteralPath $MeetingSdkRoot).Path
 # Local SDK paths are build parameters, never application source or committed state.

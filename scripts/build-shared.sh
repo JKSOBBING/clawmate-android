@@ -52,7 +52,7 @@ if [ "$skip_gradle" -eq 0 ]; then
     apk_name="shared-app-debug.apk"
     if [ "$mode" = release ]; then apk_name="shared-app-release-unsigned.apk"; fi
     apk="$repo/shared-app/build/outputs/apk/$mode/$apk_name"
-    python3 -B shared-frontend/verify-meeting-native.py --sdk-root "${MEETING_SDK_ROOT:-$repo/meeting}" \
+    python3 -B shared-frontend/verify-meeting-native.py --sdk-root "${MEETING_SDK_ROOT:-$repo/shared-app/integrations/meeting}" \
         --ndk "$ANDROID_HOME/ndk/25.2.9519653" --apk "$apk"
     python3 -B shared-frontend/audit-apk.py "$apk" --runtime-root "$runtime" \
         --output "$repo/.arkui-x-validation/application/apk-native-audit.json" --require-16kb

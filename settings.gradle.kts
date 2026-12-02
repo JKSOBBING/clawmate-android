@@ -26,6 +26,6 @@ include(":mika-core")
 project(":mika-core").projectDir = file("third_party/mika/core")
 include(":gui-control-fixture") // Disposable SDK-only cross-app test actor, not a product host.
 val meetingSdkRoot = providers.gradleProperty("meetingSdkRoot")
-    .orElse(providers.environmentVariable("MEETING_SDK_ROOT")).orElse("meeting")
+    .orElse(providers.environmentVariable("MEETING_SDK_ROOT")).orElse("shared-app/integrations/meeting")
 include(":meeting-sdk")
 project(":meeting-sdk").projectDir = file(meetingSdkRoot.get()).resolve("android/meeting-sdk")

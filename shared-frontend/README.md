@@ -47,6 +47,6 @@ scripts/build-shared.sh --node '<path to Node 20>' --release
 | Android 与会议单测 / Android and meeting tests | `./gradlew :android-capabilities:testDebugUnitTest :meeting-sdk:testDebugUnitTest` |
 | 前端检查 / Frontend checks (Node 24) | `node shared-frontend/verify-bootstrap.mjs` |
 
-开发调试时，Windows 选择 `-BuildMode debug`，Linux 省略 `--release`。默认会议模块在 `meeting/android/meeting-sdk/`。维护者已有上游源码时，可运行 `node scripts/export-frontend-inputs.mjs <上游仓库>`，或给构建脚本传入已校验的输入目录。
+开发调试时，Windows 选择 `-BuildMode debug`，Linux 省略 `--release`。默认会议模块在 `shared-app/integrations/meeting/android/meeting-sdk/`。维护者已有上游源码时，可运行 `node scripts/export-frontend-inputs.mjs <上游仓库>`，或给构建脚本传入已校验的输入目录。
 
-For a development build, use `-BuildMode debug` on Windows or omit `--release` on Linux. The bundled module is in `meeting/android/meeting-sdk/`. Maintainers can run `node scripts/export-frontend-inputs.mjs <upstream checkout>` or supply a directory of verified frontend inputs to the build script.
+For a development build, use `-BuildMode debug` on Windows or omit `--release` on Linux. The bundled module is in `shared-app/integrations/meeting/android/meeting-sdk/`. Maintainers can run `node scripts/export-frontend-inputs.mjs <upstream checkout>` or supply a directory of verified frontend inputs to the build script.

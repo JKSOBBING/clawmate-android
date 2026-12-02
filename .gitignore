@@ -74,4 +74,4 @@ Thumbs.db
 *.swp
 
 # Public CA trust anchors shipped by the embedded Python runtime.
-!/meeting/android/meeting-sdk/src/main/assets/chaquopy/cacert.pem
+!/shared-app/integrations/meeting/android/meeting-sdk/src/main/assets/chaquopy/cacert.pem

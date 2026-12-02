@@ -37,6 +37,7 @@ def main():
     parser.add_argument('--ndk', required=True, type=Path)
     parser.add_argument('--apk', required=True, type=Path)
     args = parser.parse_args()
+    using_bundled_sdk = args.sdk_root.resolve() == (ROOT / 'shared-app/integrations/meeting').resolve()
     hosts = list((args.ndk / 'toolchains/llvm/prebuilt').glob('*/bin/llvm-readelf*'))
     tools = [tool for tool in hosts if tool.name in ('llvm-readelf', 'llvm-readelf.exe')]
     if len(tools) != 1:
@@ -55,7 +56,7 @@ def main():
     old_exports = exports(tool, original)
     assert len(old_exports) == 22, 'Reassess changed upstream ABI before replacing it'
     with zipfile.ZipFile(args.apk) as apk, tempfile.TemporaryDirectory(prefix='clawmate-native-') as temporary:
-        if args.sdk_root.resolve() == (ROOT / 'meeting').resolve():
+        if using_bundled_sdk:
             base = 'assets/chaquopy/'
             manifest = json.loads(apk.read(base + 'build.json'))
             config = json.loads((args.sdk_root / 'android/meeting-sdk/runtime-config.json').read_text())
@@ -102,7 +103,7 @@ def main():
             header = source.read_text(encoding='utf-8').split('#include', 1)[0].strip()
             assert header in notice, 'Missing source copyright: ' + source.name
         print('PASS the package contains the license and every per-source copyright notice')
-    print(json.dumps({'passed': 6 if args.sdk_root.resolve() == ROOT / 'meeting' else 5, 'apkSha256': sha(args.apk.read_bytes()),
+    print(json.dumps({'passed': 6 if using_bundled_sdk else 5, 'apkSha256': sha(args.apk.read_bytes()),
                       'scope': 'Source/ABI/package integrity; not numerical or 16 KB kernel execution'}))
 
 

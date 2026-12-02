@@ -20,7 +20,7 @@ android {
 }
 
 def generatedAssets = layout.buildDirectory.dir('generated/meetingAssets')
-def packageScript = rootProject.file('meeting/package_backend.py')
+def packageScript = file('../../package_backend.py')
 def summaryEngine = rootProject.file('gradle/meeting-python/clawmate_engine.py')
 def backendAssets = tasks.register('packageMeetingBackend', Exec) {
     inputs.files(packageScript, summaryEngine, file('runtime-config.json'))
