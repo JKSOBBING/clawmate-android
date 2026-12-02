@@ -34,14 +34,14 @@ class GuiCollectionSearchMikaTest {
         // 查询按“每条内容”返回：Mika 采集的每一行各是一条记录。
         assertEquals(2, records.size)
         val first = records[0] as JsonObject
-        assertEquals("哔哩哔哩 · Mika", first["source"]!!.jsonPrimitive.content)
+        assertEquals("哔哩哔哩 · 页面采集", first["source"]!!.jsonPrimitive.content)
         assertEquals("视频 A", first["title"]!!.jsonPrimitive.content)
     }
 
     @Test fun weiboQueryDoesNotLeakMikaRecords() {
         val result = GuiCollectionSearch.query(listOf(mika, weibo), """{"source":"weibo","limit":10}""")
         val records = result["records"] as JsonArray
-        assertTrue(records.all { (it as JsonObject)["source"]!!.jsonPrimitive.content != "哔哩哔哩 · Mika" })
+        assertTrue(records.all { (it as JsonObject)["source"]!!.jsonPrimitive.content != "哔哩哔哩 · 页面采集" })
     }
 
     @Test fun keywordMatchesAMikaLine() {

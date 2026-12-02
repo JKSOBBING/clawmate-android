@@ -205,7 +205,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
             val current = safeScreen(port, target)
             val same = current.elements.singleOrNull { it.clickable && it.name == choice.name && it.resourceId == choice.resourceId &&
                 it.bounds == choice.bounds }
-            checkNotNull(same) { "等待 Mika 期间入口已变化，已停止点按" }
+            checkNotNull(same) { "等待操作期间入口已变化，已停止点按" }
             port.tapRef(same.ref, current.snapshotId)
         }
         check(action is ActionResult.Ok) { "入口点按未成功：$action" }

@@ -344,7 +344,7 @@ class WorkflowRunnerImpl(
         step.type == "gui_task" || (step.steps + step.thenSteps + step.elseSteps).any(::containsGuiTask)
 
     private suspend fun executeGuiTask(session: Session, step: WorkflowStep, deadline: Long): StepOutcome {
-        val port = guiTask ?: return StepOutcome.Unsupported("此运行入口未连接 Mika 虚拟屏")
+        val port = guiTask ?: return StepOutcome.Unsupported("此入口尚未连接虚拟屏")
         val goal = WorkflowVariableResolver.resolve(step.taskDescription.orEmpty()) { expression ->
             session.lookup(expression)
         }.trim()
@@ -375,7 +375,7 @@ class WorkflowRunnerImpl(
                     put("response", if (error.isEmpty()) summary else answer.ifEmpty { summary })
                 })
             }
-            if (answer.isEmpty()) return StepOutcome.Failure("Mika 未返回采集结果")
+            if (answer.isEmpty()) return StepOutcome.Failure("未收到采集结果")
             replaceSummary(session, answer, captureDay)
         }
         return result

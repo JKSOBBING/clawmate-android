@@ -133,7 +133,7 @@ object GuiControlEntry {
         val result = org.json.JSONArray()
         for ((key, group) in groups) {
             val latest = group.first()
-            result.put(org.json.JSONObject().put("scene", key.first).put("pkg", key.second).put("label", latest.sourceLabel)
+            result.put(org.json.JSONObject().put("scene", key.first).put("pkg", key.second).put("label", latest.displaySourceLabel)
                 .put("count", group.size).put("summary", latest.summary).put("capturedAt", latest.capturedAt))
         }
         return result.toString()

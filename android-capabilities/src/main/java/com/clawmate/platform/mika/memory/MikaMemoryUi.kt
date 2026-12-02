@@ -24,15 +24,15 @@ object MikaMemoryUi {
     }
 
     private fun menu(a: Activity, r: MikaMemoryRuntime) {
-        dialog(a).setTitle("Mika 记忆")
+        dialog(a).setTitle("记忆管理")
             .setItems(arrayOf("用户记忆（${r.store.items.value.size} 条）", "任务摘要（${r.tasks.items.value.size} 条）",
-                "记忆与学习开关", "添加记忆", "撤销最近一次变更", "清除全部 Mika 记忆", "用户画像", "个人技能与学习草稿")) { _, index -> when (index) {
+                "记忆与学习开关", "添加记忆", "撤销最近一次变更", "清除全部记忆", "用户画像", "个人技能与学习草稿")) { _, index -> when (index) {
                 0 -> memories(a, r)
                 1 -> tasks(a, r)
                 2 -> switches(a, r)
                 3 -> edit(a, r, null)
                 4 -> change(a, r) { val token = r.lastUndo; check(token != null && r.store.undo(token)) { "undo_unavailable" } }
-                5 -> dialog(a).setTitle("清除 Mika 记忆？")
+                5 -> dialog(a).setTitle("清除全部记忆？")
                     .setMessage("删除用户记忆、画像、任务摘要、个人技能及草稿和归档。聊天原文、运行记录和操作路线仍保留；重新使用后可以产生新条目。")
                     .setNegativeButton("取消", null).setPositiveButton("清除") { _, _ -> change(a, r) { r.clear() } }.show()
                 6 -> profiles(a, r)

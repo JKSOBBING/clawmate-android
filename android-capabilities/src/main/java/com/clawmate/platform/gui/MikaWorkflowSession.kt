@@ -264,7 +264,7 @@ class MikaWorkflowSession(
                 }
             })
             "cancelled" -> StepOutcome.Cancelled(result.message)
-            "unverified" -> StepOutcome.Failure("Mika 未核实采集结果。\n" + result.message)
+            "unverified" -> StepOutcome.Failure("尚未核实采集结果。\n" + result.message)
             "blocked", "needs_user" -> StepOutcome.Unsupported(result.message)
             else -> StepOutcome.Failure(result.message)
         }

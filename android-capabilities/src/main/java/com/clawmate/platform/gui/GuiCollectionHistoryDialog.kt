@@ -161,7 +161,7 @@ internal class GuiCollectionHistoryDialog(
             val d = date(item)
             day.visibility = if (position == 0 || date(records[position - 1]) != d) View.VISIBLE else View.GONE
             day.text = dayLabel(d)
-            app.text = item.sourceLabel
+            app.text = item.displaySourceLabel
             clock.text = time.format(Date(item.capturedAt))
             preview.text = item.summary.ifBlank { item.weibo?.lead?.title ?: item.lines.firstOrNull().orEmpty() }
             preview.visibility = if (preview.text.isBlank()) View.GONE else View.VISIBLE
@@ -178,7 +178,7 @@ internal class GuiCollectionHistoryDialog(
         selected = record
         shell.removeAllViews()
         val captured = fullDate.format(Date(record.capturedAt))
-        header(record.sourceLabel, if (record.reviewDay.isEmpty()) captured else "回顾 " + record.reviewDay + " · 采集于 " + captured, true)
+        header(record.displaySourceLabel, if (record.reviewDay.isEmpty()) captured else "回顾 " + record.reviewDay + " · 采集于 " + captured, true)
         val content = column().apply { setPadding(dp(6), 0, dp(6), dp(12)) }
         val scroll = ScrollView(activity).apply { addView(content) }
         shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -233,7 +233,7 @@ internal class GuiCollectionHistoryDialog(
     private fun confirmDelete(record: GuiCollection) {
         AlertDialog.Builder(activity, com.clawmate.platform.R.style.ClawMateDialog)
             .setTitle("删除这条本机采集记录？")
-            .setMessage("${record.sourceLabel} · ${fullDate.format(Date(record.capturedAt))}")
+            .setMessage("${record.displaySourceLabel} · ${fullDate.format(Date(record.capturedAt))}")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除") { _, _ ->
                 runCatching { remove(record); showList() }.onFailure {

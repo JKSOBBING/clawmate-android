@@ -45,15 +45,16 @@ object MikaRunExport {
      * Opens the system share sheet with the export as plain text. Runs on the UI thread; returns
      * false when there is nothing to share.
      */
-    fun share(activity: Activity, runId: String, jsonl: String): Boolean {
+    fun share(activity: Activity, jsonl: String): Boolean {
         if (jsonl.isEmpty() || jsonl.length > MAX_SHARE_CHARS) return false
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Mika 运行记录 $runId")
+            putExtra(Intent.EXTRA_TITLE, "ClawMate 运行记录")
+            putExtra(Intent.EXTRA_SUBJECT, "ClawMate 运行记录")
             putExtra(Intent.EXTRA_TEXT, jsonl)
         }
         return runCatching {
-            activity.startActivity(Intent.createChooser(send, "导出 Mika 运行记录"))
+            activity.startActivity(Intent.createChooser(send, "导出运行记录"))
             true
         }.getOrDefault(false)
     }

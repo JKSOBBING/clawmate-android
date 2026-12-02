@@ -192,7 +192,7 @@ class GuiControlService : AccessibilityService() {
                     try {
                         val record = FloatingPageCapture(this@GuiControlService).save(this) { idleWindow != null && connected === this@GuiControlService }
                         val task = record.floating?.tasks?.firstOrNull()
-                        val receipt = "已归档 · ${record.sourceLabel}" + (task?.let { " · 相关任务：$it" } ?: "")
+                        val receipt = "已归档 · ${record.displaySourceLabel}" + (task?.let { " · 相关任务：$it" } ?: "")
                         Toast.makeText(this@GuiControlService, receipt, Toast.LENGTH_LONG).show()
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (error: Exception) { Toast.makeText(this@GuiControlService, error.message ?: "采集失败", Toast.LENGTH_SHORT).show() }
@@ -437,7 +437,7 @@ class GuiControlService : AccessibilityService() {
         pendingStart = null
         backgroundDisplay?.let { display ->
             val owner = interruptedMika?.workflow
-            if (owner != null && interruptedMika.succeeded && target != null && reason == "Mika 手机任务已结束") {
+            if (owner != null && interruptedMika.succeeded && target != null && reason == "手机任务已结束") {
                 val generation = ++retentionNumber
                 if (owner.retainDisplay(target, display) {
                     handler.post {
@@ -460,7 +460,7 @@ class GuiControlService : AccessibilityService() {
         panel = null
         refreshFloatingNotes()
         lastStatus=reason
-        if(active && !(interruptedMika != null && reason == "Mika 手机任务已结束") && !(interruptedMika?.openOnly == true && interruptedMika.succeeded))android.widget.Toast.makeText(this,reason,android.widget.Toast.LENGTH_LONG).show()
+        if(active && !(interruptedMika != null && reason == "手机任务已结束") && !(interruptedMika?.openOnly == true && interruptedMika.succeeded))android.widget.Toast.makeText(this,reason,android.widget.Toast.LENGTH_LONG).show()
         interruptedWeibo?.finish(RunStatus.CANCELLED, reason)
         interruptedXhs?.finish(RunStatus.CANCELLED, reason)
         interruptedPages?.finish(RunStatus.CANCELLED, reason)
@@ -581,7 +581,7 @@ class GuiControlService : AccessibilityService() {
                 }
             })
             actions.addView(Button(this).apply {
-                text = "Mika 采集（最多 ${pages.plan.pages} 页）"
+                text = "采集（最多 ${pages.plan.pages} 页）"
                 textSize = 12f
                 setOnClickListener {
                     if (busy) return@setOnClickListener
@@ -590,18 +590,18 @@ class GuiControlService : AccessibilityService() {
                         return@setOnClickListener
                     }
                     runCatching { collectWithMika(pages.plan.pages, pages.plan.direction, pages, status) }
-                        .onFailure { stop(it.message ?: "Mika 无法读取页面") }
+                        .onFailure { stop(it.message ?: "无法读取页面") }
                 }
             })
         } else if (mika != null) {
-            status.text = "正在启动 Mika 手机控制"
+            status.text = "正在启动手机控制"
             status.maxLines = 2
-            actions.addView(requireNotNull(style).action("人工接管") { stop("已交给你操作，Mika 已停止") })
+            actions.addView(requireNotNull(style).action("人工接管") { stop("自动操作已停止，现在由你操作") })
             actions.addView(requireNotNull(style).action("插话…") { promptMikaSteer(mika) })
         } else if (collectOnly) {
             button("采集当前页"){collectPages(1)}
             button("采集最多${GUI_COLLECTION_PAGE_LIMIT}页"){collectPages(GUI_COLLECTION_PAGE_LIMIT)}
-            button("Mika 采集最多${GUI_COLLECTION_PAGE_LIMIT}页"){collectWithMika(GUI_COLLECTION_PAGE_LIMIT, CollectionDirection.DOWN, null, status)}
+            button("采集最多${GUI_COLLECTION_PAGE_LIMIT}页"){collectWithMika(GUI_COLLECTION_PAGE_LIMIT, CollectionDirection.DOWN, null, status)}
         } else {
             button("截图 / 点按"){capturePreview()}
             button("向上滑动"){confirmGesture("向上滑动",null)}
@@ -672,12 +672,12 @@ class GuiControlService : AccessibilityService() {
                     if (enableEditor) serviceInfo = serviceInfo.apply { flags = flags and flag.inv() }
                 }
             }
-            if (mikaRun === mika) stop("Mika 手机任务已结束")
+            if (mikaRun === mika) stop("手机任务已结束")
         }
     }
 
     internal fun mikaWindow(run: MikaPhoneRun): AccessibilityWindowInfo {
-        check(mikaRun === run && panel != null) { "Mika 手机控制会话已结束" }
+        check(mikaRun === run && panel != null) { "手机控制会话已结束" }
         return currentWindow(allowInputMethod = true)
     }
 
@@ -988,7 +988,7 @@ class GuiControlService : AccessibilityService() {
             setHintTextColor(getColor(com.clawmate.platform.R.color.clawmate_dialog_secondary))
         }
         overlayDialog(AlertDialog.Builder(this, com.clawmate.platform.R.style.ClawMateDialog)
-            .setTitle("插话给 Mika")
+            .setTitle("补充任务指令")
             .setMessage("这句话接在当前任务后面，不会另开新任务。")
             .setView(input)
             .setNegativeButton("取消", null)
@@ -1568,7 +1568,7 @@ class GuiControlService : AccessibilityService() {
         val label = targetLabel
         val turn = epoch
         busy = true
-        status?.text = "Mika 正在读取…"
+        status?.text = "正在读取页面…"
         val job = collectionScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val collected = withTimeout(45_000) {
@@ -1582,17 +1582,17 @@ class GuiControlService : AccessibilityService() {
                 val lines = MikaCollect.lines(collected.text)
                 if (lines.isEmpty()) {
                     busy = false
-                    lastStatus = "Mika 没有读到可采集的文字（${collected.stoppedBecause}）"
+                    lastStatus = "没有读到可采集的文字（${collected.stoppedBecause}）"
                     status?.text = lastStatus
                     Toast.makeText(this@GuiControlService, lastStatus, Toast.LENGTH_LONG).show()
                     return@launch
                 }
                 val partial = collected.truncated || collected.stoppedBecause !in setOf("page_limit", "item_limit")
                 val record = GuiCollection(
-                    target, "$label · Mika", System.currentTimeMillis(), lines,
+                    target, "$label · 页面采集", System.currentTimeMillis(), lines,
                     partial = partial, pages = collected.pages.coerceAtLeast(1),
                 )
-                status?.text = "Mika 已读 ${record.pages} 页 · ${lines.size} 条"
+                status?.text = "已读取 ${record.pages} 页 · ${lines.size} 条"
                 run?.readyToPreview("已读 ${record.pages} 页、${lines.size} 条")
                 saveCollection(record, turn, windowId, bounds) { saved ->
                     if (saved) {
@@ -1605,19 +1605,19 @@ class GuiControlService : AccessibilityService() {
                     }
                     if (run != null && turn == epoch) {
                         run.finish(if (saved) RunStatus.SUCCESS else RunStatus.CANCELLED,
-                            if (saved) "已保存 ${lines.size} 条到本机（Mika）" else "已取消预览，未保存采集内容")
-                        stop(if (saved) "Mika 采集已结束" else "已取消 Mika 采集")
+                            if (saved) "已保存 ${lines.size} 条到本机" else "已取消预览，未保存采集内容")
+                        stop(if (saved) "采集已结束" else "已取消采集")
                     }
                 }
             } catch (_: TimeoutCancellationException) {
                 if (turn == epoch) {
-                    stop("Mika 采集超时，未保存采集内容")
+                    stop("采集超时，未保存采集内容")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (turn == epoch) {
-                    stop(failure.message ?: "Mika 采集已停止，请在目标页面重试")
+                    stop(failure.message ?: "采集已停止，请在目标页面重试")
                 }
             } finally {
                 if (turn == epoch) {
@@ -1802,7 +1802,7 @@ class GuiControlService : AccessibilityService() {
             collectionWindow(windowId, bounds)
         }
         if (turn == epoch) busy = false
-        if (saved) lastStatus = "已保存到本机采集记录：${record.sourceLabel}"
+        if (saved) lastStatus = "已保存到本机采集记录：${record.displaySourceLabel}"
         onDismiss(saved)
         return saved
     }

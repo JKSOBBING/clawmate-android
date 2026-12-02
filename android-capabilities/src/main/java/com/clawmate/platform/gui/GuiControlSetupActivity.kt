@@ -39,7 +39,7 @@ class GuiControlSetupActivity : Activity() {
         button("选择应用并开启手动控制"){GuiControlEntry.open(this)}
         button("选择应用并开始采集"){GuiControlEntry.open(this, collectOnly = true)}
         button("查看本机采集记录"){GuiControlEntry.showCollections(this)}
-        button("授权 Mika 读取文件夹"){pickDirectory()}
+        button("授权 ClawMate 读取文件夹"){pickDirectory()}
         button("撤销文件授权"){revokeDirectory()}
         button("停止控制会话"){GuiControlService.connected?.stop()}
         status=TextView(this).apply{textSize=15f;contentDescription="ClawMate control status"};layout.addView(status)
@@ -59,7 +59,7 @@ class GuiControlSetupActivity : Activity() {
             runCatching { contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
         DeviceFilesGrant.write(this, null)
-        Toast.makeText(this, "已撤销文件授权，Mika 不再读取该目录", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已撤销文件授权，ClawMate 不再读取该目录", Toast.LENGTH_SHORT).show()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -68,7 +68,7 @@ class GuiControlSetupActivity : Activity() {
         val uri = data?.data ?: return
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         DeviceFilesGrant.write(this, uri)
-        Toast.makeText(this, "已授权目录给 Mika（只读）", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已授权 ClawMate 以只读方式访问该目录", Toast.LENGTH_SHORT).show()
     }
 
     override fun onResume(){super.onResume();handler.post(update)}

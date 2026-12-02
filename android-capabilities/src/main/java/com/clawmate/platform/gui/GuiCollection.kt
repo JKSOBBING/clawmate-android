@@ -50,6 +50,10 @@ internal data class GuiCollection(
     val reviewTask: String = "",
     val reviewIds: Map<String, String> = emptyMap(),
 ) {
+    // Older captures include the engine name in this app-generated source suffix.
+    val displaySourceLabel: String
+        get() = if (sourceLabel.endsWith(" · Mika")) sourceLabel.removeSuffix(" · Mika") + " · 页面采集" else sourceLabel
+
     fun previewLines(): List<String> = weibo?.lead?.let {
         listOf("第 1 名 · ${it.title}\n公开内容摘录 · ${it.excerpt}") + lines
     } ?: lines
@@ -58,7 +62,7 @@ internal data class GuiCollection(
         reviewDay.takeIf(String::isNotEmpty)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
             ?: java.time.Instant.ofEpochMilli(capturedAt).atZone(zone).toLocalDate()
 
-    fun title(): String = "$sourceLabel · ${DateFormat.getDateTimeInstance().format(Date(capturedAt))}"
+    fun title(): String = "$displaySourceLabel · ${DateFormat.getDateTimeInstance().format(Date(capturedAt))}"
 
     fun preview(context: Context): FrameLayout = FrameLayout(context).apply {
         val metrics = resources.displayMetrics
@@ -220,7 +224,7 @@ internal object GuiCollectionHistory {
         }
         // A retry after a failed daily-log write must receive the same canonical text for this order.
         val canonical = updated.filter { it.reviewDay == incoming.reviewDay && it.reviewTask == incoming.reviewTask &&
-            it.sourcePackage == incoming.sourcePackage && it.sourceLabel == incoming.sourceLabel }
+            it.sourcePackage == incoming.sourcePackage && it.displaySourceLabel == incoming.displaySourceLabel }
             .flatMap { it.reviewIds.entries }.associate { it.value to it.key }
         return added to incoming.lines.map { line -> incoming.reviewIds[line]?.let(canonical::get) ?: line }
     }
@@ -228,7 +232,7 @@ internal object GuiCollectionHistory {
     internal fun mergeReview(records: List<GuiCollection>, incoming: GuiCollection): Pair<List<GuiCollection>, Int> {
         require(incoming.reviewDay.isNotEmpty() && incoming.reviewTask.isNotEmpty())
         val same = records.filter { it.reviewDay == incoming.reviewDay && it.reviewTask == incoming.reviewTask &&
-            it.sourcePackage == incoming.sourcePackage && it.sourceLabel == incoming.sourceLabel }
+            it.sourcePackage == incoming.sourcePackage && it.displaySourceLabel == incoming.displaySourceLabel }
         val board = incoming.weibo
         if (board != null) {
             val old = same.firstOrNull { it.weibo != null }
@@ -276,7 +280,7 @@ internal object GuiCollectionHistory {
             val message = result.fold({ tasks -> if (tasks.isEmpty()) "当前没有为这个应用启用采集任务。"
                 else tasks.joinToString("\n") }, { "暂时无法读取任务列表，请重试。" })
             AlertDialog.Builder(activity, com.clawmate.platform.R.style.ClawMateDialog)
-                .setTitle("${record.sourceLabel} · 相关采集任务").setMessage(message)
+                .setTitle("${record.displaySourceLabel} · 相关采集任务").setMessage(message)
                 .setPositiveButton("关闭", null).create().also {
                     it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     it.show()
@@ -286,7 +290,7 @@ internal object GuiCollectionHistory {
 
     fun show(activity: Activity, scene: Int? = null, pkg: String = "", onDeleted: () -> Unit = {}) {
         fun records() = read(activity).filter { scene == null || it.floating?.scene == scene && it.sourcePackage == pkg }
-        val group = if (scene == null) null else "${records().firstOrNull()?.sourceLabel ?: "本机"} · 悬浮摘录"
+        val group = if (scene == null) null else "${records().firstOrNull()?.displaySourceLabel ?: "本机"} · 悬浮摘录"
         GuiCollectionHistoryDialog(activity, group, ::records, { record ->
             delete(activity, record)
             onDeleted()

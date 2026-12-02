@@ -62,9 +62,10 @@ object GuiCollectionSearch {
             val topics = record.weibo?.entries ?: (record.lines + record.floating?.ocrLines.orEmpty()).distinct().map { WeiboTopic(it) }
             for (topic in topics) {
                 if (rank > 0 && topic.rank != rank || keyword.isNotEmpty() &&
-                    !topic.title.contains(keyword, ignoreCase = true) && !record.sourceLabel.contains(keyword, ignoreCase = true)) continue
+                    !topic.title.contains(keyword, ignoreCase = true) && !record.displaySourceLabel.contains(keyword, ignoreCase = true) &&
+                    !record.sourceLabel.contains(keyword, ignoreCase = true)) continue
                 matches += buildJsonObject {
-                    put("source", record.sourceLabel.take(60)); put("date", day); put("captured_at", captured.toString())
+                    put("source", record.displaySourceLabel.take(60)); put("date", day); put("captured_at", captured.toString())
                     put("title", topic.title.take(240)); topic.rank?.let { put("rank", it) }
                     if (topic.heat.isNotEmpty()) put("heat", topic.heat)
                     put("partial", record.partial)

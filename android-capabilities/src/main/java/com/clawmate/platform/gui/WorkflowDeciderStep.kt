@@ -94,14 +94,14 @@ internal object WorkflowDeciderStep {
                     val observe = Part.ToolCall("observe-$index", "phone_list_elements", "{}")
                     val registered = executor.run(observe, Origin.McpTool(index + 1)).execution().content
                     check(registered["ok"] == JsonPrimitive(true) && registered["currentApp"] == JsonPrimitive(target)) {
-                        "Mika 未能登记目标窗口"
+                        "未能登记目标窗口"
                     }
                     fresh()
                     JsonObject(args + ("snapshotId" to registered.getValue("snapshotId")))
                 } else args
                 val call = Part.ToolCall("decider-${index + 1}", tool, checked.toString())
                 val result = executor.run(call, Origin.McpTool(index + 1)).execution().content
-                check(result["ok"] == JsonPrimitive(true)) { "Mika 未执行 $kind：${result["error"] ?: "目标无法核实"}" }
+                check(result["ok"] == JsonPrimitive(true)) { "未执行 $kind：${result["error"] ?: "目标无法核实"}" }
             }
             history += "${index + 1}. $kind " + (params["target_element"] as? JsonPrimitive)?.content.orEmpty().take(120)
         }

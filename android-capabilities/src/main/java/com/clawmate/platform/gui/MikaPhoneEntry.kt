@@ -53,6 +53,13 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+// Only translate engine-authored diagnostics. Replies and collected source text may quote the user.
+internal fun phoneFailureMessage(reason: String): String = reason
+    .replace("不支持调用工具,Mika 干活要靠工具。", "不支持调用工具。")
+    .replace("Mika's operation guard stopped the task.", "操作保护已停止任务。")
+    .replace("Mika's operation guard flagged this action; it was not run.", "操作保护已拦截这一步。")
+    .replace("Mika 还没有试跑成功。", "任务尚未试运行成功。")
+
 data class MikaPhoneResult(val status: String, val message: String,
     val workflowOutput: kotlinx.serialization.json.JsonObject? = null, val setupIssue: String? = null)
 enum class MikaPhoneMode { SCREEN, SYSTEM, CALENDAR_BATCH }
@@ -268,7 +275,7 @@ internal class MikaPhoneRun(
         // 上游的基座是内核自带的身份/准则/通用段落（capabilities/phone.md 由能力自动追加）；
         // ClawMate 只追加自己的范围与安全约束，不再用一段自写指令替掉整套准则。
         val basePrompt = if (mode == MikaPhoneMode.SCREEN) {
-            com.wangzan101.mika.core.agent.SystemPrompt.identity() + "\n\n## ClawMate 约束\n\n" +
+            com.wangzan101.mika.core.agent.SystemPrompt.identity().replace("You are Mika,", "You are ClawMate,") + "\n\n## ClawMate 约束\n\n" +
                 "- $modeNote\n" +
                 "- 本次只操作已授权的目标应用，不要开启别的应用。\n" +
                 (sendGrant?.let { "- 用户已授权仅在当前应用向「${it.recipient}」发送一次「${it.body}」。在会话中通过普通输入框输入、核对后使用 request_confirmation，再点发送一次。不要转发或分享，看到发出气泡后继续请求中的其余步骤。\n" }
@@ -379,7 +386,7 @@ internal class MikaPhoneRun(
                             state is TaskState.Succeeded && !state.doubtful && collection.complete -> "success"
                             else -> "partial"
                         }
-                        val reason = if (state is TaskState.Failed && !collection.hasQuotes) state.reason + "\n\n" else ""
+                        val reason = if (state is TaskState.Failed && !collection.hasQuotes) phoneFailureMessage(state.reason) + "\n\n" else ""
                         complete(status, reason + collection.render(compact = true))
                         return@onAwait
                     }
@@ -404,13 +411,13 @@ internal class MikaPhoneRun(
                             if (verbatim && "只输出 JSON" !in goal) onEvidence(state.answer)
                             complete("success", state.answer)
                         }
-                        is TaskState.Failed -> complete("failed", state.reason)
+                        is TaskState.Failed -> complete("failed", phoneFailureMessage(state.reason))
                         else -> complete("cancelled", "手机任务已停止")
                     }
                 }
                 handoff.onAwait { state ->
                     val message = if (mode != MikaPhoneMode.SCREEN && state is TaskState.WaitingInput) state.prompt else
-                        "Mika 已停止。此步骤需要你在手机上亲自处理。"
+                        "手机操作已停止。此步骤需要你在手机上亲自处理。"
                     complete("needs_user", message)
                 }
             }
@@ -423,7 +430,7 @@ internal class MikaPhoneRun(
             }
             runCatching { android.util.Log.e("MikaPhoneRun", diagnostic) }
             recorder?.event(RunEvent.State(System.currentTimeMillis(), "host_exception", diagnostic))
-            complete("failed", "Mika 无法继续，请检查模型和目标应用。")
+            complete("failed", "手机任务无法继续，请检查模型和目标应用。")
         } finally {
             withContext(kotlinx.coroutines.NonCancellable) {
                 terminalDeadline.cancel()
@@ -634,7 +641,7 @@ object MikaPhoneEntry {
                     run.publicAction?.result?.await()?.let { MikaPhoneResult(it.status.name.lowercase(), it.message) } ?: run.result.await()
                 }
                     ?: MikaPhoneResult("cancelled", "手机任务已超时")
-                service.stopSession(request, "Mika 手机任务已结束")
+                service.stopSession(request, "手机任务已结束")
                 request = null
                 withContext(Dispatchers.IO) {
                     val trace = run.toolTrace()
@@ -651,7 +658,7 @@ object MikaPhoneEntry {
             } catch (_: Exception) {
                 MikaPhoneResult("failed", "无法打开或控制目标应用")
             } finally {
-                request?.let { service.stopSession(it, "Mika 手机任务已结束") }
+                request?.let { service.stopSession(it, "手机任务已结束") }
                 // 主屏模式下目标应用还在前台；任务结束后把 ClawMate 带回前台，用户才能看到结果。
                 if (!useBackground) {
                     runCatching {

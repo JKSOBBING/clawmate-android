@@ -616,7 +616,7 @@ class PlatformBridge(private val activity: StageActivity) :
     fun mikaMemoryFinish(id: String, url: String, model: String, key: String): String = mikaJobs.startWithProgress { progress ->
         progress("整理本次用户记忆")
         val count = runBlocking(kotlinx.coroutines.Dispatchers.IO) { memorySessions.finish(id, url, model, key, modelProfile.optString("cloudPlannerBaseUrl")) }
-        com.clawmate.platform.gui.MikaPhoneResult("success", if (count > 0) "Mika 记忆更新 ${count} 条，可在「Mika 记忆」中查看和撤销。" else "")
+        com.clawmate.platform.gui.MikaPhoneResult("success", if (count > 0) "已更新记忆 ${count} 条，可在「记忆管理」中查看和撤销。" else "")
     }
     fun mikaMemorySettings(): Boolean = onUi { com.clawmate.platform.mika.memory.MikaMemoryUi.show(activity); true }
     /** 一次运行的逐步明细（模型调用、工具结果、界面效果、确认与结束），供运行日志页展开。 */
@@ -641,7 +641,7 @@ class PlatformBridge(private val activity: StageActivity) :
         if (jsonl.length > com.clawmate.platform.mika.MikaRunExport.MAX_SHARE_CHARS) {
             return JSONObject().put("ok", false).put("error", "记录超过文本分享上限，完整记录仍保存在本机").toString()
         }
-        val opened = onUi { com.clawmate.platform.mika.MikaRunExport.share(activity, id, jsonl) }
+        val opened = onUi { com.clawmate.platform.mika.MikaRunExport.share(activity, jsonl) }
         return JSONObject().put("ok", opened).put("chars", jsonl.length)
             .put("error", if (opened) "" else "无法打开系统分享界面").toString()
     }
