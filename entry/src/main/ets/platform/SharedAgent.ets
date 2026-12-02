@@ -37,18 +37,18 @@ interface PhoneTaskRoute {
 const PHONE_TASK_ROUTES: PhoneTaskRoute[] = [
   {
     tool: 'run_phone_calendar_batch', method: 'mikaCalendarBatchStart',
-    description: 'Write multiple events to the Android system calendar in one operation. Use for explicit batch insert/save requests. 用户明确要求直接或批量保存多条系统日程时用此工具，原始请求会交给 Mika。',
-    progress: 'Mika 批量写入日程'
+    description: 'Write multiple events to the Android system calendar in one operation. Use for explicit batch insert/save requests. 用户明确要求直接或批量保存多条系统日程时用此工具，原始请求会交给手机助手。',
+    progress: '批量写入日程'
   },
   {
     tool: 'run_phone_system_task', method: 'mikaSystemTaskStart',
     description: 'Set an alarm or timer, show alarms, or open a single calendar draft. 用于设置闹钟或计时器、打开闹钟列表、打开单条预填日程表单。',
-    progress: 'Mika 系统操作'
+    progress: '系统操作'
   },
   {
     tool: 'run_phone_task', method: 'mikaPhoneStart',
     description: '仅当用户当前明确要求实际操作手机应用时使用。用户先选择应用和屏幕。本工具处理浏览、读取和点按等界面操作。',
-    progress: 'Mika 手机控制'
+    progress: '手机控制'
   }
 ];
 
@@ -57,7 +57,7 @@ function phoneTaskDefinition(route: PhoneTaskRoute): CloudChatToolDefinition {
     type: 'function',
     function: {
       name: route.tool,
-      description: route.description + ' 原始请求会交给 Mika，无需传参。根据工具回执回复，仅当回执确认成功时报告已完成。若回执提供 guidance，请简述暂停原因并提示点击聊天消息下方的设置按钮，手机会显示详细步骤。六位配对码只在手机本地处理，不能向用户索取。',
+      description: route.description + ' 原始请求会交给手机助手，无需传参。根据工具回执回复，仅当回执确认成功时报告已完成。若回执提供 guidance，请简述暂停原因并提示点击聊天消息下方的设置按钮，手机会显示详细步骤。六位配对码只在手机本地处理，不能向用户索取。',
       parameters: JSON.parse('{"type":"object","properties":{},"additionalProperties":false}') as Object
     }
   };
@@ -97,7 +97,7 @@ export class SharedAgent {
           if (++memoryCalls > 8) { throw new Error('本轮记忆操作已达上限，请缩小范围后重试'); }
           const result = await memory.call(call.function.name, call.function.arguments);
           if (!active()) { throw new Error('用户取消请求'); }
-          trace('Mika 记忆 · ' + call.function.name);
+          trace('调用记忆工具');
           options.messages.push({ role: 'tool', content: result, tool_call_id: call.id });
           continue;
         }
@@ -109,7 +109,7 @@ export class SharedAgent {
             phoneUsed = true;
             trace('开始' + phoneRoute.progress);
             result = await phone(phoneRoute.method);
-            trace('Mika 手机任务已结束');
+            trace('手机任务已结束');
           }
           if (!active()) { throw new Error('用户取消请求'); }
           options.messages.push({ role: 'tool', content: result, tool_call_id: call.id });

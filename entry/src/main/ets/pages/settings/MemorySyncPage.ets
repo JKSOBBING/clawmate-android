@@ -101,7 +101,7 @@ struct MemorySyncPage {
             .fontSize(14).lineHeight(22).fontColor(AppTheme.text('#68758B')).width('100%')
         }.padding(20).width('100%').backgroundColor(AppTheme.background('#EDF3FC')).borderRadius(20)
         Column() {
-          this.Action({ title: 'Mika 记忆与技能', detail: '用户记忆、画像、任务摘要、学习草稿与开关', action: () => {
+          this.Action({ title: '记忆管理', detail: '用户记忆、画像、任务摘要、学习草稿与开关', action: () => {
             Bridge.createBridge('ClawMatePlatform').callMethod('mikaMemorySettings').catch(() => { this.status = '记忆管理暂不可用，请重试'; });
           } })
         }.width('100%').backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20)
@@ -118,7 +118,7 @@ struct MemorySyncPage {
             Button('取消整理').height(40).fontSize(14).fontColor(AppTheme.text('#3978E8')).backgroundColor(AppTheme.background('#EEF3FC')).onClick(() => { this.cancel(); })
           }
         }.padding(18).width('100%').backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20)
-        Text('聊天资料索引和 Mika 用户记忆分别管理。删除聊天不会自动删除已保存的记忆。')
+        Text('聊天资料索引和用户记忆分别管理。删除聊天不会自动删除已保存的记忆。')
           .fontSize(12).lineHeight(18).fontColor(AppTheme.text('#8993A4')).width('100%').padding({ left: 8, right: 8 })
       }.width('92%').constraintSize({ maxWidth: 720 }).padding({ top: 16, bottom: 40 })
     }.width('100%').height('100%').scrollBar(BarState.Off)

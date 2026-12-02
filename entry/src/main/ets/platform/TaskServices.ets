@@ -52,11 +52,11 @@ export function taskServiceLabel(steps: WorkflowStep[]): string {
       }
     }
   }
-  if (localCollection && !other) { return '虚拟屏采集 · 按需调用 Mika'; }
+  if (localCollection && !other) { return '虚拟屏采集 · 按需使用手机助手'; }
   if (needsDisplay && !mika) { return '自动 GUI · 待接入'; }
   if (other) { return '含待适配步骤'; }
   if (mika && accessibility) { return '含不兼容的采集节点'; }
-  if (mika) { return 'Mika 虚拟屏'; }
+  if (mika) { return '虚拟屏操作'; }
   if (modelChoice) { return 'AI 界面采集 · 单次确认'; }
   if (accessibility) { return '虚拟屏采集'; }
   return visual ? '视觉问答 · 发送前确认' : '本机工作流';

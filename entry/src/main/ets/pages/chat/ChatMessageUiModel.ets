@@ -1,3 +1,4 @@
+import { phoneActivityText } from '../../utils/PhoneActivityText';
 import {
   ChatMessage,
   ChatMessageKind,
@@ -37,8 +38,9 @@ export class ChatMessageDetailUiModel {
       this.codexRunIds.some((id: string, index: number): boolean => id !== codexRunIds[index])) {
       this.codexRunIds = codexRunIds.slice();
     }
-    if (this.content !== message.content) {
-      this.content = message.content;
+    const content = message.kind === 'task_result' ? phoneActivityText(message.content) : message.content;
+    if (this.content !== content) {
+      this.content = content;
     }
     let nextThinkingContent = chatMessageThinkingContent(message);
     if (this.thinkingContent !== nextThinkingContent) {

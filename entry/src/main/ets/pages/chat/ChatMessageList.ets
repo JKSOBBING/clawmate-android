@@ -1,3 +1,4 @@
+import { phoneActivityText } from '../../utils/PhoneActivityText';
 import { promptAction } from '@kit.ArkUI';
 import { pasteboard } from '../../platform/Pasteboard';
 import { PhoneSetupActions } from './PhoneSetupActions';
@@ -347,9 +348,9 @@ struct ChatToolCallSummaryView {
   @Prop kind: ChatMessageKind = CHAT_MESSAGE_KIND_CHAT;
 
   private activitySummary(): string {
-    const updates = this.detail.trace.filter((line: string): boolean => line.startsWith('Mika · '));
+    const updates = this.detail.trace.filter((line: string): boolean => phoneActivityText(line).startsWith('手机任务 · '));
     if (updates.length > 0) {
-      return this.detail.streamingActive ? updates[updates.length - 1] : 'Mika 手机任务过程';
+      return this.detail.streamingActive ? phoneActivityText(updates[updates.length - 1]) : '手机任务过程';
     }
     return '已执行 ' + String(chatToolCallCount(this.role, this.kind, this.detail)) + ' 次工具调用';
   }
@@ -783,7 +784,7 @@ struct ChatTraceBubbleView {
                   .fontSize(10)
                   .fontColor(AppTheme.text('#8B5CF6'))
                   .width(28)
-                Text(line)
+                Text(phoneActivityText(line))
                   .fontSize(12)
                   .fontColor(AppTheme.text('#4B5563'))
                   .lineHeight(18)

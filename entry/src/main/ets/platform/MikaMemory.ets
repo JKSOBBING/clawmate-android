@@ -36,7 +36,7 @@ export class MikaMemory {
         if (status.state !== 'running') { break; }
         await NativeCapabilities.wait();
       }
-      if (active()) { trace('记忆整理未完成，可在 Mika 记忆中核对。'); }
+      if (active()) { trace('记忆整理未完成，可在记忆管理中核对。'); }
     } catch (ignored) { if (active()) { trace('记忆整理暂不可用，聊天回复已保留。'); } }
     finally { if (job) { bridge.callMethod('mikaPhoneCancel', job).catch(() => {}); } }
   }

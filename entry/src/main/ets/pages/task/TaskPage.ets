@@ -3513,7 +3513,7 @@ export struct TaskPage {
             .fontColor($r('app.color.ui_text_primary')).backgroundColor(AppTheme.inputBackground())
             .width('100%').height(108).maxLength(1000).borderRadius(8).padding(10)
             .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
-          Text('工作流负责定位与翻页。此节点按提示词调用 Mika 读图，确认预览后保存。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
+          Text('工作流负责定位与翻页。此节点按提示词读取图片，确认预览后保存。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
         }
         this.FieldLabel('最多读取页数')
         Row({ space: 6 }) {
@@ -3583,7 +3583,7 @@ export struct TaskPage {
         TextArea({ placeholder: '例如 采集两页公开笔记摘录，然后预览', text: this.selectedStep()?.task_description || '' })
           .maxLength(300).height(96).backgroundColor(AppTheme.inputBackground())
           .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
-        Text('默认流程自动读取两页。分类名称变化时可确认由 Mika 选择一次入口。自定义提示词由 Decider 选择操作。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
+        Text('默认流程自动读取两页。分类名称变化时，确认后由手机助手选择入口。自定义提示词由 Decider 选择操作。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
       } else if (this.selectedStepAction() === 'weibo_select_hot') {
         this.FieldLabel('主榜入口名称')
         TextInput({ placeholder: '热搜', text: this.selectedStep()?.target_text || '' })

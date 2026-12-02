@@ -13,6 +13,14 @@ function module(file, names, ports = {}) {
 }
 let passed = 0;
 async function check(name, task) { await task(); passed++; console.log('PASS ' + name); }
+await check('old and new system activity labels render consistently', () => {
+  const { phoneActivityText } = module(generated + 'utils/PhoneActivityText.ets', 'phoneActivityText');
+  assert.equal(phoneActivityText('Mika · 准备手机任务'), '手机任务 · 准备手机任务');
+  assert.equal(phoneActivityText('Mika 记忆 · mikaMemoryCall'), '调用记忆工具');
+  assert.equal(phoneActivityText('无法启动或继续 Mika 手机任务'), '无法启动或继续手机任务');
+  assert.equal(phoneActivityText('手机任务 · 已完成'), '手机任务 · 已完成');
+});
+
 const { MemoryQuery } = module('entry/src/main/ets/platform/MemoryQuery.ets', 'MemoryQuery');
 await check('memory queries reject malformed bounds, dates and unknown fields before touching storage', () => {
   for (const raw of ['[]', 'null', '{"limit":-1}', '{"limit":"2"}', '{"keywords":[2]}', '{"date":"2026-02-30"}',
@@ -208,12 +216,12 @@ const { taskServiceLabel } = module('entry/src/main/ets/platform/TaskServices.et
 await check('task service labels reflect local, visual and nested automatic GUI steps', () => {
   assert.equal(taskServiceLabel([{ type: 'gui_action', action: 'sleep' }, { type: 'tool', tool_name: 'summary' }]), '本机工作流');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'vlm_qa' }]), '视觉问答 · 发送前确认');
-  assert.equal(taskServiceLabel([{ type: 'gui_task' }, { type: 'loop', steps: [{ type: 'gui_action', action: 'screenshot' }, { type: 'gui_action', action: 'swipe', direction: 'down' }] }]), 'Mika 虚拟屏');
-  assert.equal(taskServiceLabel([{ type: 'if', else_steps: [{ type: 'loop', steps: [{ type: 'gui_task' }] }] }]), 'Mika 虚拟屏');
+  assert.equal(taskServiceLabel([{ type: 'gui_task' }, { type: 'loop', steps: [{ type: 'gui_action', action: 'screenshot' }, { type: 'gui_action', action: 'swipe', direction: 'down' }] }]), '虚拟屏操作');
+  assert.equal(taskServiceLabel([{ type: 'if', else_steps: [{ type: 'loop', steps: [{ type: 'gui_task' }] }] }]), '虚拟屏操作');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'python' }]), '含待适配步骤');
   assert.equal(taskServiceLabel([{ type: 'android_accessibility' }]), '虚拟屏采集');
   assert.equal(taskServiceLabel([{ type: 'gui_task', action: 'collection_open_app' },
-    { type: 'gui_task', action: 'collection_model_read' }]), '虚拟屏采集 · 按需调用 Mika');
+    { type: 'gui_task', action: 'collection_model_read' }]), '虚拟屏采集 · 按需使用手机助手');
 });
 
 await check('review includes every enabled task from the configuration list', () => {

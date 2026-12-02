@@ -1001,7 +1001,7 @@ struct Index {
     try {
       if (!resume && !noteKey && AppStorage.get<string>('androidTaskControlMode') === 'pc') {
         const answer = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '本次使用手机执行？',
-          message: '当前选择了电脑控制。安卓聊天任务可由本机 Mika 执行，本次选择仅用于这条任务。',
+          message: '当前选择了电脑控制。聊天任务也可以在本机执行，本次选择仅用于这条任务。',
           buttons: [{ text: '取消', color: $r('app.color.ui_text_secondary') }, { text: '使用手机', color: $r('app.color.ui_accent_blue') }] });
         this.ensureGeneration(generation);
         if (answer.index !== 1) { return { status: 'cancelled', message: '已取消下发，草稿已保留' }; }
@@ -1072,7 +1072,7 @@ struct Index {
     const session = this.sessionId;
     try {
       checkActive();
-      trace('Mika · 准备手机任务');
+      trace('手机任务 · 准备手机任务');
       if (method === 'mikaCalendarBatchStart') {
         const permitted = await PersonalSources.calendarPermission(true, (): boolean => { checkActive(); return true; });
         checkActive();
@@ -1086,7 +1086,7 @@ struct Index {
           method, JSON.stringify({ url: deciderUrl, model: deciderModel, key: deciderKey }), memoryId) as string;
       } else if (method === 'mikaPhoneStart' && (/^https:\/\/[^/?#@\s]+(?::\d+)?(?:\/[^?#\s]*)?$/.test(deciderUrl) ||
         (deciderUrl.startsWith('http://') && await bridge.callMethod('workflowDeciderHttpAllowed', deciderUrl) === true)) && deciderModel.length <= 180) {
-        trace('Mika · 手机界面由 Decider 执行 ' + (deciderModel || '服务端默认 Decider'));
+        trace('手机任务 · 手机界面由 Decider 执行 ' + (deciderModel || '服务端默认 Decider'));
         id = await bridge.callMethod('mikaPhoneStartWithVision', goal, options.baseUrl, options.model || '', options.apiKey || '',
           deciderUrl, deciderModel, deciderKey) as string;
       } else {
@@ -1104,7 +1104,7 @@ struct Index {
         let state = JSON.parse(status) as MikaPhonePoll;
         if (state.evidence) { this.savePhoneEvidence(session, evidenceId, state.evidence); }
         checkActive();
-        if (state.progress) { trace('Mika · ' + state.progress); }
+        if (state.progress) { trace('手机任务 · ' + state.progress); }
         if (state.state === 'done') {
           return JSON.stringify({ status: state.status, message: state.message, setupIssue: state.setupIssue });
         }
@@ -1113,7 +1113,7 @@ struct Index {
       }
       return JSON.stringify({ status: 'failed', message: '手机任务已结束或连接中断' });
     } catch (error) {
-      return JSON.stringify({ status: 'failed', message: '无法启动或继续 Mika 手机任务' });
+      return JSON.stringify({ status: 'failed', message: '无法启动或继续手机任务' });
     } finally {
       if (id.length > 0) { bridge.callMethod('mikaPhoneCancel', id).catch(() => {}); }
       if (this.mikaRunId === id) { this.mikaRunId = ''; this.mikaEvidenceMessageId = ''; }

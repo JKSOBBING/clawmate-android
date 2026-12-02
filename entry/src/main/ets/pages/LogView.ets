@@ -1,3 +1,4 @@
+import { phoneActivityText } from '../utils/PhoneActivityText';
 import { AppHeader } from '../components/AppHeader';
 import { router } from '@kit.ArkUI';
 import Bridge from '@arkui-x.bridge';
@@ -81,9 +82,9 @@ struct LogView {
       }
       this.mikaHistory = history.records.length > 0
         ? history.records.map((record: MikaRunSummary): string => this.formatMikaRun(record)).join('\n\n')
-        : '暂无 Mika 运行记录';
+        : '暂无运行记录';
     } catch (_) {
-      this.mikaHistory = '读取 Mika 运行记录失败，请返回后重新打开';
+      this.mikaHistory = '读取运行记录失败，请返回后重新打开';
     }
   }
 
@@ -123,23 +124,23 @@ struct LogView {
       const bridge = Bridge.createBridge('ClawMatePlatform');
       const raw = await bridge.callMethod('mikaRunExport', JSON.stringify({ id: this.latestRunId })) as string;
       const result = JSON.parse(raw) as ExportResult;
-      if (result.ok !== true) { this.mikaSteps = result.error ?? '导出失败'; }
+      if (result.ok !== true) { this.mikaSteps = phoneActivityText(result.error ?? '导出失败'); }
     } catch (error) {
-      this.mikaSteps = (error as Error).message;
+      this.mikaSteps = phoneActivityText((error as Error).message);
     }
   }
 
   private formatMikaStep(event: MikaStepEvent): string {
     const when = new Date(event.atMs).toLocaleTimeString();
-    return `${when} · ${event.text}`;
+    return `${when} · ${phoneActivityText(event.text)}`;
   }
 
   private formatMikaRecord(record: MikaRecordSummary): string {
     const when = new Date(record.startedAt).toLocaleString();
-    const head = [when, record.outcome.length > 0 ? record.outcome : '未结束', `${record.steps} 步`].join(' · ');
+    const head = [when, record.outcome.length > 0 ? phoneActivityText(record.outcome) : '未结束', `${record.steps} 步`].join(' · ');
     const lines = [head];
     if (record.goal.length > 0) { lines.push(record.goal); }
-    if (record.answer.length > 0) { lines.push(record.answer); }
+    if (record.answer.length > 0) { lines.push(phoneActivityText(record.answer)); }
     return lines.join('\n');
   }
 
@@ -148,9 +149,9 @@ struct LogView {
     const target = record.label || record.app;
     const count = record.kind === 'collect' ? `${record.pages} 页 · ${record.items} 条` : `${record.steps} 步`;
     const lines = [`${new Date(record.at).toLocaleString()} · ${type}`,
-      [target, record.status, count].filter((value: string): boolean => value.length > 0).join(' · ')];
+      [target, phoneActivityText(record.status), count].filter((value: string): boolean => value.length > 0).join(' · ')];
     if (record.goal) { lines.push(record.goal); }
-    if (record.note) { lines.push(record.note); }
+    if (record.note) { lines.push(phoneActivityText(record.note)); }
     return lines.join('\n');
   }
 
@@ -159,16 +160,16 @@ struct LogView {
       AppHeader({ title: '运行日志', showBackButton: true, onBackClick: (): void => { router.back(); } })
       Scroll() {
         Column({ space: 12 }) {
-          Button('Mika 记忆').onClick(() => { Bridge.createBridge('ClawMatePlatform').callMethod('mikaMemorySettings').catch(() => {}); })
-          Text('Mika 最近运行').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
+          Button('记忆管理').onClick(() => { Bridge.createBridge('ClawMatePlatform').callMethod('mikaMemorySettings').catch(() => {}); })
+          Text('最近运行').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
           Text(this.mikaHistory).fontSize(13).width('100%')
-          Text('Mika 完整运行记录（按时间倒序）').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
+          Text('完整运行记录（按时间倒序）').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
           Text(this.mikaRecords).fontSize(13).copyOption(CopyOptions.InApp).width('100%')
           Text('最近一次运行的步骤').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
           Text(this.mikaSteps).fontSize(12).copyOption(CopyOptions.InApp).width('100%')
           Button('导出最近一次运行').enabled(this.latestRunId.length > 0).onClick(() => { this.exportLatestRun(); })
           Text('本次运行日志').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
-          Text(this.cloudLogs.length + this.galleryLogs.length > 0 ? this.cloudLogs + '\n' + this.galleryLogs : '暂无本次运行日志；Debug 默认关闭。MNN 原生日志尚未接入。')
+          Text(this.cloudLogs.length + this.galleryLogs.length > 0 ? phoneActivityText(this.cloudLogs + '\n' + this.galleryLogs) : '暂无本次运行日志；Debug 默认关闭。MNN 原生日志尚未接入。')
             .fontSize(13).copyOption(CopyOptions.InApp).width('100%')
         }.padding(20).width('100%')
       }.layoutWeight(1)

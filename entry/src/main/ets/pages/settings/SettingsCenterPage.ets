@@ -1381,7 +1381,7 @@ export struct SettingsCenterPage {
     Column() {
       this.SectionTitle(SettingsSectionId.TaskAutomation)
       Column() {
-        SettingsNavigationRow({ title: 'Mika 最近运行', icon: $r('app.media.settings_automation'),
+        SettingsNavigationRow({ title: '最近运行', icon: $r('app.media.settings_automation'),
           onOpen: (): void => { router.pushUrl({ url: 'pages/LogView' }); } })
       }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)
       SettingsGroupCard({
