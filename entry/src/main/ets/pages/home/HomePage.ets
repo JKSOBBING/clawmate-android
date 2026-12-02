@@ -1,3 +1,4 @@
+import { phoneActivityText, phoneSessionPreview } from '../../utils/PhoneActivityText';
 import { LengthMetrics } from '@kit.ArkUI';
 import { AiGeneratedBadge } from '../../components/AiGeneratedBadge';
 import { HomeCategoryIcon } from '../../components/HomeCategoryIcon';
@@ -18,6 +19,10 @@ import { HomeNote, HomeNoteFilter, HomeNoteSource, SecretaryAssignment, Secretar
 import { HomeSecretaryDesk } from './HomeSecretaryDesk';
 import { SecretaryNoteCard } from './SecretaryNoteCard';
 import { SecretaryPortrait } from './SecretaryPortrait';
+
+function displayedJobMessage(job: SecretaryJob): string {
+  return job.route === 'phone' ? phoneActivityText(displayedJobMessage(job)) : phoneSessionPreview(job.message);
+}
 
 @Component
 export struct HomePage {
@@ -197,7 +202,7 @@ export struct HomePage {
     this.speak('正在处理交办请求…');
     this.onDelegate(note, assignment, this.reassigning).then((): void => {
       const job = this.desk.find(note.key);
-      if (job) { this.speak(job.message); }
+      if (job) { this.speak(displayedJobMessage(job)); }
     }).catch((e: Error): void => {
       this.speak(e.message || '暂时无法交办，请稍后再试。');
     });
@@ -434,7 +439,7 @@ export struct HomePage {
     Column({ space: 7 }) {
       Text((job.route ? secretaryRouteLabel(job.route) + ' · ' : '') + secretaryStatus(job.state))
         .fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ui_accent_purple'))
-      Text(job.message).fontSize(15).lineHeight(22).fontColor($r('app.color.ui_text_secondary'))
+      Text(displayedJobMessage(job)).fontSize(15).lineHeight(22).fontColor($r('app.color.ui_text_secondary'))
       if (job.sessionId) {
         Button('打开任务会话  ›').height(40).fontSize(14).backgroundColor(Color.Transparent)
           .fontColor($r('app.color.ui_accent_blue')).padding({ left: 0, right: 10 })
