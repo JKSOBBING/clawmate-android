@@ -4,7 +4,6 @@ import { syncOverlays, recordPrepared } from './build-state.mjs';
 import { buildChatContextSource } from './context-source.mjs';
 import { buildAndroidGallerySource } from './gallery-source.mjs';
 import { buildMimoProtocol } from './voice-source.mjs';
-import { localChatControls, localModelSettings } from './local-inference-source.mjs';
 import { androidPageTemplates, patchCollectionTaskPage } from './collection-workflow-source.mjs';
 import { verifySources, toolchainPaths, checkedPath, checkedPaths } from './bootstrap.mjs';
 import fs from 'node:fs';
@@ -564,87 +563,7 @@ let debug = applyPatches(read('utils/DebugSettings.ets'), [
   [/^.*native\.(initLogFile|setDebugLogging).*\n/gm, '']
 ]);
 overlay('utils/DebugSettings.ets', debug);
-let settings = applyPatches(read('pages/settings/SettingsCenterPage.ets'), [
-  ["import { AppTheme }", "import { InstalledModels } from '../../platform/InstalledModels';\nimport { AppTheme }"],
-  ["SettingsNavigationRow({ title: '手机 HDC',", "SettingsNavigationRow({ title: '手机控制',"],
-  ...['Planner', 'Decider'].flatMap(role => [
-    [new RegExp(`DEFAULT_ENDPOINT_CONFIG\\.cloud${role}BaseUrl(?=[,)])`, 'g'), `InstalledModels.defaultBaseUrl('${role}')`],
-    [`defaultValue: DEFAULT_ENDPOINT_CONFIG.cloud${role}ApiKey,`,
-      `defaultValue: InstalledModels.key('${role}', this.cloud${role}BaseUrl),`],
-    [`this.cloud${role}BaseUrl = value;`, `this.cloud${role}BaseUrl = value.trim() ? value : InstalledModels.defaultBaseUrl('${role}');`],
-    [`this.cloud${role}BaseUrl = next.${role.toLowerCase()}BaseUrl;`,
-      `this.cloud${role}BaseUrl = next.${role.toLowerCase()}BaseUrl.trim() ? next.${role.toLowerCase()}BaseUrl : InstalledModels.defaultBaseUrl('${role}');`]
-  ]),
-  ['  @Builder UnifiedCloudModelGroup() {', `  private usesSeparateCloudSettings(): boolean {
-    const defaults = defaultChatCloudConfig();
-    defaults.plannerBaseUrl = InstalledModels.defaultBaseUrl('Planner');
-    defaults.deciderBaseUrl = InstalledModels.defaultBaseUrl('Decider');
-    return cloudSettingsUseSeparateValues(this.storedCloudSettings(), defaults);
-  }
-
-  @Builder UnifiedCloudModelGroup() {`],
-  ['if (cloudSettingsUseSeparateValues(this.storedCloudSettings(), defaultChatCloudConfig()))', 'if (this.usesSeparateCloudSettings())'],
-  ['        this.DebugSwitch()', `        this.DebugSwitch()
-        SettingsListDivider()
-        FloatingNotesSwitch()`],
-  ["        this.WechatAutoSummaryInput('默认时间范围（天）',", `        CollectionFormInput({ label: '电脑采集桥地址', value: this.hdcServerIp, placeholder: '电脑控制时填写 HTTPS 服务地址',
-          onChangeValue: (value: string): void => { this.hdcServerIp = value; SettingsStore.scheduleSave(); } })
-        this.WechatAutoSummaryInput('默认时间范围（天）',`],
-  ['import { FrameCallback, promptAction, router }', "import { FloatingNotesSwitch } from '../../components/FloatingNotesSwitch';\nimport { promptAction, router }"],
-  [/class SettingsScrollFrame extends FrameCallback \{[^]*?\n\}\n\n/, ''],
-  [/this.getUIContext\(\).postFrameCallback\(new SettingsScrollFrame\(\(\): void => \{([^]*?)\n    \}\)\);/,
-    'setTimeout((): void => {$1\n    }, 32);'],
-  [/^import .*?(?:StartupSourceSync|CalendarMemoryPanel|MailSettingsPanel).*;\n/gm, ''],
-  ["import { HuaweiPrivacyAccess } from '../../utils/HuaweiPrivacyAccess';", "import { AndroidPrivacyPolicy } from '../../platform/AndroidPrivacyPolicy';"],
-  ['HuaweiPrivacyAccess.openPolicy(this.getUIContext());', 'AndroidPrivacyPolicy.open();'],
-  ["import { PRIVACY_STATE_KEY } from '../../utils/PrivacyConsent';\n", ''],
-  ["  @StorageProp(PRIVACY_STATE_KEY) privacyConsentState: string = 'unselected';\n", ''],
-  [/^import \{ PERSONAL_MEMORY_A2A_STATE_KEY, PersonalMemoryAccess \}[^\n]*\n/m, ''],
-  [/^  @StorageLink\(PERSONAL_MEMORY_A2A_STATE_KEY\)[^\n]*\n/m, ''],
-  [/^    PersonalMemoryAccess\.isEnabled\([^]*?\n    \}\);\n/m, ''],
-  [/      SettingsGroupCard\(\{\n        title: '小艺读取个人记忆',[^]*?\n      \}\)/,
-    `      SettingsGroupCard({
-        title: '云端处理授权',
-        contentBuilder: () => {
-          CollectionFormAction({ label: '管理云端处理授权',
-            onAction: (): void => { AndroidPrivacyPolicy.reviewConsent(this.getUIContext()); } })
-        }
-      })`],
-  [/  @Builder XiaoyiPersonalMemoryGroup\(\) \{[^]*?(?=  @Builder PrivacyDeclarationEntry)/, ''],
-  ["import { HUAWEI_ACCOUNT_SESSION_KEY } from '../../utils/AiServiceAccess';\n", ''],
-  ['  @StorageLink(HUAWEI_ACCOUNT_SESSION_KEY) private huaweiAccountSessionActive: boolean = false;\n', ''],
-  [/^  .*STARTUP_SOURCE_SYNC_ENABLED_KEY.*\n/gm, ''],
-  [/^    this.startupSyncEnabled = new StartupSourceSync.*\n/gm, ''],
-  ["import { AppTheme }", "import { PersonalSourceEntry } from '../../components/PersonalSourceEntry';\nimport { SettingsStore } from '../../platform/SettingsStore';\nimport { AppTheme }"],
-  ["import { HuaweiAccountCard } from './HuaweiAccountCard';\n", ''],
-  ['      HuaweiAccountCard({ sessionActive: $huaweiAccountSessionActive })\n', ''],
-  [/    CollectionSourceRow\(\{ title: '日历分析'[^]*?SettingsSectionId.MailAnalysis\); \} \}\)/,
-    "    PersonalSourceEntry({ kind: 'calendar', target: 'pages/settings/CalendarSourcesPage' })\n    CollectionFormDivider()\n    PersonalSourceEntry({ kind: 'mail', target: 'pages/settings/MailSourcesPage' })"],
-  [/  private changeStartupSyncEnabled\([^]*?(?=  @Builder DataCollectionSection)/, ''],
-  [/      CollectionFormGroup\(\{ title: '同步', footer: [^]*?this.StartupSyncSettings\(\); \} \}\)\n/, ''],
-  [/      if \(this.selectedSectionId === SettingsSectionId.CalendarAnalysis\) \{[^]*?else if \(this.selectedSectionId === SettingsSectionId.WechatCollection\)/,
-    '      if (this.selectedSectionId === SettingsSectionId.WechatCollection)'],
-  [/^  @StorageLink\('avatar[^\n]+\n/gm, '', { expected: 5 }],
-  [/    this\.avatarImageApiKey = restoreMaskedSensitiveSettingDefault\(this\.avatarImageApiKey,\n      DEFAULT_ENDPOINT_CONFIG\.avatarImageApiKey\);\n/, ''],
-  [/  @Builder AvatarImageServiceGroup\(\) \{[^]*?\n  \}\n\n/, ''],
-  [/      SettingsGroupCard\(\{\n        title: '数字分身图片服务',[^]*?\n      \}\)\n/, ''],
-  ["    CollectionSourceRow({ title: '文字识别'", `    CollectionSourceRow({ title: '界面采集与规划', icon: $r('app.media.settings_automation'),
-      onOpen: (): void => { router.pushUrl({ url: 'pages/task/GuiPlanPage' }); } })
-    CollectionFormDivider()
-    CollectionSourceRow({ title: '聊天长期记忆与本机索引', icon: $r('app.media.settings_storage'),
-      onOpen: (): void => { router.pushUrl({ url: 'pages/settings/MemorySyncPage' }); } })
-    CollectionFormDivider()
-    CollectionSourceRow({ title: '文字识别'`],
-  ['  @Builder ContextCompressionGroup() {', "  @Builder ContextCompressionGroup() {\n    Text('达到估算阈值时自动摘要较早历史。完整历史保留在本机。').fontSize(12).fontColor($r('app.color.ui_text_secondary')).width('100%')"],
-  ['      this.SectionTitle(SettingsSectionId.TaskAutomation)', `      this.SectionTitle(SettingsSectionId.TaskAutomation)
-      Column() {
-        SettingsNavigationRow({ title: 'Mika 最近运行', icon: $r('app.media.settings_automation'),
-          onOpen: (): void => { router.pushUrl({ url: 'pages/LogView' }); } })
-      }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)`],
-  ['    this.cloudApiKey = next.apiKey', '    SettingsStore.scheduleSave();\n    this.cloudApiKey = next.apiKey']
-]);
-settings = localModelSettings(settings);
-overlay('pages/settings/SettingsCenterPage.ets', settings);
+const settings = fs.readFileSync(path.join(repo, 'entry/src/main/ets/pages/settings/SettingsCenterPage.ets'), 'utf8');
 overlay('pages/settings/SettingsCenterTypes.ets', replaceChecked(read('pages/settings/SettingsCenterTypes.ets'),
   "export { DownloadedModelItem } from '../../utils/LocalModelRecommendation';\n", ''));
 // Public defaults contain no environment service endpoints, credentials or tokens.
@@ -1096,12 +1015,6 @@ for (const name of ['InputMethod', 'PlatformUi', 'Pasteboard']) {
 // Android adjustResize already shortens the window. Keep the keyboard tracker
 // for scroll-follow, but do not apply a second sheet offset or bottom padding.
 // Keep the existing IME/focus platform adaptation before applying the chat UI delta.
-const chatPageFile = path.join(project, 'entry/src/main/ets/pages/chat/ChatPage.ets');
-fs.writeFileSync(chatPageFile, applyPatches(localChatControls(fs.readFileSync(chatPageFile, 'utf8')), [
-  ['        messageScroller: this.pageScroller,', '        codexSessionId: this.activeSessionId,\n        messageScroller: this.pageScroller,'],
-  ['  onToggleTaskTrace: (id: string) => void', '  onPhoneSetup: (id: string, retry: boolean) => void = () => {};\n  onToggleTaskTrace: (id: string) => void'],
-  ['        onToggleTaskTrace:', '        onPhoneSetup: this.onPhoneSetup,\n        onToggleTaskTrace:'],
-]));
 const comfortFile = path.join(project, 'entry/src/main/ets/pages/home/HomeComfortSection.ets');
 fs.writeFileSync(comfortFile, applyPatches(fs.readFileSync(comfortFile, 'utf8'), [
   ['bottom: this.keyboardHeightVp', 'bottom: 0'],
