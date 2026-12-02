@@ -6,3 +6,8 @@ export function phoneActivityText(value: string): string {
     .replace(/ ?Mika\s+(手机任务|批量写入日程|系统操作|手机控制|虚拟屏)/gi, '$1')
     .replace(/Mika/gi, '手机助手');
 }
+
+// Older session indexes contain the preview alone, without a message kind.
+export function phoneSessionPreview(value: string): string {
+  return /^任务未完成[：:]无法启动或继续 Mika 手机任务$/.test(value) ? phoneActivityText(value) : value;
+}

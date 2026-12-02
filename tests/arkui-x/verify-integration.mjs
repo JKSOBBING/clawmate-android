@@ -14,11 +14,13 @@ function module(file, names, ports = {}) {
 let passed = 0;
 async function check(name, task) { await task(); passed++; console.log('PASS ' + name); }
 await check('old and new system activity labels render consistently', () => {
-  const { phoneActivityText } = module(generated + 'utils/PhoneActivityText.ets', 'phoneActivityText');
+  const { phoneActivityText, phoneSessionPreview } = module(generated + 'utils/PhoneActivityText.ets', 'phoneActivityText, phoneSessionPreview');
   assert.equal(phoneActivityText('Mika · 准备手机任务'), '手机任务 · 准备手机任务');
   assert.equal(phoneActivityText('Mika 记忆 · mikaMemoryCall'), '调用记忆工具');
   assert.equal(phoneActivityText('无法启动或继续 Mika 手机任务'), '无法启动或继续手机任务');
   assert.equal(phoneActivityText('手机任务 · 已完成'), '手机任务 · 已完成');
+  assert.equal(phoneSessionPreview('任务未完成：无法启动或继续 Mika 手机任务'), '任务未完成：无法启动或继续手机任务');
+  assert.equal(phoneSessionPreview('查找 Mika 的资料'), '查找 Mika 的资料');
 });
 
 const { MemoryQuery } = module('entry/src/main/ets/platform/MemoryQuery.ets', 'MemoryQuery');

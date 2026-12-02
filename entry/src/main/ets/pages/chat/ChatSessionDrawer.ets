@@ -1,3 +1,4 @@
+import { phoneSessionPreview } from '../../utils/PhoneActivityText';
 import { AppTheme } from '../../utils/AppTheme';
 import {
   CHAT_MODE_CLOUD_AGENT,
@@ -161,7 +162,7 @@ export struct ChatSessionDrawer {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        Text(session.lastMessagePreview)
+        Text(phoneSessionPreview(session.lastMessagePreview))
           .fontSize(12)
           .fontColor(AppTheme.text('#6B7280'))
           .width('100%')
