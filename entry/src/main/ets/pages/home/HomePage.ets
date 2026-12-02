@@ -21,7 +21,7 @@ import { SecretaryNoteCard } from './SecretaryNoteCard';
 import { SecretaryPortrait } from './SecretaryPortrait';
 
 function displayedJobMessage(job: SecretaryJob): string {
-  return job.route === 'phone' ? phoneActivityText(displayedJobMessage(job)) : phoneSessionPreview(job.message);
+  return job.route === 'phone' ? phoneActivityText(job.message) : phoneSessionPreview(job.message);
 }
 
 @Component
