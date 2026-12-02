@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 // 适配输入可能带 UTF-8 BOM（Windows 编辑器写入），先去掉再按行剥离 import。
-const source = fs.readFileSync(new URL('./adapters/platform/PersonalSources.ets', import.meta.url), 'utf8').replace(/^\uFEFF/, '');
+const source = fs.readFileSync(new URL('../entry/src/main/ets/platform/PersonalSources.ets', import.meta.url), 'utf8').replace(/^\uFEFF/, '');
 const code = stripTypeScriptTypes(source.replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
 let confirm = 0, accepted = true, snapshot = {}, readCount = 0;
 let permissionStates = [], permissionCalls = [];
@@ -54,7 +54,7 @@ snapshot.items[0].start = now - 10 * 86400000;
 assert.equal(JSON.parse(await Sources.query('mail', '{}', () => true)).records.length, 0);
 assert.equal(JSON.parse(await Sources.query('calendar', '{}', () => false)).ok, false);
 console.log('PASS personal source validation, missing data, refusal, authorized query, retention, cancellation');
-const agentCode = stripTypeScriptTypes(fs.readFileSync(new URL('./adapters/platform/SharedAgent.ets', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
+const agentCode = stripTypeScriptTypes(fs.readFileSync(new URL('../entry/src/main/ets/platform/SharedAgent.ets', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
 const Agent = runInNewContext(agentCode + '\nSharedAgent;', { PersonalSources: Sources, MemoryQuery: { definition: () => ({function:{name:'query_events'}}) } });
 for (const kind of ['calendar', 'mail']) {
   snapshot.items[0].start = now;

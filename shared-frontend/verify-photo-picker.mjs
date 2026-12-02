@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
-const source = fs.readFileSync('shared-frontend/adapters/utils/gallery/GalleryPhotoPicker.ets', 'utf8')
+const source = fs.readFileSync('entry/src/main/ets/utils/gallery/GalleryPhotoPicker.ets', 'utf8')
   .replace(/^import .*;\s*/gm, '').replace(/^export /gm, '');
 for (const status of ['done', 'cancelled', 'failed', 'incompatible']) {
   const calls = [];

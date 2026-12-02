@@ -94,7 +94,7 @@ for (const [choice, version, expected] of [
 }
 
 // Exercise the buttons through the same handler the generated settings page opens.
-const policySource = read(path.join(here, 'adapters/platform/AndroidPrivacyPolicy.ets'))
+const policySource = read(path.join(here, '../entry/src/main/ets/platform/AndroidPrivacyPolicy.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class', 'class');
 let granted = false, accepted = false, saved = false, dialog, opened;
 const policy = runInNewContext(stripTypeScriptTypes(policySource) + '\nAndroidPrivacyPolicy;', {
@@ -144,7 +144,7 @@ const platformStore = {
   putSync: (key, value) => stored.set(key, value),
   flushSync: () => { flushes++; if (failFlush) throw new Error('disk unavailable'); }
 };
-const source = read(path.join(here, 'adapters/platform/SettingsStore.ets'))
+const source = read(path.join(here, '../entry/src/main/ets/platform/SettingsStore.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace('export class SettingsStore', 'class SettingsStore');
 const localModelSource = read(path.join(project, 'entry/src/main/ets/utils/LocalModelRecommendation.ets'))
   .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');

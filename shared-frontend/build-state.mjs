@@ -32,9 +32,9 @@ function inputs(repo) {
   for (const name of ['shared-frontend/upstream-lock.json', 'experiments/arkui-x/ui-upstream-lock.json', 'shared-frontend/resource-lock.json']) {
     for (const file of readJson(path.join(repo, name)).files) files.push(path.join(repo, '.arkui-x-validation/reference', file.path));
   }
-  files.push(...filesUnder(path.join(repo, 'shared-frontend/template')));
+  for (const directory of ['AppScope', 'entry', 'shared-frontend/template']) files.push(...filesUnder(path.join(repo, directory)));
   for (const name of ['onboarding_agent', 'onboarding_data_home']) {
-    files.push(path.join(repo, 'shared-frontend/media', name + '.png'));
+    files.push(path.join(repo, 'entry/src/main/resources/base/media', name + '.png'));
   }
   return snapshots(repo, files);
 }

@@ -19,7 +19,7 @@ const budgetNames = [...budgetSource.matchAll(/export (?:function|const) (\w+)/g
 const budget = module(budgetSource, budgetNames.join(','), { ...types,
   CHAT_MESSAGE_KIND_CONTEXT_NOTICE: 'context_notice', CHAT_MESSAGE_KIND_TASK_TRACE: 'task_trace', CHAT_MESSAGE_KIND_TASK_RESULT: 'task_result' });
 const { UpstreamChatContext } = module(read(generated + 'platform/UpstreamChatContext.ets'), 'UpstreamChatContext', budget);
-const { ChatContext } = module(read('shared-frontend/adapters/platform/ChatContext.ets'), 'ChatContext', { UpstreamChatContext, createChatMessage: types.createChatMessage, CHAT_MODE_CLOUD_AGENT: 'cloud_agent' });
+const { ChatContext } = module(read('entry/src/main/ets/platform/ChatContext.ets'), 'ChatContext', { UpstreamChatContext, createChatMessage: types.createChatMessage, CHAT_MODE_CLOUD_AGENT: 'cloud_agent' });
 const message = (id, role, content, kind = 'chat') => types.createChatMessage(id, role, kind, content, 1);
 const current = () => message('current', 'user', '本轮问题只能出现在末尾');
 const settings = () => ({ maxContextTokens: 8000, thresholdPercent: 85, keepRecentTurns: 2, reservedOutputTokens: 1000 });
@@ -143,7 +143,7 @@ await check('the source generator detects changed upstream method and configurat
 
 // Execute the actual send method, with controlled platform ports. This checks
 // commit/cancel/image integration rather than a reimplementation of the flow.
-const indexSource = read('shared-frontend/app/Index.ets');
+const indexSource = read('entry/src/main/ets/pages/Index.ets');
 const send = indexSource.match(/  private async sendMessage\([^]*?\n  \}/)[0];
 function sender({ failSave = false, failCreation = false, images = false, noSession = false } = {}) {
   const value = record(); let sent, toast, discarded = [], cameraDeleted = false;
@@ -235,7 +235,7 @@ await check('local histories cannot enter cloud summarization and mode switches 
 });
 const localMethod = indexSource.match(/  private async sendLocalMessage\([^]*?\n  \}/)[0];
 function localSender(bridgeCall, localHistory = [], attach = async text => text) {
-  const { localPrompt, LocalModelAccess } = module(read('shared-frontend/adapters/platform/LocalModelAccess.ets').trimStart(),
+  const { localPrompt, LocalModelAccess } = module(read('entry/src/main/ets/platform/LocalModelAccess.ets').trimStart(),
     'localPrompt, LocalModelAccess', { Bridge: { createBridge: () => ({ callMethod: bridgeCall }) } });
   let toast;
   const { Sender } = module('class Sender {\n' + localMethod + '\n}', 'Sender', {

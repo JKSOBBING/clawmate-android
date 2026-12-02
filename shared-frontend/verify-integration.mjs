@@ -13,7 +13,7 @@ function module(file, names, ports = {}) {
 }
 let passed = 0;
 async function check(name, task) { await task(); passed++; console.log('PASS ' + name); }
-const { MemoryQuery } = module('shared-frontend/adapters/platform/MemoryQuery.ets', 'MemoryQuery');
+const { MemoryQuery } = module('entry/src/main/ets/platform/MemoryQuery.ets', 'MemoryQuery');
 await check('memory queries reject malformed bounds, dates and unknown fields before touching storage', () => {
   for (const raw of ['[]', 'null', '{"limit":-1}', '{"limit":"2"}', '{"keywords":[2]}', '{"date":"2026-02-30"}',
     '{"month":"2026-13"}', '{"entities":[null]}', '{"domains":["secret"]}', '{"file":"/private"}',
@@ -54,7 +54,7 @@ await check('evidence references survive reordering, expire with the question, a
     ['[E1] 2026-11-26 · 同文','[E2] 2026-11-26 · 同文']);
   assert.deepEqual(Array.from(MemoryQuery.citedSources('无引用',receipts)),[]);
 });
-const { SharedAgent } = module('shared-frontend/adapters/platform/SharedAgent.ets', 'SharedAgent', { MemoryQuery,
+const { SharedAgent } = module('entry/src/main/ets/platform/SharedAgent.ets', 'SharedAgent', { MemoryQuery,
   PersonalSources: { definition: kind => ({ type: 'function', function: { name: 'query_' + kind } }), query: async () => '{"ok":false,"error":"fixture denied"}' } });
 const options = () => ({ baseUrl: 'https://fixture.invalid', apiKey: '', model: 'fixture-model', messages: [{ role: 'user', content: '查询历史' }] });
 const tool = (name = 'query_events') => ({ id: 'call-1', type: 'function', function: { name, arguments: '{"keywords":["测试"]}' } });
@@ -138,7 +138,7 @@ await check('unregistered tools cannot execute and repeated tool calls stop at t
 await check('collection context is read locally, scoped to the question, and shared only after confirmation', async () => {
   let allow = false, reads = 0, prompts = 0, changed = false;
   const args = [];
-  const { CollectedMemory } = module('shared-frontend/adapters/platform/CollectedMemory.ets', 'CollectedMemory', {
+  const { CollectedMemory } = module('entry/src/main/ets/platform/CollectedMemory.ets', 'CollectedMemory', {
     MemoryQuery, AiServiceAccess: { requireAllowed() {} }, PrivacyConsent: { requireAccepted() {} },
     AppStorage: { get: key => ({ cloudPlannerBaseUrl: 'https://fixture.invalid', cloudPlannerModel: 'fixture-model' })[key] },
     promptAction: { async showDialog() { prompts++; return { index: allow ? 1 : 0 }; } },
@@ -171,7 +171,7 @@ await check('collection context is read locally, scoped to the question, and sha
 });
 
 let nativeCall;
-const { ChatImages } = module('shared-frontend/adapters/platform/ChatImages.ets', 'ChatImages', {
+const { ChatImages } = module('entry/src/main/ets/platform/ChatImages.ets', 'ChatImages', {
   Bridge: { createBridge: () => ({ callMethod: (...args) => nativeCall(...args) }) },
   setTimeout: resolve => setTimeout(resolve, 1)
 });
@@ -191,7 +191,7 @@ await check('image preparation consumes only the current turn and cleans cancell
 });
 await check('historical image files contain only the decoded byte range and remain local references', () => {
   const written = new Map(); let opened = '';
-  const { ChatImages: store } = module('shared-frontend/adapters/platform/ChatImages.ets', 'ChatImages', {
+  const { ChatImages: store } = module('entry/src/main/ets/platform/ChatImages.ets', 'ChatImages', {
     util: { Base64Helper: class { decodeSync() { return Uint8Array.from([7, 8, 255, 216, 255, 217, 9]).subarray(2, 6); } } },
     fs: { OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 }, openSync: path => { opened = path; return { fd: 1 }; },
       writeSync: (_, bytes) => written.set(opened, [...new Uint8Array(bytes)]), closeSync() {}, unlinkSync: path => written.delete(path) },
@@ -204,7 +204,7 @@ await check('historical image files contain only the decoded byte range and rema
   store.discard(result.paths); assert.equal(written.size, 0);
 });
 
-const { taskServiceLabel } = module('shared-frontend/adapters/platform/TaskServices.ets', 'taskServiceLabel');
+const { taskServiceLabel } = module('entry/src/main/ets/platform/TaskServices.ets', 'taskServiceLabel');
 await check('task service labels reflect local, visual and nested automatic GUI steps', () => {
   assert.equal(taskServiceLabel([{ type: 'gui_action', action: 'sleep' }, { type: 'tool', tool_name: 'summary' }]), '本机工作流');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'vlm_qa' }]), '视觉问答 · 发送前确认');
@@ -239,7 +239,7 @@ await check('review includes every enabled task from the configuration list', ()
 });
 
 await check('gallery domain details appear before indexing and occur once after indexing', () => {
-  const { addGalleryDomainRecords } = module('shared-frontend/adapters/platform/GalleryDomainRecords.ets', 'addGalleryDomainRecords', {
+  const { addGalleryDomainRecords } = module('entry/src/main/ets/platform/GalleryDomainRecords.ets', 'addGalleryDomainRecords', {
     galleryMemorySceneIdForCategory: category => category === '文档' ? 8 : 11
   });
   const item = { id: 'sample', uri: 'file:///receipt.jpg', title: '图书回执', summary: '归还日期', date: '2026-11-19', category: '文档' };
@@ -255,7 +255,7 @@ await check('the home calendar reads only configured sources and persists comple
   let options = { calendarEnabled: false, holidayEnabled: false };
   let calls = 0;
   let saved = '';
-  const { HomePersonalSources } = module('shared-frontend/adapters/platform/HomePersonalSources.ets', 'HomePersonalSources', {
+  const { HomePersonalSources } = module('entry/src/main/ets/platform/HomePersonalSources.ets', 'HomePersonalSources', {
     PersonalSources: {
       options: async () => options,
       call: async () => '{"username":""}',
@@ -425,7 +425,7 @@ await check('all twelve bundled workflows use the shared accessibility runner an
   assert.equal(view.collectionApps[0].packageName, 'com.example.fixture');
 });
 
-const { WorkflowSwipeConfig } = module('shared-frontend/adapters/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
+const { WorkflowSwipeConfig } = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
 
 await check('upgrading a legacy WeChat task keeps its contact and rejects replacing edited steps', () => {
   const storage = fs.readFileSync(generated + 'utils/WorkflowStorage.ets', 'utf8');
@@ -616,7 +616,7 @@ await check('the generated Weibo graph exposes an editable read limit and the fo
 await check('ordinary nested gui_task uses the authorized Mika host and preserves its failure', async () => {
   const raw = JSON.stringify({ steps: [{ type: 'if', then_steps: [{ type: 'gui_task', task_description: '从屏幕读取文字' }] }] });
   const calls = [];
-  const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+  const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
     AppStorage: { get() { return ''; } },
@@ -646,7 +646,7 @@ await check('virtual collection in a nested branch needs no model configuration 
   ] }] });
   const calls = [];
   let record;
-  const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+  const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
     DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic(path, value) { record = value; } }; ensureReady() {} },
@@ -675,7 +675,7 @@ await check('stock recent and today WeChat tasks save directly while customized 
       assert.equal(WorkflowSwipeConfig.prepare(raw), true);
       if (edited) raw.steps[0].route = ['自定义入口'];
       let direct;
-      const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow',{
+      const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow',{
         WorkflowSwipeConfig,
         WorkflowStorage:{updateTaskRun(){}, readTaskWorkflowJson:()=>JSON.stringify(raw), defaultWeixinTodayWorkflow:()=>JSON.stringify(stock), defaultWeixinWorkflow:()=>JSON.stringify(stock), runsDir:()=>'/fixture'},
         DataManagerFacade:class {storage={ensureDir(){},writeJsonAtomic(){}}; ensureReady(){}},
@@ -697,7 +697,7 @@ await check('all installed collection templates use the same phone entry and dai
     const raw = fs.readFileSync(configs + name, 'utf8');
     for (const autoSave of [true, false]) {
       const calls = [];
-      const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+      const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
         WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
         DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic() {} }; ensureReady() {} },
         Bridge: { createBridge: () => ({ async callMethod(method, ...args) {
@@ -723,7 +723,7 @@ await check('daily review replays a verified receipt without duplicating its day
   let rows = ['今天的第一条', '另一条'];
   let sourceDay = day;
   let marks = 0;
-  const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+  const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => '{"steps":[{"type":"android_accessibility","action":"collection_read_pages"}]}', runsDir: () => '/runs' },
     CollectionReminderService: { async recordSuccessfulCollection() { marks++; } },
@@ -756,7 +756,7 @@ await check('only a persisted workflow summary makes results ready for sync', as
   const signal = { isCancelled: () => cancelled, setHandler() {}, throwIfCancelled() { if (cancelled) throw new Error('用户取消'); } };
   const storage = { ensureDir() {}, exists: path => files.has(path), readText: path => files.get(path) ?? '',
     writeTextAtomic: (path, value) => files.set(path, value), writeJsonAtomic: (path, value) => files.set(path, JSON.stringify(value)) };
-  const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+  const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
     WorkflowStorage: { updateTaskRun: (_, id, status) => statuses.push(status), readTaskWorkflowJson: () => '{"steps":[]}', runsDir: () => '/fixture/runs' },
     DataManagerFacade: class { storage = storage; paths = { dailyLogRoot: '/fixture/daily-log' }; ensureReady() {} },
@@ -1077,7 +1077,7 @@ await check('collection setup offers only missing services and rechecks after th
   async function run(connected, helperAvailable, virtual, choices, supported = true) {
     const dialogs = [], opened = [];
     const cancel = { stopped: false, cancel() { this.stopped = true; }, throwIfCancelled() { if (this.stopped) throw Error('cancelled'); } };
-    const { ensureCollectionAccess } = module('shared-frontend/adapters/platform/CollectionAccess.ets', 'ensureCollectionAccess', {
+    const { ensureCollectionAccess } = module('entry/src/main/ets/platform/CollectionAccess.ets', 'ensureCollectionAccess', {
       $r: value => value, setTimeout: callback => callback(),
       promptAction: { async showDialog(options) { dialogs.push(Array.from(options.buttons, b => b.text)); return {index: choices.shift()}; } },
       Bridge: {createBridge: () => ({async callMethod(method, ticket) {

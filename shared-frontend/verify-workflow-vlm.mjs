@@ -11,7 +11,7 @@ const dailyLogMaxEntryId = module(sourceRoot + 'utils/DailyLogEntryIdentity.ets'
 const nonTodayWechatTimeLabel = module(sourceRoot + 'utils/WechatSummaryConsistency.ets', 'nonTodayWechatTimeLabel', {});
 const WorkflowJsonRepair = module(sourceRoot + 'utils/WorkflowJsonRepair.ets', 'WorkflowJsonRepair', {});
 const recoverWorkflowStructuredFields = module(sourceRoot + 'utils/WorkflowStructuredRecovery.ets', 'recoverWorkflowStructuredFields', {});
-const WorkflowSwipeConfig = module('shared-frontend/adapters/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig', {});
+const WorkflowSwipeConfig = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig', {});
 let passed = 0;
 async function check(name, test) { await test(); console.log('PASS '+name); passed++; }
 function harness(directChatCapture = false, automaticFrames = false) {
@@ -20,7 +20,7 @@ function harness(directChatCapture = false, automaticFrames = false) {
     dialog: async () => ({index: state.choice}), prepare: async () => ['data:image/jpeg;base64,/9j/2Q=='], response: async () => 'actual model output',
     validate: () => '' };
   let reject;
-  const Vlm = module('shared-frontend/adapters/platform/WorkflowVlm.ets', 'WorkflowVlm', { nonTodayWechatTimeLabel, WorkflowJsonRepair, recoverWorkflowStructuredFields, InstalledModels: { key: (_role, _url, value) => value },
+  const Vlm = module('entry/src/main/ets/platform/WorkflowVlm.ets', 'WorkflowVlm', { nonTodayWechatTimeLabel, WorkflowJsonRepair, recoverWorkflowStructuredFields, InstalledModels: { key: (_role, _url, value) => value },
     AppStorage: { get: key => settings.get(key) },
     promptAction: { showDialog: (...args) => state.dialog(...args) },
     Bridge: { createBridge: () => ({ async callMethod(method, run, id, response) {
@@ -49,7 +49,7 @@ await check('confirmed image uses saved Decider model and actual prepared JPEG w
   assert.ok(!dialog.message.includes('synthetic-key'));
 });
 await check('the generated transport accepts only the installed role-specific HTTP origin', async () => {
-  const Models = module('shared-frontend/adapters/platform/InstalledModels.ets','InstalledModels',{});
+  const Models = module('entry/src/main/ets/platform/InstalledModels.ets','InstalledModels',{});
   Models.configure({cloudPlannerBaseUrl:'http://planner.invalid',cloudDeciderBaseUrl:'http://visual.invalid'});
   const Client = module(sourceRoot+'utils/CloudModelClient.ets','CloudModelClient',{InstalledModels:Models,normalizeCloudChatUrl:url=>url});
   const client = new Client();
@@ -160,7 +160,7 @@ await check('today capture sends the workflow prompt with the screenshot and kee
   assert.deepEqual(await read(),{summary:'',contains_today_chat:false,continue_history:false,history_end:'older_date'});
 });
 await check('the Decider may wrap the same five fields across lines or separate them with commas', () => {
-  const parse=module('shared-frontend/adapters/platform/WorkflowVlm.ets','chatTranscript',{nonTodayWechatTimeLabel});
+  const parse=module('entry/src/main/ets/platform/WorkflowVlm.ets','chatTranscript',{nonTodayWechatTimeLabel});
   const fields=['位置：右侧','发送人：我','聊天对象：测试','时间原文：15:00','原文：7，原文：保留'];
   for (const separator of ['，','  \n','｜','; ']) {
     const row=fields.join(separator);
@@ -524,7 +524,7 @@ await check('workflow receipts preserve published screenshots and earlier summar
       result.resultSummary = result.summaryEntries.map(entry => entry.text).join('\n');
     }
     const dailyLogEntryBlocks = module(sourceRoot + 'utils/DailyLogEntryIdentity.ets', 'dailyLogEntryBlocks', {});
-    const Workflow = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId, dailyLogEntryBlocks,
+    const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId, dailyLogEntryBlocks,
       Bridge: { createBridge: () => ({ async callMethod(method, run, request, payload) {
         if (method === 'workflowStartCollection') return 'native-run';
         if (method === 'workflowToolReply') { replies++; assert.match(JSON.parse(payload).response, /迟到/); return false; }
@@ -560,7 +560,7 @@ await check('workflow receipts preserve published screenshots and earlier summar
 });
 await check('actual workflow loop forwards model result, records provenance and only then saves real summary', async () => {
   const files=new Map(); let replied=false, marked=0, closed=0;
-  const Workflow=module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow', { dailyLogMaxEntryId,
+  const Workflow=module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow', { dailyLogMaxEntryId,
     Bridge:{createBridge:()=>({async callMethod(method,run,request,raw) {
       if(method==='workflowStart') return 'run';
       if(method==='workflowToolReply') {assert.equal(run,'run');assert.equal(request,'request');assert.equal(JSON.parse(raw).response,'model answer');replied=true;return true;}
@@ -579,7 +579,7 @@ await check('interactive Xiaohongshu run binds Decider and forwards a single nat
   const raw = '{"steps":[{"type":"android_accessibility","action":"xhs_public_notes"}]}';
   const config = { baseUrl: 'https://vision.invalid', model: 'saved-model', apiKey: 'private-key' };
   let authorized = false; let replied = false; let receipt;
-  const Workflow = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
+  const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
     Bridge: { createBridge: () => ({ async callMethod(method, run, request, payload) {
       if (method === 'workflowStartCollection') {
         assert.equal(authorized, true); assert.equal(run, raw);
@@ -615,7 +615,7 @@ await check('interactive Xiaohongshu run binds Decider and forwards a single nat
 });
 await check('later deterministic summary preserves existing model provenance in an appended log', async () => {
   let saved='';
-  const Workflow=module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow', { dailyLogMaxEntryId,
+  const Workflow=module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow', { dailyLogMaxEntryId,
     Bridge:{createBridge:()=>({callMethod:async method=>method==='workflowStart'?'run':JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'done',resultSummary:'deterministic',steps:[]})})})},
     WorkflowStorage:{updateTaskRun(){},readTaskWorkflowJson:()=>'{"steps":[]}',runsDir:()=>'/fixture/runs'},
     DataManagerFacade:class{paths={dailyLogRoot:'/fixture/log'};storage={ensureDir(){},exists:()=>true,readText:()=> '<!-- DAILY_LOG_METADATA\n{"workflow_metadata":{"source_kind":"android_workflow_model"}}\n-->\n1. model text',writeJsonAtomic(){},writeTextAtomic:(_,text)=>{saved=text;}};ensureReady(){}},
@@ -629,7 +629,7 @@ await check('cross-midnight captures retain their dates, long evidence and numbe
   const long = '合成记录'.repeat(1200) + '\n2. 证据末行';
   const summaryEntries = [{ day: '2026-11-19', text: long }, { day: '2026-11-20', text: '第二天' }];
   const result = { status: 'success', message: '完成', resultSummary: long + '\n第二天', summaryEntries, steps: [] };
-  const Workflow = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
+  const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
     Bridge: { createBridge: () => ({ callMethod: async method => method === 'workflowStart' ? 'run' :
       JSON.stringify({ v: 1, status: 'done', result: JSON.stringify(result) }) }) },
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => '{"steps":[]}', runsDir: () => '/runs' },
@@ -655,7 +655,7 @@ await check('a full day log still leaves a terminal receipt for a saved named We
     collectionModelRequests:1,summaryEntries:[{day:'2026-11-30',text:'模拟原文'}]};
   let receipt;
   const updates=[];
-  const AndroidWorkflow=module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow',{
+  const AndroidWorkflow=module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow',{
     dailyLogMaxEntryId, WorkflowSwipeConfig, WorkflowStorage:{updateTaskRun:(_dir,_id,status,message)=>updates.push([status,message]),
       readTaskWorkflowJson:()=>raw,defaultWeixinTodayWorkflow:()=>template,runsDir:()=>'/fixture/runs'},
     Bridge:{createBridge:()=>({callMethod:async (name, ...args)=>{
@@ -684,7 +684,7 @@ await check('the host starts concurrent page reads and replies to each once', as
   const tools = ['first','second'].map(id => ({ id, mode: 'summary' }));
   let receipt;
   const raw = '{"steps":[{"type":"android_accessibility","action":"collection_open_app","package_name":"com.tencent.mm"}]}';
-  const AndroidWorkflow = module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow', {
+  const AndroidWorkflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow', {
     setTimeout: callback => setTimeout(callback, 1),
     WorkflowStorage: { readTaskWorkflowJson: () => raw, updateTaskRun() {}, runsDir: () => '/fixture' },
     WorkflowVlm: class {
@@ -720,7 +720,7 @@ await check('the host starts concurrent page reads and replies to each once', as
 });
 await check('picker cancellation and stale editor selection write no image', async () => {
   let prepared=0;
-  const Vlm=module('shared-frontend/adapters/platform/WorkflowVlm.ets','WorkflowVlm', {
+  const Vlm=module('entry/src/main/ets/platform/WorkflowVlm.ets','WorkflowVlm', {
     GalleryPhotoPicker:class{async selectImageUris(){return ['content://fixture'];}},
     ChatImages:{async prepare(){prepared++;assert.fail('no decode');}},
     WorkflowStorage:{ensureDirectory(){assert.fail('no directory');}}
@@ -729,7 +729,7 @@ await check('picker cancellation and stale editor selection write no image', asy
 });
 await check('chosen image is reencoded locally and only decoded byte range is atomically saved', async () => {
   const files=new Map();let source;
-  const Vlm=module('shared-frontend/adapters/platform/WorkflowVlm.ets','WorkflowVlm', {
+  const Vlm=module('entry/src/main/ets/platform/WorkflowVlm.ets','WorkflowVlm', {
     GalleryPhotoPicker:class{async selectImageUris(max){assert.equal(max,1);return ['content://fixture'];}},
     ChatImages:{async prepare(uris){source=uris[0];return ['data:image/jpeg;base64,encoded'];}},
     WorkflowStorage:{ensureDirectory(){}},
@@ -742,7 +742,7 @@ await check('chosen image is reencoded locally and only decoded byte range is at
 });
 await check('editor leaving during decode prevents persistent image creation', async () => {
   let stopped=false;
-  const Vlm=module('shared-frontend/adapters/platform/WorkflowVlm.ets','WorkflowVlm', {
+  const Vlm=module('entry/src/main/ets/platform/WorkflowVlm.ets','WorkflowVlm', {
     GalleryPhotoPicker:class{async selectImageUris(){return ['content://fixture'];}},
     ChatImages:{async prepare(){stopped=true;return ['image'];}},
     WorkflowStorage:{ensureDirectory(){assert.fail('no directory');}}
@@ -752,7 +752,7 @@ await check('editor leaving during decode prevents persistent image creation', a
 for (const rejected of [true, false]) {
   await check(rejected ? 'expired mailbox preserves the original image refusal' : 'expired mailbox never saves a late successful model answer', async () => {
     const updates=[]; let cancelled=0, replies=0;
-    const Workflow=module('shared-frontend/adapters/platform/AndroidWorkflow.ets','AndroidWorkflow', { dailyLogMaxEntryId,
+    const Workflow=module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow', { dailyLogMaxEntryId,
       Bridge:{createBridge:()=>({async callMethod(method) {
         if(method==='workflowStart') return 'expired-run';
         if(method==='workflowPoll') return JSON.stringify({v:1,status:'running',tool:{id:'expired-request'}});

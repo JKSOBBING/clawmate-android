@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
 // Run the ArkTS page controller with a controllable local clock and Calendar Provider.
-const pageUrl = new URL('../shared-frontend/adapters/pages/settings/CalendarSourcesPage.ets', import.meta.url);
+const pageUrl = new URL('../entry/src/main/ets/pages/settings/CalendarSourcesPage.ets', import.meta.url);
 const page = readFileSync(pageUrl, 'utf8');
 const controller = page.slice(0, page.indexOf('  @Builder'))
   .replace(/^import .*;\r?\n/gm, '').replace(/^@(Entry|Component)\s*$/gm, '')

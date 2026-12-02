@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
-const source = fs.readFileSync(new URL('./adapters/platform/NativeCapabilities.ets', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../entry/src/main/ets/platform/NativeCapabilities.ets', import.meta.url), 'utf8');
 const js = stripTypeScriptTypes(source.replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
 let handler;
 const Native = runInNewContext(js + '\nNativeCapabilities;', {

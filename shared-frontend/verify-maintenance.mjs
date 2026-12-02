@@ -49,13 +49,13 @@ try {
   // pinned reference or borrowing the developer's live compiled runtime.
   for (const file of ['shared-frontend/Input.ets', 'scripts/build-shared.sh', 'experiments/arkui-x/prepare-project.mjs',
     'experiments/arkui-x/package-android.py', 'experiments/arkui-x/toolchain-lock.json',
-    'shared-frontend/media/onboarding_agent.png',
-    'shared-frontend/media/onboarding_data_home.png']) put(file, 'fixture');
+    'entry/src/main/resources/base/media/onboarding_agent.png',
+    'entry/src/main/resources/base/media/onboarding_data_home.png']) put(file, 'fixture');
   for (const file of ['shared-frontend/upstream-lock.json', 'experiments/arkui-x/ui-upstream-lock.json', 'shared-frontend/resource-lock.json']) put(file, '{"files":[]}');
   for (const base of ['shared-frontend/template', '.arkui-x-validation/application/project']) {
     for (const file of ['AppScope/app.json5', 'hvigor/config.json5', 'entry/src/main/resources/strings.json',
       'entry/src/main/ets/entryability/EntryAbility.ets', 'hvigorfile.ts', 'oh-package.json5', 'entry/oh-package.json5',
-      'entry/hvigorfile.ts', 'entry/src/main/module.json5']) put(base + '/' + file, '{}');
+      'entry/hvigorfile.ts', 'entry/src/main/module.json5']) put(base === 'shared-frontend/template' && /^(AppScope|entry)\//.test(file) ? file : base + '/' + file, '{}');
   }
   for (const file of ['build-profile.json5', 'entry/build-profile.json5', '.arkui-x/arkui-x-config.json5', 'staged-sources.json']) {
     put('.arkui-x-validation/application/project/' + file, '{}');
@@ -68,7 +68,7 @@ try {
   });
   check('editing source, generated code or resources invalidates preparation', () => {
     for (const file of ['shared-frontend/Input.ets', '.arkui-x-validation/application/project/entry/src/main/module.json5',
-      'shared-frontend/template/entry/src/main/resources/strings.json', '.arkui-x-validation/application/project/hvigor/config.json5',
+      'entry/src/main/resources/strings.json', '.arkui-x-validation/application/project/hvigor/config.json5',
       'scripts/build-shared.sh']) {
       const full = path.join(fixture, file), before = fs.readFileSync(full);
       put(file, 'changed'); assert.throws(() => verifyPrepared(fixture), /stale/); fs.writeFileSync(full, before);

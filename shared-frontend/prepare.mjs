@@ -38,7 +38,7 @@ for (const relative of ['AppScope', 'hvigor', 'entry/src/main/resources', 'entry
 // Only copy known template configuration and resources, never application data,
 // local.properties, signing files, node_modules contents or build outputs.
 for (const item of ['AppScope', 'hvigor', 'entry/src/main/ets/entryability']) {
-  fs.cpSync(path.join(template, item), path.join(project, item), { recursive: true });
+  fs.cpSync(path.join(item === 'hvigor' ? template : repo, item), path.join(project, item), { recursive: true });
 }
 const resources = sourceInputs.files.filter(file => !file.path.includes('/ets/'));
 const resourceTargets = checkedPaths(project, resources.map(input => input.target || input.path));
@@ -48,10 +48,10 @@ for (const [index, input] of resources.entries()) {
   fs.writeFileSync(target, input.bytes);
 }
 const weiboConfig = 'entry/src/main/resources/rawfile/workflows/configs/default_weibo_hot_search.json';
-const androidWeibo = fs.readFileSync(path.join(template, weiboConfig), 'utf8');
+const androidWeibo = fs.readFileSync(path.join(repo, weiboConfig), 'utf8');
 fs.writeFileSync(checkedPath(repo, '.arkui-x-validation/application/project/' + weiboConfig), androidWeibo);
 const xhsConfig = 'entry/src/main/resources/rawfile/workflows/configs/default_xhs_public_notes.json';
-const androidXhs = fs.readFileSync(path.join(template, xhsConfig), 'utf8');
+const androidXhs = fs.readFileSync(path.join(repo, xhsConfig), 'utf8');
 fs.writeFileSync(checkedPath(repo, '.arkui-x-validation/application/project/' + xhsConfig), androidXhs);
 const workflowRoot = 'entry/src/main/resources/rawfile/workflows/configs';
 const pageTemplates = androidPageTemplates(id => {
@@ -98,7 +98,7 @@ for (const condition of [oldCapture.break_if, oldCapture.steps[2].condition]) {
   condition.left = '${steps.2.output.structured_output.contains_today_chat}';
 }
 for (const item of ['hvigorfile.ts', 'oh-package.json5', 'entry/oh-package.json5', 'entry/hvigorfile.ts', 'entry/src/main/module.json5']) {
-  fs.copyFileSync(path.join(template, item), checkedPath(repo, '.arkui-x-validation/application/project/' + item));
+  fs.copyFileSync(path.join(item.startsWith('entry/') ? repo : template, item), checkedPath(repo, '.arkui-x-validation/application/project/' + item));
 }
 const writeJson = (name, value) => {
   const file = checkedPath(repo, '.arkui-x-validation/application/project/' + name);
@@ -119,7 +119,7 @@ if (fs.lstatSync(modules, { throwIfNoEntry: false })?.isSymbolicLink()) {
 } else if (fs.existsSync(modules)) { throw new Error('Generated node_modules must be a toolchain link'); }
 if (!fs.existsSync(modules)) fs.symlinkSync(path.join(tools.buildTools, 'node_modules'), modules, 'junction');
 const generatedOverlay = path.join(scratch, 'application/overlays');
-syncOverlays(path.join(here, 'adapters'), generatedOverlay, scratch);
+syncOverlays(path.join(repo, 'entry/src/main/ets'), generatedOverlay, scratch);
 const reference = path.join(scratch, 'reference/entry/src/main/ets');
 const read = name => fs.readFileSync(path.join(reference, name), 'utf8');
 const overlay = (name, value) => {
@@ -707,7 +707,7 @@ overlay('utils/PrivacyConsent.ets', applyPatches(read('utils/PrivacyConsent.ets'
     "PrivacyConsent.store !== null && !PrivacyConsent.saving && PrivacyConsent.choice !== 'rejected'"]
 ]));
 // Kotlin preserves Android content grants; the SDK picker converts them to _data file paths.
-overlay('utils/gallery/GalleryPhotoPicker.ets', fs.readFileSync(path.join(here, 'adapters/utils/gallery/GalleryPhotoPicker.ets'), 'utf8'));
+overlay('utils/gallery/GalleryPhotoPicker.ets', fs.readFileSync(path.join(here, '../entry/src/main/ets/utils/gallery/GalleryPhotoPicker.ets'), 'utf8'));
 let collectionSources = applyPatches(read('pages/collection/CollectionPage.ets'), [
   ['  onStopWechatAutoSummary: () => void', '  onOpenWechatSummary: () => void = (): void => {};\n  onStopWechatAutoSummary: () => void'],
   ['        this.WechatCaptureContent()', "        this.WechatCaptureContent()\n        CollectionFormDivider()\n        CollectionFormAction({ label: '查看最近采集摘要', onAction: this.onOpenWechatSummary })"],
@@ -1080,11 +1080,11 @@ overlay('pages/onboarding/FirstLaunchOnboarding.ets', applyPatches(read('pages/o
   [/      \} else if \(slide\.id === FIRST_LAUNCH_ONBOARDING_SLIDE_AVATAR\) \{[^]*?(?=      \} else if)/, '']
 ]));
 for (const name of ['onboarding_agent', 'onboarding_data_home']) {
-  fs.copyFileSync(path.join(repo, 'shared-frontend/media', name + '.png'),
+  fs.copyFileSync(path.join(repo, 'entry/src/main/resources/base/media', name + '.png'),
     path.join(project, 'entry/src/main/resources/base/media', name + '.png'));
 }
 const prepared = spawnSync(process.execPath, [path.join(repo, 'experiments/arkui-x/prepare-project.mjs'),
-  '--project', project, '--entry', path.join(here, 'app/Index.ets'),
+  '--project', project, '--entry', path.join(here, '../entry/src/main/ets/pages/Index.ets'),
   '--extra-lock', path.join(here, 'upstream-lock.json'), '--overlay', generatedOverlay, '--keep-facade',
   '--routes', path.join(project, 'entry/src/main/resources/base/profile/main_pages.json')],
   { cwd: repo, stdio: 'inherit' });

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 const base='.arkui-x-validation/application/project/entry/src/main/ets/';
-const text=fs.readFileSync('shared-frontend/adapters/platform/GuiPlan.ets','utf8');
+const text=fs.readFileSync('entry/src/main/ets/platform/GuiPlan.ets','utf8');
 const prompts=fs.readFileSync(base+'utils/CloudDeciderPrompt.ets','utf8');
 const source=stripTypeScriptTypes((prompts+'\n'+text.replace(/^import\s+[^;]+;\s*/gm,'')).replace(/^export /gm,''));
 let allowed=true,active=true,configuration=new Map([['cloudDeciderBaseUrl','https://fixture.invalid/v1'],['cloudDeciderModel','fixture-model'],['cloudDeciderApiKey','synthetic']]);

@@ -16,7 +16,7 @@ function fixture() {
   const state = { v: 1, version: 1, enabled: false, hour: 21, minute: 0, planToken: 'fixture-plan',
     handledDays: [], reminderIds: [], registeredStamp: '', errorText: '', lastCollectedAt: 0 };
   let handler = method => JSON.stringify(state);
-  const { CollectionReminderService: service } = module(read('shared-frontend/adapters/utils/CollectionReminderService.ets'), 'CollectionReminderService', {
+  const { CollectionReminderService: service } = module(read('entry/src/main/ets/utils/CollectionReminderService.ets'), 'CollectionReminderService', {
     ...policy, AppStorage: { get: key => memory.get(key), setOrCreate: (key, value) => memory.set(key, value) },
     preferences: { getPreferencesSync: () => ({ getSync: key => key === 'hour' ? 18 : 42 }) },
     Bridge: { createBridge: () => ({ callMethod: async (...args) => { calls.push(args); return handler(...args); } }) }
@@ -127,7 +127,7 @@ await check('notification dispatch includes a real user confirmation before batc
 });
 await check('a successful echo-only workflow never advances the successful collection timestamp', async () => {
   let marks = 0; const files = new Map();
-  const { AndroidWorkflow } = module(read('shared-frontend/adapters/platform/AndroidWorkflow.ets'), 'AndroidWorkflow', {
+  const { AndroidWorkflow } = module(read('entry/src/main/ets/platform/AndroidWorkflow.ets'), 'AndroidWorkflow', {
     CollectionReminderService: { recordSuccessfulCollection: async () => { marks++; } },
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => '{}', runsDir: () => '/fixture/runs' },
     DataManagerFacade: class { paths = { dailyLogRoot: '/fixture/daily' }; storage = { ensureDir() {}, writeJsonAtomic: (path, value) => files.set(path, value) }; ensureReady() {} },

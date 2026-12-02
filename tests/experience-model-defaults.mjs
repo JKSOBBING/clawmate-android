@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 function load(name, exports, env = {}) {
-  const url = new URL('../shared-frontend/adapters/platform/' + name + '.ets', import.meta.url);
+  const url = new URL('../entry/src/main/ets/platform/' + name + '.ets', import.meta.url);
   const source = fs.readFileSync(url, 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
   return runInNewContext(stripTypeScriptTypes(source) + '\n({' + exports + '})', env);
 }

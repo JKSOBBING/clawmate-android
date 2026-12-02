@@ -13,7 +13,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = path.join(here, 'adapters/platform/CodexTool.ets');
+const source = path.join(here, '../entry/src/main/ets/platform/CodexTool.ets');
 const code = stripTypeScriptTypes(fs.readFileSync(source, 'utf8'), { mode: 'strip' });
 
 // The module only imports the ArkTS JSON alias; map it to the host implementation.
@@ -139,7 +139,7 @@ check('a delegation budget is separate from the memory-query budget', () => {
   // SharedAgent mixes the model's tools, so a slow delegation must not eat the allowance
   // for memory queries. The budgets are read from source: importing SharedAgent would drag
   // in the cloud client, which this check deliberately does not exercise.
-  const agent = fs.readFileSync(path.join(here, 'adapters/platform/SharedAgent.ets'), 'utf8');
+  const agent = fs.readFileSync(path.join(here, '../entry/src/main/ets/platform/SharedAgent.ets'), 'utf8');
   const budgets = /DEFAULT_SHARED_AGENT_BUDGETS[^=]*=\s*\{([^}]*)\}/.exec(agent);
   assert.ok(budgets, 'DEFAULT_SHARED_AGENT_BUDGETS must be declared');
   const maxDelegations = /maxDelegations:\s*(\d+)/.exec(budgets[1]);
@@ -163,7 +163,7 @@ check('the over-budget answer tells the model not to retry', () => {
   assert.equal(payload.status, 'rejected');
 });
 
-const index = fs.readFileSync(path.join(here, 'app/Index.ets'), 'utf8');
+const index = fs.readFileSync(path.join(here, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
 const delegation = index.match(/^  private codexDelegation\([^]*?^  \}/m)?.[0];
 assert.ok(delegation, 'shared Android delegation entry');
 assert.match(index, /this\.codexDelegation\(text, generation, this\.sessionId, \(runId: string\)/);

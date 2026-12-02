@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
-const read = path => fs.readFileSync(new URL('../shared-frontend/adapters/' + path, import.meta.url), 'utf8');
+const read = path => fs.readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8');
 const compile = source => stripTypeScriptTypes(source.replace(/^\uFEFF/, '').replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
 const util = {
   Base64Helper: class { decodeSync(value) { return new Uint8Array(Buffer.from(value, 'base64')); } },

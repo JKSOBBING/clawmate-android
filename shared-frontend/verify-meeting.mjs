@@ -24,7 +24,7 @@ class DataManagerFacade {
 }
 class IndexService { async build(config) { assert.equal(config.enabled, false); builds++; } }
 const memory = new Map();
-let source = fs.readFileSync(path.join(repo, 'shared-frontend/adapters/platform/MeetingImport.ets'), 'utf8')
+let source = fs.readFileSync(path.join(repo, 'entry/src/main/ets/platform/MeetingImport.ets'), 'utf8')
   .replace(/^import .*;\r?\n/gm, '').replace('export class MeetingImport', 'class MeetingImport');
 const MeetingImport = runInNewContext(stripTypeScriptTypes(source) + '\nMeetingImport', {
   DataManagerFacade, IndexService, DataPipelineModelClient: class {}, createStringMap: () => ({}),

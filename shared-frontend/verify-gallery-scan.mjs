@@ -28,7 +28,7 @@ function disk() {
   }};return driver;
 }
 function checkpoint(d=disk()) {
-  const Checkpoint=module(read('shared-frontend/adapters/platform/GalleryScanCheckpoint.ets'),'GalleryScanCheckpoint',{
+  const Checkpoint=module(read('entry/src/main/ets/platform/GalleryScanCheckpoint.ets'),'GalleryScanCheckpoint',{
     fs:d.fs,encodeUtf8Compat:t=>new TextEncoder().encode(t),decodeUtf8Compat:b=>new TextDecoder().decode(b)
   });return {Checkpoint,d};
 }
@@ -66,7 +66,7 @@ await check('legacy cached skips normalize to completion without becoming keywor
 });
 function importer() {
   const d=disk();let calls=0;const state={ready:true,stopped:false,hashes:[hash,hash],digests:new Map()};
-  const Scan=module(read('shared-frontend/adapters/platform/AndroidGalleryScan.ets'),'AndroidGalleryScan',{
+  const Scan=module(read('entry/src/main/ets/platform/AndroidGalleryScan.ets'),'AndroidGalleryScan',{
     fs:d.fs,NativeCapabilities:{runtime:async()=>({windowReady:state.ready})},
     ChatImages:{snapshot:async()=>{if(state.gate)await state.gate;return{images:['data:image/jpeg;base64,/9j/2Q=='],fingerprints:[state.hashes[calls++]]};}},
     GalleryStorage:{rootDir:r=>r+'/gallery-log',ensureWorkspace(){},ensureDirectory(){},writeBytes:(p,b)=>d.files.set(p,new Uint8Array(b))},
@@ -110,7 +110,7 @@ await check('image import also owns execution permission until its uncommitted f
 });
 await check('image snapshot protocol requires complete validated fingerprints',async()=>{
   for(const fingerprints of [undefined,[],['invalid']]) {
-    const Images=module(read('shared-frontend/adapters/platform/ChatImages.ets'),'ChatImages',{
+    const Images=module(read('entry/src/main/ets/platform/ChatImages.ets'),'ChatImages',{
       Bridge:{createBridge:()=>({callMethod:async method=>method==='imagePrepareStart'?'id':JSON.stringify({v:1,status:'done',images:['jpeg'],fingerprints})})}
     });await assert.rejects(Images.snapshot(['content://one'],()=>false),/校验/);
   }
