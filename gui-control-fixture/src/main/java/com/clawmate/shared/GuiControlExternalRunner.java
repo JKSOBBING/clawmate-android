@@ -106,7 +106,7 @@ public class GuiControlExternalRunner extends Instrumentation {
         await("Fixture control panel missing", () -> {
             AccessibilityNodeInfo root = ui.getRootInActiveWindow();
             if (root != null && "com.oplus.securitypermission".equals(String.valueOf(root.getPackageName())) &&
-                    find(root, "ClawMate 共享前端", false) != null && find(root, "ClawMate GUI Fixture", false) != null) {
+                    find(root, "ClawMate", true) != null && find(root, "ClawMate GUI Fixture", false) != null) {
                 AccessibilityNodeInfo allow = find(root, "仅本次允许", true);
                 if (allow != null) {
                     if (!allow.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {

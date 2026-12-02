@@ -42,7 +42,7 @@ class NativeCapabilitiesDeviceTest {
         canvas.drawColor(Color.WHITE)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 90f }
         canvas.drawText("ClawMate 2026", 60f, 150f, paint)
-        canvas.drawText("共享前端本地识别", 60f, 290f, paint)
+        canvas.drawText("本地文字识别", 60f, 290f, paint)
         file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         bitmap.recycle()
         return file
@@ -62,7 +62,7 @@ class NativeCapabilitiesDeviceTest {
             } while (System.nanoTime() < deadline)
             assertEquals(result.toString(), "done", result.getString("status"))
             assertTrue(result.toString(), result.getString("text").contains("2026"))
-            assertTrue(result.toString(), result.getString("text").contains("共享前端"))
+            assertTrue(result.toString(), result.getString("text").contains("本地文字"))
             Log.i("ClawMateNativeTest", "OCR_REAL_TEXT=" + result.getString("text"))
             evidence("ocrRealText", result.getString("text"))
             assertEquals("missing", JSONObject(bridge.ocrPoll(id)).getString("status"))
@@ -159,7 +159,7 @@ class NativeCapabilitiesDeviceTest {
             Log.i("ClawMateNativeTest", "TTS_CONTROLLED_UNAVAILABLE=" + snapshot.getString("ttsEngineState"))
             evidence("ttsOutcome", "CONTROLLED_UNAVAILABLE: " + snapshot.getString("ttsEngineState"))
         } else {
-            assertTrue(bridge.ttsSpeak("migration-speech-fixture", "这是共享前端本地语音测试，用于检查系统朗读回调与取消。"))
+            assertTrue(bridge.ttsSpeak("migration-speech-fixture", "这是本地语音测试，用于检查系统朗读回调与取消。"))
             val startedDeadline = System.nanoTime() + 8_000_000_000L
             var started = false
             while (System.nanoTime() < startedDeadline) {
