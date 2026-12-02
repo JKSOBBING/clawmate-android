@@ -15,6 +15,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.net.ConnectException
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
 
@@ -32,13 +33,13 @@ class CodexTransportTest {
 
     private lateinit var server: MockWebServer
 
-    private val origin: String get() = server.url("/").toString().trimEnd('/')
+    private val origin: String get() = "http://127.0.0.1:${server.port}"
     private val token = "a".repeat(43)
 
     @Before
     fun setUp() {
         server = MockWebServer()
-        server.start()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
     }
 
     @After

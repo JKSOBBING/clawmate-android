@@ -61,14 +61,16 @@ assert.match(page.messages.find(m => m.kind === 'task_result').content, /完成.
 assert.deepEqual([...page.messages.find(m => m.kind === 'task_trace').trace], ['已打开指定应用']);
 const blocked = page.messages.at(-1);
 for (const [issue, expected] of [['accessibility', 'guiControlSettings'], ['pair', 'guiWirelessAutoSetup'],
-  ['reconnect', 'guiWirelessAutoSetup'], ['calendar', 'calendarAppSettings'], ['appAccess', 'mikaAppAccessSettings']]) {
+  ['reconnect', 'guiWirelessAutoSetup'], ['calendar', 'calendarAppSettings']]) {
   blocked.setupIssue = issue;
   await page.handlePhoneSetup(blocked.id, false);
   assert.equal(opened.at(-1), expected);
 }
-blocked.setupIssue = 'arbitraryModelMethod';
-await page.handlePhoneSetup(blocked.id, false);
-assert.equal(opened.length, 5);
+for (const issue of ['appAccess', 'arbitraryModelMethod']) {
+  blocked.setupIssue = issue;
+  await page.handlePhoneSetup(blocked.id, false);
+  assert.equal(opened.length, 4);
+}
 blocked.setupIssue = 'pair'; page.cloudInput = '保留草稿';
 await page.handlePhoneSetup(blocked.id, true); assert.equal(called.length, 1);
 page.cloudInput = '';
