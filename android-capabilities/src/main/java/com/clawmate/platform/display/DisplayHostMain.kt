@@ -2,12 +2,14 @@ package com.clawmate.platform.display
 
 import android.content.AttributionSource
 import android.app.ActivityOptions
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
 import android.media.ImageReader
 import android.os.Binder
 import android.os.Build
@@ -17,6 +19,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.DisplayCutout
 import android.view.KeyEvent
 import android.view.Surface
 import java.util.concurrent.TimeUnit
@@ -133,8 +137,10 @@ private class DisplayHost(
         val ownFocus = 1 shl 14
         val preventFocusSteal = 1 shl 16
         val manager = shell.getSystemService(DisplayManager::class.java)
+        val primary = checkNotNull(manager.getDisplay(Display.DEFAULT_DISPLAY))
         @Suppress("DEPRECATION")
-        val metrics = dimensions ?: DisplayMetrics().also { manager.getDisplay(0).getRealMetrics(it) }
+        val primaryMetrics = DisplayMetrics().also { primary.getRealMetrics(it) }
+        val metrics = dimensions ?: primaryMetrics
         try {
             val sink = output ?: ImageReader.newInstance(metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 2)
                 .also { buffer ->
@@ -143,10 +149,28 @@ private class DisplayHost(
                 }.surface
             // Android accessibility skips private virtual displays owned by the shell.
             // Match Mika's public, own-content-only display so it can observe the approved app without mirroring.
-            val surface = checkNotNull(manager.createVirtualDisplay("ClawMate background", metrics.widthPixels, metrics.heightPixels,
-                metrics.densityDpi, sink, DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-                    trusted or supportsTouch or destroyOnRemoval or ownFocus or preventFocusSteal))
+            val name = "ClawMate background"
+            val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                trusted or supportsTouch or destroyOnRemoval or ownFocus or preventFocusSteal
+            // The physical cutout is in the primary display's pixel coordinates.
+            val usesPrimaryViewport = metrics.widthPixels == primaryMetrics.widthPixels &&
+                metrics.heightPixels == primaryMetrics.heightPixels && metrics.densityDpi == primaryMetrics.densityDpi
+            val withCutout = if (usesPrimaryViewport) primary.cutout?.let { cutout ->
+                try {
+                    val config = VirtualDisplayConfig.Builder(name, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+                        .setFlags(flags).setSurface(sink)
+                    // This optional SystemApi is not in the public SDK stubs and may be absent on older devices.
+                    VirtualDisplayConfig.Builder::class.java
+                        .getMethod("setDisplayCutout", DisplayCutout::class.java).invoke(config, cutout)
+                    manager.createVirtualDisplay(config.build())
+                } catch (_: ReflectiveOperationException) {
+                    null
+                } catch (_: SecurityException) {
+                    null
+                }
+            } else null
+            val surface = checkNotNull(withCutout ?: manager.createVirtualDisplay(name, metrics.widthPixels,
+                metrics.heightPixels, metrics.densityDpi, sink, flags))
             display = surface
             handler.postDelayed(expiry, 630_000)
             val id = surface.display.displayId
@@ -210,6 +234,46 @@ private class DisplayHost(
     }
 
     @Synchronized
+    override fun touch(displayId: Int, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+        enforceOwner()
+        val target = display?.display ?: return false
+        if (target.displayId != displayId || displayId <= 0 || durationMs !in 0..5000) return false
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        target.getRealSize(size)
+        if (x1 !in 0 until size.x || x2 !in 0 until size.x || y1 !in 0 until size.y || y2 !in 0 until size.y)
+            return false
+        val tap = x1 == x2 && y1 == y2 && durationMs <= 100
+        val action = if (tap) "tap" else "swipe"
+        val command = mutableListOf("/system/bin/input", "-d", displayId.toString(), action, x1.toString(), y1.toString())
+        if (!tap) command.addAll(listOf(x2.toString(), y2.toString(), durationMs.toString()))
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val accepted = try {
+            process.waitFor(durationMs + 1800L, TimeUnit.MILLISECONDS) && process.exitValue() == 0
+        } finally {
+            process.destroyForcibly()
+        }
+        android.util.Log.i("ClawMateAdbInput", "display=$displayId action=$action accepted=$accepted")
+        return accepted
+    }
+
+    @Synchronized
+    override fun typeAscii(displayId: Int, value: String): Boolean {
+        enforceOwner()
+        if (display?.display?.displayId != displayId || displayId <= 0 || !fitsDisplayText(value)) return false
+        val encoded = value.replace(" ", "%s")
+        val process = ProcessBuilder("/system/bin/input", "-d", displayId.toString(), "text", encoded)
+            .redirectErrorStream(true).start()
+        val accepted = try {
+            process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0
+        } finally {
+            process.destroyForcibly()
+        }
+        android.util.Log.i("ClawMateAdbInput", "display=$displayId action=text accepted=$accepted")
+        return accepted
+    }
+
+    @Synchronized
     override fun pressKey(displayId: Int, keyCode: Int): Boolean {
         enforceOwner()
         if (display?.display?.displayId != displayId || displayId <= 0 ||
@@ -228,6 +292,43 @@ private class DisplayHost(
             "KEYCODE_CTRL_LEFT", "KEYCODE_A").redirectErrorStream(true).start()
         return try { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }
         finally { process.destroy() }
+    }
+
+    @Synchronized
+    override fun observedActivity(displayId: Int): String? = observe(displayId)?.token
+
+    @Synchronized
+    override fun touchVerified(displayId: Int, activity: String, x1: Int, y1: Int, x2: Int, y2: Int,
+        durationMs: Int,
+    ): Boolean {
+        val window = observe(displayId) ?: return false
+        if (window.token != activity || !window.bounds.contains(x1, y1) || !window.bounds.contains(x2, y2)) return false
+        return touch(displayId, x1, y1, x2, y2, durationMs)
+    }
+
+    @Synchronized
+    override fun typeAsciiVerified(displayId: Int, activity: String, value: String): Boolean =
+        observe(displayId)?.token == activity && typeAscii(displayId, value)
+
+    @Synchronized
+    override fun pressKeyVerified(displayId: Int, activity: String, keyCode: Int): Boolean =
+        observe(displayId)?.token == activity && pressKey(displayId, keyCode)
+
+    @Synchronized
+    override fun selectEditorTextVerified(displayId: Int, activity: String): Boolean =
+        observe(displayId)?.token == activity && selectEditorText(displayId)
+
+    private fun observe(displayId: Int): DisplayCollectionTasks.Observation? {
+        enforceOwner()
+        if (displayId <= 0 || display?.display?.displayId != displayId) return null
+        // Restore the shell process identity only after authenticating the UI app's Binder call.
+        val identity = Binder.clearCallingIdentity()
+        return try {
+            if (shell.getSystemService(KeyguardManager::class.java).isKeyguardLocked) null
+            else tasks?.observe()
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
     }
 
     @Synchronized

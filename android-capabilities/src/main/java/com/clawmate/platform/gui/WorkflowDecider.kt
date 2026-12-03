@@ -12,6 +12,8 @@ import com.wangzan101.mika.core.vision.ModelImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 
 internal data class DeciderEntry(val label: String, val bounds: List<Int>)
@@ -62,8 +64,15 @@ internal object WorkflowDecider {
             Part.Text("Please provide the next action based on the screenshot and your action history. You should do careful reasoning before providing the action.")), Author.Mika)
         val instructions = if (includeResult) systemPrompt +
             "\nOn successful done, include parameters.result with the final user-facing answer based on the observed screen and completed actions." else systemPrompt
-        val response = mikaVisionModel(config, http, guiAction = true,
+        // GUI actions can outlast the gateway's idle timeout. Send each decision once on a fresh connection.
+        val requestHttp = http.newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(false)
+            .build()
+        android.util.Log.i("ClawMateGuiDecision", "request=start")
+        val response = mikaVisionModel(config, requestHttp, guiAction = true,
             maxOutputTokens = if (includeResult) 1024 else 256).complete(instructions, listOf(turn), emptyList())
+        android.util.Log.i("ClawMateGuiDecision", "request=complete")
         val text = response.parts.filterIsInstance<Part.Text>().joinToString("") { it.text }.trim()
         require(text.length in 1..16000) { "Decider 回复长度无效" }
         return Proposal(Json.parseToJsonElement(com.clawmate.app.task.json.WorkflowJsonRepair.stripFencing(text)).jsonObject, image.width, image.height)

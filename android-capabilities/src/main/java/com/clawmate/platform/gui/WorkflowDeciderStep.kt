@@ -10,12 +10,16 @@ import com.wangzan101.mika.core.guard.OperationGuards
 import com.wangzan101.mika.core.model.Part
 import com.wangzan101.mika.core.record.RunSink
 import com.wangzan101.mika.core.uistate.*
+import com.wangzan101.mika.core.visual.FrameDiff
+import com.wangzan101.mika.core.visual.FrameGrid
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
 /** A gui_task owns one Decider conversation. Adjacent workflow nodes do not inherit its model or actions. */
 internal object WorkflowDeciderStep {
-    suspend fun run(collection: VirtualWorkflowCollection, port: MikaScreenPort, target: String, label: String,
+    private const val WECHAT_SEARCH_ACTIVITY = "com.tencent.mm/com.tencent.mm.plugin.fts.ui.FTSMainUI"
+
+    suspend fun run(collection: VirtualWorkflowCollection, port: CollectionScreenPort, target: String, label: String,
         step: WorkflowStep, sink: RunSink, contact: String? = null): JsonObject {
         val goal = if (contact == null || step.action != "collection_open_app") requireNotNull(step.taskDescription).trim() else
             "在微信的会话列表中找到名称完全为「$contact」的会话，点击该行进入普通聊天窗口。目标不在列表中时先滑动列表，误入其他页面时返回。仅导航，不发送、转发或编辑任何内容。"
@@ -24,6 +28,7 @@ internal object WorkflowDeciderStep {
         var config: MikaVisionConfig? = null
         var searching = false
         var enteredContact = false
+        var triedFocusedPaste = false
         val history = mutableListOf<String>()
         val tools = toolDispatcher(port, allowedToolNames = setOf("phone_list_elements", "phone_tap", "phone_type_text", "phone_swipe", "phone_back"))
             .apply { expand(PHONE) }
@@ -47,8 +52,24 @@ internal object WorkflowDeciderStep {
         }
         val limit = step.maxSteps?.toInt() ?: 20
         for (index in 0..limit) {
-            port.waitStable(1500)
+            val stable = port.waitStable(1500)
             val before = screen()
+            if (index < limit && stable && searching && !enteredContact && !triedFocusedPaste &&
+                contact != null && port is AdbWorkflowScreenPort) {
+                val result = port.pasteInEditorActivity(WECHAT_SEARCH_ACTIVITY, contact)
+                if (result != null) {
+                    triedFocusedPaste = true
+                    if (result is ActionResult.Ok) {
+                        enteredContact = true
+                        android.util.Log.i("ClawMateWechat", "search inputVerified=true source=focused_paste")
+                        history += "已在微信顶部搜索框输入并核实指定联系人。"
+                        continue
+                    }
+                    // Re-observe a fresh frame before the model can explicitly focus and replace the text.
+                    android.util.Log.i("ClawMateWechat", "search focusedPaste=unverified")
+                    continue
+                }
+            }
             val arrived = if (contact != null) collection.centeredHeading(port, contact) else hasArrivalMarker(ready, before.elements)
             if (contact != null) android.util.Log.i("ClawMateWechat", "navigation step=$index matchedHeading=$arrived")
             if (arrived) return finish(before)
@@ -62,35 +83,71 @@ internal object WorkflowDeciderStep {
             fresh()
             val image = requireNotNull(port.screenshotPng()) { "无法读取工作流目标窗口" }
             fresh()
-            val reply = WorkflowDecider.propose(approved, collection.http, goal, history, image)
+            val searchPending = contact != null && step.action != "collection_open_app" && !enteredContact
+            val pixels = if (searchPending) visualGrid(image) else null
+            val visualGoal = when {
+                !searchPending -> goal
+                !searching -> "$goal\n本轮只在截图中定位微信顶部的搜索入口，返回 click、可见目标名称及位置。此轮先不要输入。"
+                else -> "$goal\n上一动作已点按搜索区域。请先确认新截图显示微信搜索框。已聚焦时返回 input；未聚焦时可点击顶部搜索输入框，让下一轮输入。"
+            }
+            val reply = WorkflowDecider.propose(approved, collection.http, visualGoal, history, image)
             val s = fresh()
             val kind = reply.json.getValue("action").jsonPrimitive.content
             val params = WorkflowDecider.parameters(reply.json)
             android.util.Log.i("ClawMateGuiDecision", "model=" + approved.modelName.substringAfterLast('/').take(100) + " step=" + (index + 1) + " action=" + kind.take(32))
-            if (contact != null && step.action != "collection_open_app") {
-                // The Harmony navigation node may use WeChat search. Bind every input to the header search field.
-                val label = params["target_element"]?.jsonPrimitive?.content.orEmpty()
-                if (kind == "click" && !searching && "搜索" in label) {
-                    val control = s.elements.singleOrNull { it.name.trim() == "搜索" && it.clickable && !it.secret &&
-                        it.bounds.size == 4 && it.bounds[3] < 155 }
-                    if (control != null && runCatching { WorkflowDecider.resolve(reply.json.toString(), reply.width, reply.height,
-                            listOf(DeciderEntry(control.name, control.bounds))) }.isSuccess) {
-                        val frame = fresh()
-                        check(port.tapRef(control.ref, frame.snapshotId) is ActionResult.Ok) { "未能打开微信搜索框" }
-                        searching = true
-                        history += "已点击微信顶部搜索入口。"
+            if (searchPending) {
+                val targetLabel = (params["target_element"] as? JsonPrimitive)?.content.orEmpty()
+                val expected = checkNotNull(contact)
+                val suggestedInput = (params["text"] as? JsonPrimitive)?.content
+                val point = searchPoint(kind, targetLabel, kind == "click_input" && suggestedInput == expected, params, s)
+                if (kind in setOf("click", "click_input", "input")) {
+                    val latest = port.frameGrid()
+                    val change = FrameDiff.compare(pixels, latest, listOf(0, 0, 999, 180))
+                    if (change == null || change.large || (change.region ?: 0.0) >= 0.15) {
+                        android.util.Log.i("ClawMateWechat", "search skipped=viewport_changed")
+                        history += "搜索区域画面已变动，请根据最新截图重试。"
                         continue
                     }
-                }
-                if (kind in setOf("click_input", "input")) {
-                    val field = s.elements.singleOrNull { it.editable && !it.secret && it.bounds.size == 4 && it.bounds[3] < 180 &&
-                        (it.name.trim() == "搜索" || searching && it.name.isBlank()) }
-                    require(field != null && params["text"]?.jsonPrimitive?.content == contact) { "只能在微信搜索框输入指定联系人" }
-                    val frame = fresh()
-                    check(port.typeText(field.ref, frame.snapshotId, contact) is ActionResult.Ok) { "未能输入指定联系人" }
-                    searching = true
-                    enteredContact = true
-                    history += "已在微信顶部搜索框输入指定联系人。"
+                    fresh()
+                    val snapshotWindow = checkNotNull(window) { "无法识别目标窗口" }
+                    // Some Decider backends describe focusing or filling an editor with click_input.
+                    // Only enter text after the preceding tap and a new observation of the search page.
+                    if (searching && kind in setOf("input", "click_input")) {
+                        val field = point ?: if (kind == "input") {
+                            port.readTextRegion(0, 0, 999, 170, false).singleOrNull {
+                                val label = it.text.filterNot(Char::isWhitespace)
+                                label == "搜索" || label.startsWith("搜索本地") ||
+                                    label == "搜尋" || label.startsWith("搜尋本機")
+                            }?.bounds?.let { (left, top, right, bottom) ->
+                                (left + right) * (s.width - 1) / 1998 to (top + bottom) * (s.height - 1) / 1998
+                            }
+                        } else null
+                        fresh()
+                        when (val result = port.typeInObservedEditor(snapshotWindow, expected, field)) {
+                            is ActionResult.Ok -> {
+                                enteredContact = true
+                                android.util.Log.i("ClawMateWechat", "search inputVerified=true")
+                                history += "已在微信顶部搜索框输入指定联系人。"
+                                continue
+                            }
+                            ActionResult.Failed("no_focused_editor") ->
+                                android.util.Log.i("ClawMateWechat", "search editor=not_focused")
+                            else -> error("未能核实指定联系人已输入：$result")
+                        }
+                    }
+                    if (point != null) {
+                        fresh()
+                        val tap = port.tapObservedPoint(snapshotWindow, point.first, point.second)
+                        check(tap is ActionResult.Ok) { "未能点按微信顶部搜索：$tap" }
+                        searching = true
+                        android.util.Log.i("ClawMateWechat", "search tapAccepted=true")
+                        history += "已点按微信顶部搜索区域。请查看新截图确认搜索框及其焦点。"
+                    } else {
+                        android.util.Log.i("ClawMateWechat", "search skipped=no_target hasPosition=" +
+                            ("bbox" in params || "coords" in params) + " searchNamed=" + searchLabel(targetLabel) +
+                            " contactMatches=" + (suggestedInput == expected))
+                        history += "请根据最新截图定位顶部搜索按钮或搜索输入框。"
+                    }
                     continue
                 }
             }
@@ -142,6 +199,47 @@ internal object WorkflowDeciderStep {
             history += "${index + 1}. $kind " + (params["target_element"] as? JsonPrimitive)?.content.orEmpty().take(120)
         }
         error("达到本步允许的 Decider 调用次数，尚未核实完成")
+    }
+
+    private fun visualGrid(png: ByteArray): FrameGrid? {
+        val bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
+        return try {
+            FrameGrid.sample(bitmap.width, bitmap.height, bitmap::getPixel)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun searchLabel(label: String): Boolean =
+        "搜索" in label || "搜尋" in label || "放大镜" in label || "search" in label.lowercase()
+
+    private fun searchPoint(kind: String, label: String, contactMatches: Boolean,
+        params: JsonObject, screen: ScreenSnapshot,
+    ): Pair<Int, Int>? {
+        if (kind !in setOf("click", "click_input") || !searchLabel(label) && !contactMatches ||
+            listOf("取消", "清除", "删除", "历史").any { it in label } ||
+            IrreversibleDetector.matchName(label, screen) != null) return null
+        val position = (params["coords"] ?: params["bbox"]) as? JsonArray ?: return null
+        if (position.size != 2 && position.size != 4) return null
+        val pixels = runCatching {
+            position.mapIndexed { index, value ->
+                WorkflowDecider.pixel(value, if (index % 2 == 0) screen.width else screen.height)
+            }
+        }.getOrNull() ?: return null
+        val (x, y) = if (pixels.size == 2) pixels[0] to pixels[1] else {
+            val (left, top, right, bottom) = pixels
+            if (left >= right || top >= bottom) return null
+            (left + right) / 2 to (top + bottom) / 2
+        }
+        if (y >= screen.height * 18 / 100) return null
+        val nx = normalize(x, screen.width)
+        val ny = normalize(y, screen.height)
+        if (screen.elements.any { element ->
+            val b = element.bounds
+            b.size == 4 && nx in b[0]..b[2] && ny in b[1]..b[3] &&
+                (element.secret || IrreversibleDetector.matchName(element.name, screen, element) != null)
+        }) return null
+        return x to y
     }
 
     internal fun hasArrivalMarker(ready: String, elements: List<UiElement>): Boolean {

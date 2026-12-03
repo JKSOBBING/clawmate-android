@@ -74,7 +74,7 @@ export class AndroidWorkflow {
       let localCollection = AndroidWorkflow.needsMika(steps) ||
         /"type"\s*:\s*"android_accessibility"|"action"\s*:\s*"collection_(open_app|navigate|read_pages|model_read|preview)"/.test(raw);
       if (localCollection) {
-        await ensureCollectionAccess(cancellation, true);
+        await ensureCollectionAccess(cancellation, true, !directChatCapture);
         let destination = '';
         const legacyPublicNotes = steps[0]?.action === 'xhs_public_notes';
         const publicNotes = !definition.defaults && steps[0]?.task_description === '打开小红书' && isPublicNotesGraph(steps);

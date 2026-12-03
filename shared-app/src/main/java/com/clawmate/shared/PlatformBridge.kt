@@ -700,6 +700,7 @@ class PlatformBridge(private val activity: StageActivity) :
         true
     }
     fun guiWirelessAutoSetup(): String = onUi { (activity as SharedActivity).openChatWirelessSetup() }
+    fun guiWirelessTaskSetupManual(): String = onUi { (activity as SharedActivity).openChatWirelessSetup(manualSetup = true) }
     fun guiWirelessSetupResult(ticket: String): String = onUi { (activity as SharedActivity).takeChatWirelessResult(ticket) }
     fun guiControlOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity);true }
     fun guiCollectionOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity, collectOnly = true);true }

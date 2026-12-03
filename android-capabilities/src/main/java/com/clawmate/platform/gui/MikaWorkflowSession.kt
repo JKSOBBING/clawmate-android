@@ -1,6 +1,10 @@
 package com.clawmate.platform.gui
 
 import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.os.Build
+import com.clawmate.platform.display.WirelessDisplayPairing
 import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
 import com.clawmate.app.task.runner.StepOutcome
@@ -16,10 +20,18 @@ import com.clawmate.platform.mika.MikaVisionConfig
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
@@ -55,9 +67,30 @@ class MikaWorkflowSession(
     private val readChatDates: Boolean = parallelHistory,
 ) : WorkflowGuiTask, Closeable {
     private var pendingChatNavigation: String? = null
+    private var visualWechat = false
+    private var visualDisplay: BackgroundDisplay? = null
+    private var visualPort: AdbWorkflowScreenPort? = null
+    private var visualPreview: MikaDisplayCard? = null
+    private var visualPreviewScope: CoroutineScope? = null
+    @Volatile private var visualStep: Job? = null
+
+    override suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean {
+        if (!visualWechat || readChatDates || millis != 1_000L || previous == null) return false
+        if (previous["action"] != JsonPrimitive("swipe_with_coords")) return false
+        val settled = (previous["settled"] as? JsonPrimitive)?.booleanOrNull ?: return false
+        val port = activeVisualPort() ?: return false
+        val start = android.os.SystemClock.elapsedRealtime()
+        // An unchanged page at the end of a conversation can still be fully stable.
+        // If the swipe is still settling, use the template's remaining second to observe it.
+        val ready = settled || withTimeoutOrNull(millis) { port.waitStable(millis) } == true
+        val waited = android.os.SystemClock.elapsedRealtime() - start
+        android.util.Log.i("ClawMateWechat", "swipe settledBefore=$settled ready=$ready postWaitMs=$waited")
+        return true
+    }
 
     internal fun bindNamedConversation(definition: WorkflowDefinition) {
         pendingChatNavigation = requestedWechatConversation(definition)
+        visualWechat = directChatCapture && collection != null && pendingChatNavigation != null
         collection?.chatTarget = WechatCaptureTarget(pendingChatNavigation)
     }
     internal suspend fun routingModel(): ChatModel? {
@@ -138,6 +171,111 @@ class MikaWorkflowSession(
         closed = true
         retained?.close()
         endRetention()
+        visualDisplay?.close()
+        visualDisplay = null
+        visualPort = null
+        val card = visualPreview
+        visualPreview = null
+        visualPreviewScope?.cancel()
+        visualPreviewScope = null
+        if (card != null) activity.runOnUiThread { card.close() }
+    }
+
+    @Synchronized
+    private fun keepVisualDisplay(display: BackgroundDisplay, port: AdbWorkflowScreenPort): Boolean {
+        if (closed || visualDisplay != null) return false
+        visualDisplay = display
+        visualPort = port
+        displayId = display.id
+        return true
+    }
+
+    @Synchronized
+    private fun activeVisualPort(): AdbWorkflowScreenPort? {
+        check(!closed) { "工作流会话已结束" }
+        return visualPort
+    }
+
+    @Synchronized
+    private fun showVisualPreview(display: BackgroundDisplay, label: String) {
+        if (closed || visualDisplay !== display) return
+        val frames = display.agentDisplay ?: return
+        val token = activity.window.decorView.windowToken ?: return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val card = MikaDisplayCard(activity, label, frames, scope, previewState, false, null, token) {
+            visualStep?.cancel(CancellationException("用户停止采集"))
+            close()
+        }
+        try {
+            card.show()
+            visualPreview = card
+            visualPreviewScope = scope
+        } catch (failure: RuntimeException) {
+            scope.cancel()
+            android.util.Log.w("ClawMateDisplay", "Task activity could not attach its preview", failure)
+        }
+    }
+
+    private suspend fun runLocalStep(step: WorkflowStep, open: Boolean): MikaPhoneResult {
+        if (!visualWechat) return MikaPhoneEntry.runLocal(activity, this, step, open)
+        return withContext(Dispatchers.Main.immediate) {
+            if (Build.VERSION.SDK_INT < 34) return@withContext MikaPhoneResult("blocked", "虚拟屏采集需要 Android 14 及以上")
+            visualStep = currentCoroutineContext()[Job]
+            try {
+                GuiControlEntry.foreground(activity)
+                val result = withTimeoutOrNull(MikaPhoneRun.GUI_BUDGET_MS) {
+                    if (open) openVisualWechat() else {
+                        val port = checkNotNull(activeVisualPort()) { "工作流原虚拟屏已释放" }
+                        port.checkAppAccess()
+                        MikaPhoneResult("success", "已完成工作流动作", performAction(step, port))
+                    }
+                }
+                result ?: MikaPhoneResult("cancelled", "虚拟屏采集已超时")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: CollectionDeclined) {
+                MikaPhoneResult("cancelled", "已取消本次采集")
+            } catch (failure: Exception) {
+                MikaPhoneResult("failed", failure.message ?: "虚拟屏采集动作失败")
+            } finally {
+                visualStep = null
+            }
+        }
+    }
+
+    private suspend fun openVisualWechat(): MikaPhoneResult {
+        val target = "com.tencent.mm"
+        if (activeVisualPort() != null) {
+            checkNotNull(activeVisualPort()).checkAppAccess()
+            return MikaPhoneResult("success", "已在虚拟屏打开 $appName")
+        }
+        if (!BackgroundDisplay.available) {
+            WirelessDisplayPairing.prepareForTask(activity)?.let {
+                return MikaPhoneResult("blocked", it, setupIssue =
+                    if (WirelessDisplayPairing.status(activity).paired) "reconnect" else "pair")
+            }
+        }
+        GuiControlEntry.foreground(activity)
+        val app = GuiControlEntry.launchers(activity, target).firstOrNull()
+            ?: return MikaPhoneResult("blocked", "工作流的目标应用已不可用")
+        val label = app.loadLabel(activity.packageManager).toString().take(40)
+        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(ComponentName(target, app.activityInfo.name))
+        val display = BackgroundDisplay.openForAgent(activity, launch)
+        val port = AdbWorkflowScreenPort(activity, display, target,
+            collectingImages = { collectingImages }, observeImage = ::observedImage)
+        var kept = false
+        try {
+            port.checkAppAccess()
+            packageName = target
+            appName = label
+            kept = keepVisualDisplay(display, port)
+            check(kept) { "工作流会话已结束" }
+            showVisualPreview(display, label)
+            return MikaPhoneResult("success", "已在虚拟屏打开 $label")
+        } finally {
+            if (!kept) display.close()
+        }
     }
 
     override suspend fun action(step: WorkflowStep): StepOutcome {
@@ -150,12 +288,12 @@ class MikaWorkflowSession(
                 packageName = target
             }
             val opening = step.action == "collection_open_app" && displayId == 0
-            val result = if (opening) MikaPhoneEntry.runLocal(activity, this, step, true) else null
+            val result = if (opening) runLocalStep(step, true) else null
             if (result != null && result.status != "success") return localOutcome(result, before)
-            return localOutcome(MikaPhoneEntry.runLocal(activity, this, step, false), before)
+            return localOutcome(runLocalStep(step, false), before)
         }
         if (packageName.isEmpty() || displayId <= 0) return StepOutcome.Failure("独立动作需要已打开的工作流虚拟屏")
-        val result = if (collection != null) MikaPhoneEntry.runLocal(activity, this, step, false)
+        val result = if (collection != null) runLocalStep(step, false)
             else MikaPhoneEntry.runCloud(activity, "工作流 " + step.action, url, model, key, workflow = this, workflowAction = step)
         return result.workflowOutput?.let(StepOutcome::Success) ?: when (result.status) {
             "cancelled" -> StepOutcome.Cancelled(result.message)
@@ -178,7 +316,7 @@ class MikaWorkflowSession(
         }
     }
 
-    internal suspend fun performAction(step: WorkflowStep, port: MikaScreenPort) = when (step.action) {
+    internal suspend fun performAction(step: WorkflowStep, port: CollectionScreenPort) = when (step.action) {
         "screenshot" -> {
             collection?.requireCapturePage(port)
             val (jpeg, screen) = port.standaloneScreenshot()
@@ -196,7 +334,7 @@ class MikaWorkflowSession(
                     chatContext?.let { put("chat_frame_context", it) }
                     put("file_name", name); put("width", screen.width); put("height", screen.height)
                     put("image_path", path); put("image_b64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
-                    put("reused_screenshot", false); put("source_screenshot", "mika_window")
+                    put("reused_screenshot", false); put("source_screenshot", if (visualWechat) "adb_display" else "mika_window")
                     put("result_screenshot_path", path); put("result_screenshot_paths", buildJsonArray { add(JsonPrimitive(path)) })
                 }
             }
@@ -209,6 +347,7 @@ class MikaWorkflowSession(
             buildJsonObject {
                 put("action", step.action); put("display_id", displayId); put("package_name", packageName)
                 put("result", "ok"); put("changed", result.changed)
+                result.settled?.let { put("settled", it) }
                 if (automatic) {
                     put("direction", (step.raw["direction"] as? JsonPrimitive)?.content?.trim()?.lowercase().orEmpty())
                     put("duration_ms", gesture.durationMs)
@@ -251,11 +390,11 @@ class MikaWorkflowSession(
         val before = collection?.requests?.get()
         val result = if (collection != null) {
             val resolved = step.copy(taskDescription = goal)
-            val opened = if (openOnly || displayId <= 0) MikaPhoneEntry.runLocal(activity, this, resolved, true) else null
+            val opened = if (openOnly || displayId <= 0) runLocalStep(resolved, true) else null
             if (openOnly || opened != null && opened.status != "success") requireNotNull(opened)
             else {
                 runId = "decider-" + System.nanoTime()
-                MikaPhoneEntry.runLocal(activity, this, resolved, false)
+                runLocalStep(resolved, false)
             }
         } else {
             MikaPhoneEntry.runCloud(activity, goal, url, model, key,

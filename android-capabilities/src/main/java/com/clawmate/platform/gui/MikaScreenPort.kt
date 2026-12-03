@@ -15,7 +15,6 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.wangzan101.mika.core.uistate.ActionResult
 import com.wangzan101.mika.core.uistate.DOUBLE_TAP_GAP_MS
 import com.wangzan101.mika.core.uistate.Relocation
-import com.wangzan101.mika.core.uistate.ScreenPort
 import com.wangzan101.mika.core.uistate.ScreenSnapshot
 import com.wangzan101.mika.core.uistate.UiElement
 import com.wangzan101.mika.core.uistate.Verification
@@ -45,7 +44,7 @@ internal class MikaScreenPort(
     private val run: MikaPhoneRun,
     private val target: String,
     private val label: String,
-) : ScreenPort {
+) : CollectionScreenPort {
     private val ids = NodeIds()
     private val excerpts = linkedSetOf<String>()
     private var excerptChars = 0
@@ -61,7 +60,7 @@ internal class MikaScreenPort(
         }
         if (excerpts.size > previous) run.onEvidence(label + "\n\n" + excerpts.joinToString("\n"))
     }
-    internal var lastObservedWindow: Int? = null
+    override var lastObservedWindow: Int? = null
         private set
 
     override suspend fun checkAppAccess() {
@@ -107,7 +106,7 @@ internal class MikaScreenPort(
     }
 
     /** OCR a verified sub-region locally. Preserve the original screen coordinates for row matching. */
-    internal suspend fun readTextRegion(left: Int, top: Int, right: Int, bottom: Int, darkInk: Boolean): List<VisibleTextLine> {
+    override suspend fun readTextRegion(left: Int, top: Int, right: Int, bottom: Int, darkInk: Boolean): List<VisibleTextLine> {
         require(left in 0 until right && right <= 999 && top in 0 until bottom && bottom <= 999)
         val before = readFrame()
         if (before.screen.protected) return emptyList()
@@ -149,28 +148,6 @@ internal class MikaScreenPort(
         val title = try { withContext(Dispatchers.Default) { OrderTitleInk.correct(bitmap,guess) } }
             finally { bitmap.recycle() }
         return if (stillOnFrame(before)) title else guess
-    }
-
-    internal fun chatImageKey(jpeg: ByteArray, bottom: Int): String {
-        val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)) { "聊天截图解码失败" }
-        try {
-            val width = bitmap.width
-            val height = bitmap.height
-            // Sample the conversation body on the same image, excluding the header, clock and composer.
-            val crc = java.util.zip.CRC32()
-            val pixels = IntArray(width)
-            val first = height * 90 / 999
-            val last = height * (bottom - 5) / 999
-            for (y in first until last step maxOf(1, (last - first) / 180)) {
-                bitmap.getPixels(pixels, 0, width, 0, y, width, 1)
-                for (x in pixels.indices step maxOf(1, width / 128)) {
-                    val color = pixels[x]
-                    crc.update((android.graphics.Color.red(color) + 2 * android.graphics.Color.green(color) +
-                        android.graphics.Color.blue(color)) / 32)
-                }
-            }
-            return crc.value.toString(16)
-        } finally { bitmap.recycle() }
     }
 
     private suspend fun recognize(bitmap: Bitmap): List<VisibleTextLine>? {
@@ -307,13 +284,13 @@ internal class MikaScreenPort(
         return receiptScreen(frame)
     }
 
-    internal suspend fun captureFinalWorkflowImage() = observeWorkflowImage(readFrame())
+    override suspend fun captureFinalWorkflowImage() = observeWorkflowImage(readFrame())
 
     private suspend fun observeWorkflowImage(frame: MikaScreenFrame) {
         run.workflow?.observedImage(workflowJpeg(frame))
     }
 
-    internal suspend fun standaloneScreenshot(): Pair<ByteArray, ScreenSnapshot> {
+    override suspend fun standaloneScreenshot(): Pair<ByteArray, ScreenSnapshot> {
         repeat(3) {
             val frame = readFrame()
             check(!frame.screen.protected) { "目标窗口受保护" }
@@ -327,7 +304,7 @@ internal class MikaScreenPort(
     internal suspend fun workflowSwipe(x1: Int, y1: Int, x2: Int, y2: Int): ActionResult =
         workflowSwipe(WorkflowSwipe(x1 to y1, x2 to y2))
 
-    internal suspend fun workflowSwipe(gesture: WorkflowSwipe, stockWechatHistory: Boolean = false): ActionResult {
+    override suspend fun workflowSwipe(gesture: WorkflowSwipe, stockWechatHistory: Boolean): ActionResult {
         val before = readFrame()
         check(!before.screen.protected) { "目标窗口受保护" }
         val actual = gesture.forViewport(before.screen.width, before.screen.height, stockWechatHistory)
@@ -487,7 +464,41 @@ internal class MikaScreenPort(
     override suspend fun tapRef(ref: String, snapshotId: String) =
         act(ref, snapshotId, AccessibilityNodeInfo.ACTION_CLICK, coordinateFallback = true) { it.meaningful }
 
-    /** 坐标点按：与读屏同一坐标系里的像素点，交给无障碍手势执行（浮窗、内容区域由服务端把关）。 */
+    override suspend fun tapObservedPoint(window: Int, x: Int, y: Int): ActionResult {
+        val frame = readFrame()
+        if (!run.backgroundMode || frame.screen.protected || frame.window != window || lastObservedWindow != window)
+            return ActionResult.Failed("stale_snapshot")
+        val point = x to y
+        return service.mikaGesture(run, window, listOf(listOf(point, point)), TAP_MS)
+    }
+
+    override suspend fun typeInObservedEditor(window: Int, text: String, visualPoint: Pair<Int, Int>?): ActionResult {
+        val frame = readFrame()
+        if (!run.backgroundMode || frame.screen.protected || frame.window != window || lastObservedWindow != window)
+            return ActionResult.Failed("stale_snapshot")
+        if (!MikaInput.allowed(run.goal, text)) return ActionResult.Failed("invalid_input_text")
+        val focused = service.typeInFocusedEditor(run, window, text, viaDisplayKeys = true)
+        if (visualPoint == null || focused != ActionResult.Failed("no_focused_editor") &&
+            focused != ActionResult.Failed("editor_unavailable")) return focused
+        val (x, y) = visualPoint
+        val tap = tapObservedPoint(window, x, y)
+        if (tap !is ActionResult.Ok) return tap
+        delay(150)
+        val current = readFrame()
+        if (!sameViewport(frame, current) || current.screen.protected) return ActionResult.Failed("stale_snapshot")
+        val typed = service.typeInDisplayEditor(run, window, text)
+        if (typed !is ActionResult.Ok) return typed
+        delay(180)
+        val center = normalize(y, frame.screen.height)
+        val upper = (center - 35).coerceAtLeast(0)
+        val lower = (center + 35).coerceAtMost(999)
+        if (readFrame().window != window) return ActionResult.Failed("stale_snapshot")
+        if (readTextRegion(0, upper, 999, lower, false).any { it.text.trim() == text } ||
+            service.editorMatches(run, window, text)) return ActionResult.Ok(verification = Verification.MATCH)
+        return ActionResult.Failed("text_not_verified_inspect_before_retry")
+    }
+
+    /** 坐标点按与读屏使用同一坐标系，浮窗和内容区域由服务端校验。 */
     override suspend fun tapXY(x: Int, y: Int): ActionResult {
         val before = readFrame()
         if (before.screen.protected || lastObservedWindow?.let { it != before.window } == true) {
@@ -605,7 +616,7 @@ internal class MikaScreenPort(
 
     /** Position a list only when it exposes its row count, visible indices and a direct seek.
      * Otherwise the visible page is the first capture. Never probe an edge by swiping. */
-    internal suspend fun positionCollection(last: Boolean) {
+    override suspend fun positionCollection(last: Boolean) {
         val frame = readFrame()
         if (frame.screen.protected || frame.screen.changedDuringRead) return
         val lists = frame.nodes.map { it.node }.filter { node ->

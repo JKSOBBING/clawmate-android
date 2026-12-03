@@ -230,17 +230,40 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         error("已点按入口，但未核实到达“${ready.ifBlank { proofId }}”")
     }
 
-    internal suspend fun centeredHeading(port: ScreenPort, title: String, expectedPackage: String? = null): Boolean {
+    private enum class HeadingCheck { MATCH, WINDOW_UNAVAILABLE, NO_CENTERED_TEXT, DIFFERENT_TEXT }
+
+    internal suspend fun centeredHeading(port: ScreenPort, title: String, expectedPackage: String? = null): Boolean =
+        checkHeading(port, title, expectedPackage) == HeadingCheck.MATCH
+
+    private suspend fun checkHeading(port: ScreenPort, title: String, expectedPackage: String?): HeadingCheck {
         val expected = title.filterNot(Char::isWhitespace)
-        fun exactHeading(text: String, bounds: List<Int>) =
+        fun centered(bounds: List<Int>) =
             bounds.size == 4 && bounds[1] >= 0 && bounds[3] <= 105 &&
-                (bounds[0] + bounds[2]) / 2 in 430..570 && text.filterNot(Char::isWhitespace) == expected
+                (bounds[0] + bounds[2]) / 2 in 430..570
 
         val screen = port.snapshot()
-        if (expectedPackage != null && screen.packageName != expectedPackage || !screen.hasWindow || screen.protected || screen.changedDuringRead) return false
-        if (screen.elements.any { !it.editable && !it.secret && !it.hint && exactHeading(it.name, it.bounds) }) return true
-        val header = if (port is MikaScreenPort) port.readTextRegion(210, 0, 790, 105, false) else port.readVisibleText().orEmpty()
-        return header.any { exactHeading(it.text, it.bounds) }
+        if (expectedPackage != null && screen.packageName != expectedPackage ||
+            !screen.hasWindow || screen.protected || screen.changedDuringRead) return HeadingCheck.WINDOW_UNAVAILABLE
+        if (port !is AdbWorkflowScreenPort && screen.elements.any {
+                !it.editable && !it.secret && !it.hint && centered(it.bounds) && it.name.filterNot(Char::isWhitespace) == expected
+            }) return HeadingCheck.MATCH
+        val header = if (port is CollectionScreenPort) port.readTextRegion(210, 0, 790, 105, false)
+            else port.readVisibleText().orEmpty()
+        val lines = header.filter { centered(it.bounds) }
+        val exact = lines.any { it.text.filterNot(Char::isWhitespace) == expected }
+        if (port is AdbWorkflowScreenPort && expectedPackage != null) {
+            val recognized = header.map { it.text.filterNot(Char::isWhitespace) }
+            val differentCharacters = recognized.filter { it.length == expected.length }
+                .minOfOrNull { text -> text.indices.count { text[it] != expected[it] } }
+            android.util.Log.i("ClawMateWechat", "title evidence width=${screen.width} height=${screen.height}" +
+                " ocrLines=${header.size} centeredLines=${lines.size} exact=$exact" +
+                " exactAnywhere=${expected in recognized} sameLengthDifferences=$differentCharacters")
+        }
+        return when {
+            exact -> HeadingCheck.MATCH
+            lines.isEmpty() -> HeadingCheck.NO_CENTERED_TEXT
+            else -> HeadingCheck.DIFFERENT_TEXT
+        }
     }
 
     internal suspend fun requireCapturePage(port: ScreenPort) {
@@ -248,13 +271,20 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
     }
 
     internal suspend fun verifyConversationPage(port: ScreenPort, title: String) {
+        var different = 0
         repeat(3) { attempt ->
-            if (centeredHeading(port, title, "com.tencent.mm")) return
+            val outcome = checkHeading(port, title, "com.tencent.mm")
+            if (port is AdbWorkflowScreenPort) {
+                android.util.Log.i("ClawMateWechat", "title source=adb_display attempt=${attempt + 1} outcome=${outcome.name}")
+            }
+            if (outcome == HeadingCheck.MATCH) return
+            if (outcome == HeadingCheck.DIFFERENT_TEXT) different++
             if (attempt < 2) {
                 delay(220)
                 port.waitStable(700)
             }
         }
+        if (port is AdbWorkflowScreenPort && different < 3) error("未能从虚拟屏截图核实聊天标题，已停止采集")
         error("当前聊天标题与指定联系人不一致，未采集这一页")
     }
 
@@ -274,7 +304,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
             val x = (bounds[0] + bounds[2]) / 2
             return bounds[1] >= 865 && (x in 260..485 && sameText(label, "通讯录") || x in 515..740 && sameText(label, "发现"))
         }
-        val native = port as? MikaScreenPort
+        val native = port as? CollectionScreenPort
         val hasTab = whole.any(::isListTab) || !searchResults && native != null &&
             (textRows(native.readTextRegion(255, 865, 490, 998, false)).any(::isListTab) ||
                 textRows(native.readTextRegion(510, 865, 740, 998, false)).any(::isListTab))
@@ -311,7 +341,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         return bounds.minBy { (it[2] - it[0]) * (it[3] - it[1]) }
     }
 
-    internal suspend fun chatFrameContext(port: MikaScreenPort, jpeg: ByteArray, allowLookahead: Boolean = false): JsonObject? {
+    internal suspend fun chatFrameContext(port: CollectionScreenPort, jpeg: ByteArray, allowLookahead: Boolean = false): JsonObject? {
         if (!directChatCapture || chatTarget.reached.isEmpty()) return null
         val screen = safeScreen(port, "com.tencent.mm")
         val bottom = wechatChatBodyBottom(screen)
@@ -328,7 +358,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         }
         val labels = screen.elements.filter { !it.secret && !it.editable }.mapNotNull { label(it.name, it.bounds) }
             .toMutableSet()
-        if (allowLookahead && labels.isEmpty()) {
+        if (labels.isEmpty() && (allowLookahead || port is AdbWorkflowScreenPort)) {
             labels += port.readTextRegion(330, WECHAT_CHAT_BODY_TOP, 670, bottom, false).mapNotNull { label(it.text, it.bounds) }
         }
         val datedSeparator = labels.any { wechatDateSeparator.matches(it.filterNot(Char::isWhitespace)) }
@@ -342,7 +372,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         }
     }
 
-    internal suspend fun openWechatConversation(port: MikaScreenPort, target: String, label: String, step: WorkflowStep,
+    internal suspend fun openWechatConversation(port: CollectionScreenPort, target: String, label: String, step: WorkflowStep,
         sink: RunSink, contact: String): JsonObject {
         require(target == "com.tencent.mm" && contact.isNotBlank()) { "请核对微信和本次采集的联系人" }
         val result = WorkflowDeciderStep.run(this, port, target, label, step, sink, contact)
@@ -373,7 +403,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         accountPage = if (explicit == null && readyId.isBlank() && step.field("ready_text").isBlank())
             AccountCollectionPage.forRoute(target, route) else null
         if (target == "com.tencent.mm" && explicit == null && contact.isNotBlank()) {
-            require(port is MikaScreenPort) { "打开会话需要工作流虚拟屏" }
+            require(port is CollectionScreenPort) { "打开会话需要工作流虚拟屏" }
             openWechatConversation(port, target, label, step, RunSink.NONE, contact)
             return
         }
@@ -538,7 +568,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
                     if (directChatCapture && chatTarget.reached.isNotEmpty()) "last" else "current"
                 }
                 require(position in setOf("current", "first", "last")) { "采集起始位置无效" }
-                if (position != "current" && port is MikaScreenPort) {
+                if (position != "current" && port is CollectionScreenPort) {
                     port.positionCollection(position == "last")
                 }
             }

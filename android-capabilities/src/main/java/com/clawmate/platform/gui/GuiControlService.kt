@@ -651,23 +651,24 @@ class GuiControlService : AccessibilityService() {
             if (mika.openOnly) {
                 // showPanelIfReady already checked the approved target window on this display.
                 mika.complete("success", "已在虚拟屏打开 $targetLabel")
-            } else if (mika.workflowAction != null) {
-                try {
-                    val port = MikaScreenPort(this@GuiControlService, mika, checkNotNull(grant).target, targetLabel)
-                    val output = checkNotNull(mika.workflow).performAction(mika.workflowAction, port)
-                    mika.complete("success", "已完成工作流动作 " + mika.workflowAction.action, output)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    mika.complete(if (failure is CollectionDeclined) "cancelled" else "failed", failure.message ?: "工作流界面动作失败")
-                }
             } else {
                 val flag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
                 val enableEditor = serviceInfo.flags and flag == 0
                 try {
                     if (enableEditor) serviceInfo = serviceInfo.apply { flags = flags or flag }
-                    mika.execute(MikaScreenPort(this@GuiControlService, mika, checkNotNull(grant).target, targetLabel), checkNotNull(grant).target) {
-                        status.text = it
+                    val target = checkNotNull(grant).target
+                    val port = MikaScreenPort(this@GuiControlService, mika, target, targetLabel)
+                    if (mika.workflowAction != null) {
+                        try {
+                            val output = checkNotNull(mika.workflow).performAction(mika.workflowAction, port)
+                            mika.complete("success", "已完成工作流动作 " + mika.workflowAction.action, output)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            mika.complete(if (failure is CollectionDeclined) "cancelled" else "failed", failure.message ?: "工作流界面动作失败")
+                        }
+                    } else {
+                        mika.execute(port, target) { status.text = it }
                     }
                 } finally {
                     if (enableEditor) serviceInfo = serviceInfo.apply { flags = flags and flag.inv() }
@@ -723,7 +724,9 @@ class GuiControlService : AccessibilityService() {
 
     /** Fallback for apps which expose a real editor but no editable accessibility node. */
     @RequiresApi(34)
-    internal suspend fun typeInFocusedEditor(run: MikaPhoneRun, windowId: Int, value: String): ActionResult {
+    internal suspend fun typeInFocusedEditor(run: MikaPhoneRun, windowId: Int, value: String,
+        viaDisplayKeys: Boolean = false,
+    ): ActionResult {
         val target = checkNotNull(grant).target
         val window = mikaWindow(run)
         check(window.id == windowId && window.displayId == backgroundDisplay?.id)
@@ -741,15 +744,72 @@ class GuiControlService : AccessibilityService() {
         val content = connection.getSurroundingText(1000, 1000, 0) ?: return ActionResult.Failed("editor_unavailable")
         if (content.text.toString() == value) return ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
         if (content.offset != 0 || content.text.length >= 1000) return ActionResult.Failed("editor_unavailable")
+        if (ime.currentInputEditorInfo !== editor || ime.currentInputConnection == null ||
+            mikaWindow(run).id != windowId) return ActionResult.Failed("stale_snapshot")
+        suspend fun verify(): ActionResult {
+            val verified = withTimeoutOrNull(1200) {
+                while (ime.currentInputEditorInfo === editor && ime.currentInputConnection != null && mikaWindow(run).id == windowId) {
+                    if (connection.getSurroundingText(value.length + 1, value.length + 1, 0)?.text?.toString() == value)
+                        return@withTimeoutOrNull true
+                    delay(80)
+                }
+                false
+            }
+            return if (verified == true) ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH)
+                else ActionResult.Failed("text_not_verified_inspect_before_retry")
+        }
+        if (viaDisplayKeys) {
+            if (content.text.isNotEmpty()) connection.setSelection(0, content.text.length)
+            return withDisplayClipboard(value) {
+                val pasted = mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_PASTE)
+                if (pasted !is ActionResult.Ok) pasted else verify()
+            }
+        }
         if (content.text.isNotEmpty()) connection.setSelection(0, content.text.length)
-        if (ime.currentInputEditorInfo?.packageName != target || mikaWindow(run).id != windowId) return ActionResult.Failed("stale_snapshot")
         connection.commitText(value, 1, null)
         run.recordDispatch("focused_editor_commit", window.displayId, true)
-        val verified = withTimeoutOrNull(1200) {
-            while (connection.getSurroundingText(value.length + 1, value.length + 1, 0)?.text?.toString() != value) delay(80)
-            true
+        return verify()
+    }
+
+    /** Replace the text of the editor the caller has matched in the latest task screenshot. */
+    internal suspend fun typeInDisplayEditor(run: MikaPhoneRun, windowId: Int, value: String): ActionResult {
+        val window = mikaWindow(run)
+        val display = backgroundDisplay?.takeIf { it.id == window.displayId }
+            ?: return ActionResult.Failed("no_task_display")
+        if (window.id != windowId || value.isBlank() || !MikaInput.allowed(run.goal, value))
+            return ActionResult.Failed("stale_snapshot")
+        val selected = withContext(Dispatchers.IO) { runCatching { display.selectEditorText() }.getOrDefault(false) }
+        if (!selected || mikaWindow(run).id != windowId) return ActionResult.Failed("editor_selection_failed")
+        if (com.clawmate.platform.display.fitsDisplayText(value)) {
+            val session = checkNotNull(grant)
+            session.consume(SystemClock.elapsedRealtime(), session.target,
+                !getSystemService(KeyguardManager::class.java).isKeyguardLocked, 1)
+            val accepted = withContext(Dispatchers.IO) { runCatching { display.typeAscii(value) }.getOrDefault(false) }
+            run.recordDispatch("adb_text", display.id, accepted)
+            return if (accepted) ActionResult.Ok() else ActionResult.Failed("adb_input_rejected")
         }
-        return if (verified == true) ActionResult.Ok(verification = com.wangzan101.mika.core.uistate.Verification.MATCH) else ActionResult.Failed("text_not_verified_inspect_before_retry")
+        return withDisplayClipboard(value) {
+            val pasted = mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_PASTE)
+            if (pasted is ActionResult.Ok) delay(180)
+            pasted
+        }
+    }
+
+    private suspend fun <T> withDisplayClipboard(value: String, action: suspend () -> T): T {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val previous = clipboard.primaryClip
+        val label = "ClawMate-" + java.util.UUID.randomUUID()
+        val clip = android.content.ClipData.newPlainText(label, value).apply {
+            description.extras = android.os.PersistableBundle().apply {
+                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        clipboard.setPrimaryClip(clip)
+        return try { action() } finally {
+            if (clipboard.primaryClipDescription?.label?.toString() == label) {
+                if (previous == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(previous)
+            }
+        }
     }
 
     /** A coordinate-anchored type action may use standard paste on its own virtual display. */
@@ -771,19 +831,30 @@ class GuiControlService : AccessibilityService() {
         if (window.id != windowId || window.displayId != display.id) return false
         val clipboard = getSystemService(android.content.ClipboardManager::class.java)
         val nonce = "ClawMate-" + java.util.UUID.randomUUID()
+        val previous = clipboard.primaryClip
         if (!withContext(Dispatchers.IO) { display.selectEditorText() } || mikaWindow(run).id != windowId) return false
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText(nonce, ""))
+        var copiedAt: Long? = null
         return try {
             if (mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_COPY) !is ActionResult.Ok) return false
             withTimeoutOrNull(850) {
                 while (clipboard.primaryClipDescription?.label?.toString() == nonce) delay(40)
                 val copied = clipboard.primaryClip
-                copied != null && copied.itemCount == 1 && copied.getItemAt(0).text?.toString() == expected &&
-                    mikaWindow(run).id == windowId
+                if (copied != null && copied.itemCount == 1 && copied.getItemAt(0).text?.toString() == expected &&
+                    mikaWindow(run).id == windowId) {
+                    copiedAt = copied.description.timestamp
+                    true
+                } else false
             } == true
         } finally {
-            if (mikaWindow(run).id == windowId) mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
-            if (clipboard.primaryClipDescription?.label?.toString() == nonce) clipboard.clearPrimaryClip()
+            try {
+                if (mikaWindow(run).id == windowId) mikaKey(run, windowId, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+            } finally {
+                val current = clipboard.primaryClipDescription
+                if (current?.label?.toString() == nonce || copiedAt != null && current?.timestamp == copiedAt) {
+                    if (previous == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(previous)
+                }
+            }
         }
     }
 
@@ -959,6 +1030,16 @@ class GuiControlService : AccessibilityService() {
         val session = checkNotNull(grant)
         session.consume(SystemClock.elapsedRealtime(), session.target,
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked, 1)
+        val display = backgroundDisplay?.takeIf { it.id == window.displayId }
+        val endpoints = paths.singleOrNull()?.takeIf { it.size == 2 }
+        if (display != null && endpoints != null) {
+            val (from, to) = endpoints.map { (x, y) -> bounds.left + x to bounds.top + y }
+            val accepted = withContext(Dispatchers.IO) {
+                runCatching { display.touch(from, to, durationMs.coerceIn(40, 5_000).toInt()) }.getOrDefault(false)
+            }
+            run.recordDispatch("adb_touch", display.id, accepted)
+            return@withContext if (accepted) ActionResult.Ok() else ActionResult.Failed("adb_input_rejected")
+        }
         val finished = CompletableDeferred<Boolean>()
         val gesture = GestureDescription.Builder().setDisplayId(window.displayId)
             .also { builder -> strokes.forEach(builder::addStroke) }.build()

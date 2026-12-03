@@ -2,19 +2,24 @@ import Bridge from '@arkui-x.bridge';
 import { promptAction } from '@kit.ArkUI';
 import { WorkflowCancellation } from '../utils/WorkflowCancellation';
 
-interface AccessState { connected: boolean; supported: boolean; helperAvailable: boolean; }
+interface AccessState { connected: boolean; supported: boolean; helperAvailable: boolean; wirelessPaired: boolean; }
 
-export async function ensureCollectionAccess(cancellation: WorkflowCancellation, virtual: boolean): Promise<void> {
+export async function ensureCollectionAccess(cancellation: WorkflowCancellation, virtual: boolean,
+  requiresAccessibility: boolean = true): Promise<void> {
   const bridge = Bridge.createBridge('ClawMatePlatform');
   while (true) {
     cancellation.throwIfCancelled();
     const state = JSON.parse(await bridge.callMethod('guiControlStatus') as string) as AccessState;
     if (!state.supported) { throw new Error('界面采集需要 Android 14 或更高版本'); }
-    const access = !state.connected;
+    const access = requiresAccessibility && !state.connected;
     const pair = virtual && !state.helperAvailable;
     if (!access && !pair) { return; }
+    const manualPairing = pair && !requiresAccessibility && !state.wirelessPaired;
+    const pairingMessage = manualPairing ?
+      '首次连接需要手动配对。请在无线调试设置中打开配对码窗口，然后在 ClawMate 填入配对端口和配对码。' :
+      '无线调试用于连接本机虚拟屏。首次请在系统设置打开配对窗口，ClawMate 会自动配对；已配对可直接重连。';
     const message = (access ? '无障碍服务用于读取本次采集页面和执行手势。请在系统设置中开启 ClawMate 界面控制。' : '') +
-      (access && pair ? '\n\n' : '') + (pair ? '无线调试用于连接本机虚拟屏。首次请在系统设置打开配对窗口，ClawMate 会自动配对；已配对可直接重连。' : '');
+      (access && pair ? '\n\n' : '') + (pair ? pairingMessage : '');
     const buttons: promptAction.Button[] = [{ text: '取消任务', color: $r('app.color.ui_text_secondary') }];
     if (access) { buttons.push({ text: '开启无障碍', color: $r('app.color.ui_accent_blue') }); }
     if (pair) { buttons.push({ text: '连接无线助手', color: $r('app.color.ui_accent_blue') }); }
@@ -23,7 +28,9 @@ export async function ensureCollectionAccess(cancellation: WorkflowCancellation,
     if (choice.index <= 0) { cancellation.cancel(); cancellation.throwIfCancelled(); }
     cancellation.throwIfCancelled();
     const openingAccess = access && choice.index === 1;
-    const ticket = await bridge.callMethod(openingAccess ? 'guiTaskAccessibility' : 'guiWirelessAutoSetup') as string;
+    const setupMethod = openingAccess ? 'guiTaskAccessibility' :
+      (manualPairing ? 'guiWirelessTaskSetupManual' : 'guiWirelessAutoSetup');
+    const ticket = await bridge.callMethod(setupMethod) as string;
     const deadline = Date.now() + 300000;
     while (true) {
       cancellation.throwIfCancelled();

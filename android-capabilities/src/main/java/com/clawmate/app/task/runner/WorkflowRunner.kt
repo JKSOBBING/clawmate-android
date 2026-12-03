@@ -74,6 +74,7 @@ class FileWorkflowDailyLogSink(private val baseDir: File) : WorkflowDailyLogSink
 fun interface WorkflowGuiTask {
     fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {}
     fun isStandaloneLaunch(goal: String): Boolean = false
+    suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean = false
     suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome
     suspend fun action(step: WorkflowStep): StepOutcome = StepOutcome.Unsupported("当前 GUI 端口未实现独立动作")
 }
@@ -405,10 +406,12 @@ class WorkflowRunnerImpl(
     private suspend fun executeGuiAction(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
         val action = step.action ?: return StepOutcome.Unsupported("gui_action without an action field.")
         return when (action) {
-            // `sleep` is a deterministic non-GUI op: bounded real delay.
             "sleep" -> {
                 val millis = (step.seconds ?: 1L).coerceAtLeast(0L) * 1000L
-                if (awaitDeadlineSleep(millis, deadlineNanos)) StepOutcome.Success(JsonObject(emptyMap()))
+                val previous = session.results.lastOrNull()?.takeIf { it.status == RunStatus.SUCCESS && it.type == "gui_action" }
+                val remaining = (deadlineNanos - nowNanos()) / 1_000_000L
+                val handled = remaining >= millis && guiTask?.awaitPostSwipeWait(millis, previous?.output) == true
+                if (awaitDeadlineSleep(if (handled) 0L else millis, deadlineNanos)) StepOutcome.Success(JsonObject(emptyMap()))
                 else { session.limitExceeded = true; StepOutcome.Failure("等待步骤超出工作流时限") }
             }
             "screenshot", "swipe", "swipe_with_coords" -> if (guiTask == null) executeConfiguredGui(step, action) else {

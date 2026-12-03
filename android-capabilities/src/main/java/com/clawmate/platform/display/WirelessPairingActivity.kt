@@ -36,6 +36,7 @@ import kotlinx.coroutines.withContext
 class WirelessPairingActivity : Activity() {
     companion object {
         const val EXTRA_AUTO_SETUP = "wireless_auto_setup"
+        const val EXTRA_MANUAL_SETUP = "wireless_manual_setup"
         const val EXTRA_TICKET = "wireless_chat_ticket"
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -80,7 +81,8 @@ class WirelessPairingActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
-        val automatic = card()
+        val manualSetup = intent.getBooleanExtra(EXTRA_MANUAL_SETUP, false)
+        val automatic = card().apply { if (manualSetup) visibility = View.GONE }
         label(automatic, "自动配置", heading = true)
         label(automatic, "在系统「无线调试」点「使用配对码配对设备」。ClawMate 会自动读取配对码和端口。")
         autoButton = button(automatic, "自动读取并连接", ActionStyle.Primary) {
@@ -89,10 +91,10 @@ class WirelessPairingActivity : Activity() {
         pairAgainButton = button(automatic, "重新自动配对", ActionStyle.Secondary) { confirmAutoSetup(pairAgain = true) }
 
         val options = card()
-        manualButton = button(options, "手动连接", ActionStyle.Secondary) {}
+        manualButton = button(options, if (manualSetup) "收起手动连接" else "手动连接", ActionStyle.Secondary) {}
         val manual = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            visibility = if (manualSetup) View.VISIBLE else View.GONE
         }
         options.addView(manual)
         manualButton.setOnClickListener {
@@ -142,7 +144,8 @@ class WirelessPairingActivity : Activity() {
                     }
                 }.show()
         }
-        if (savedInstanceState?.getBoolean("autoDialogOpen") ?: intent.getBooleanExtra(EXTRA_AUTO_SETUP, false)) {
+        if (!manualSetup &&
+            (savedInstanceState?.getBoolean("autoDialogOpen") ?: intent.getBooleanExtra(EXTRA_AUTO_SETUP, false))) {
             confirmAutoSetup(pairAgain = savedInstanceState?.getBoolean("dialogPairAgain") == true)
         }
     }
