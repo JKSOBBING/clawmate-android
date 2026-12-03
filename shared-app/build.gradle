@@ -6,6 +6,8 @@ plugins {
 def experience = providers.gradleProperty('clawmateExperience').map { it.toBoolean() }.getOrElse(false)
 // Increment this number for each published experience beta. The first public sequence follows versionCode 9.
 def betaSequence = providers.gradleProperty('clawmateExperienceBetaSequence').map { it.toInteger() }.getOrElse(3)
+def experienceVersionCode = providers.gradleProperty('clawmateExperienceVersionCode')
+        .map { it.toInteger() }.getOrElse(9 + betaSequence)
 def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl').getOrElse('').trim()
 if (updateUrl) {
     def endpoint = new URI(updateUrl)
@@ -56,7 +58,7 @@ abstract class DeciderResources extends DefaultTask {
             "<resources><string name=\"workflow_decider_http_origin\" translatable=\"false\">${endpoint}</string></resources>", 'UTF-8')
     }
 }
-// Only experience releases package the two explicitly distributable model credentials.
+// Package only the model credentials selected through the private build profile.
 abstract class ExperienceModelAssets extends DefaultTask {
     @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getProfile()
     @Input abstract Property<String> getDeciderOrigin()
@@ -92,37 +94,51 @@ def addDeciderResources = { variant, endpoint ->
     }
     variant.sources.res.addGeneratedSourceDirectory(generate, { it.outputDirectory })
 }
+def modelProfilePath = providers.gradleProperty('clawmateExperienceModelProfile')
+def modelProfile = layout.file(modelProfilePath.map { rootProject.file(it) })
+def profileDeciderOrigin = providers.fileContents(modelProfile).asText.map { contents ->
+    def data = new groovy.json.JsonSlurper().parseText(contents)
+    if (!(data instanceof Map) || !(data.cloudDeciderBaseUrl instanceof String)) {
+        throw new GradleException('Invalid experience model profile')
+    }
+    data.cloudDeciderBaseUrl
+}
+// Keep the exact upstream Decider pin for both experience releases and explicitly configured debug builds.
+def modelDeciderOrigin = providers.gradleProperty('clawmateExperienceDeciderOrigin')
+        .orElse(profileDeciderOrigin).map { origin ->
+    if (java.security.MessageDigest.getInstance('SHA-256').digest(origin.getBytes('UTF-8')).encodeHex().toString() !=
+            '875258e41860b957782a0cf38207eabb90453566388392a3344e19661d849477') {
+        throw new GradleException('Experience Decider must match the pinned upstream cloudDeciderBaseUrl')
+    }
+    origin
+}
+
+def addExperienceModels = { variant ->
+    def assets = tasks.register("generate${variant.name.capitalize()}ExperienceModels", ExperienceModelAssets) {
+        profile.set(modelProfile)
+        deciderOrigin.set(modelDeciderOrigin)
+        outputDirectory.set(layout.buildDirectory.dir("generated/experienceModels/${variant.name}"))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(assets, { it.outputDirectory })
+    addDeciderResources(variant, modelDeciderOrigin)
+}
+
 def debugDecider = providers.gradleProperty('clawmateDebugDeciderOrigin')
 androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
     variant.applicationId.set(experience ? 'com.clawmate.experience' : 'com.clawmate.app')
     variant.outputs.each {
-        it.versionCode.set(experience ? 9 + betaSequence : 3)
+        it.versionCode.set(experience ? experienceVersionCode : 3)
         it.versionName.set(experience ? "Clawmate-Android-beta.${betaSequence}" : '1.1.0-rc.1')
     }
     if (experience) {
-        // Pin the upstream Decider (including scheme and port). Private deployment inputs stay out of Git.
-        def deployed = providers.gradleProperty('clawmateExperienceDeciderOrigin').map { value ->
-            if (java.security.MessageDigest.getInstance('SHA-256').digest(value.getBytes('UTF-8')).encodeHex().toString() !=
-                    '875258e41860b957782a0cf38207eabb90453566388392a3344e19661d849477') {
-                throw new GradleException('Experience Decider must match the pinned upstream cloudDeciderBaseUrl')
-            }
-            value
-        }
-        def profilePath = providers.gradleProperty('clawmateExperienceModelProfile')
-        def assets = tasks.register("generate${variant.name.capitalize()}ExperienceModels", ExperienceModelAssets) {
-            profile.set(layout.file(profilePath.map { rootProject.file(it) }))
-            deciderOrigin.set(deployed)
-            outputDirectory.set(layout.buildDirectory.dir("generated/experienceModels/${variant.name}"))
-        }
-        variant.sources.assets.addGeneratedSourceDirectory(assets, { it.outputDirectory })
-        addDeciderResources(variant, deployed.orElse(providers.provider {
-            throw new GradleException('Set clawmateExperienceDeciderOrigin to the upstream cloudDeciderBaseUrl for experience releases')
-        }))
+        addExperienceModels(variant)
     }
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
     if (debugDecider.isPresent()) {
         addDeciderResources(variant, debugDecider)
+    } else if (modelProfilePath.isPresent()) {
+        addExperienceModels(variant)
     }
 }
 dependencies {

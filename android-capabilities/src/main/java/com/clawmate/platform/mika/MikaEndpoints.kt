@@ -1,7 +1,10 @@
 package com.clawmate.platform.mika
 
+import android.content.Context
+import java.io.FileNotFoundException
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
 
 /**
  * Mika 的 OpenAI 兼容端点校验与规范化。
@@ -11,10 +14,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * 返回端点本身（用于界面展示主机名）和拼 `/chat/completions` 用的 base。
  */
 object MikaEndpoints {
-    fun experienceProfile(context: android.content.Context): org.json.JSONObject =
-        if (context.packageName == "com.clawmate.experience") {
-            context.assets.open("experience-models.json").bufferedReader().use { org.json.JSONObject(it.readText()) }
-        } else org.json.JSONObject()
+    fun experienceProfile(context: Context): JSONObject {
+        val asset = try {
+            context.assets.open("experience-models.json")
+        } catch (_: FileNotFoundException) {
+            return JSONObject()
+        }
+        return asset.bufferedReader().use { JSONObject(it.readText()) }
+    }
 
     fun planner(raw: String, origin: String): Pair<HttpUrl, String>? {
         parse(raw)?.let { return it }

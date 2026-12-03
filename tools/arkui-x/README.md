@@ -38,6 +38,21 @@ scripts/arkui-env.sh --check
 scripts/build-shared.sh --node '<path to Node 20>' --release
 ```
 
+### 内置 Planner 和 Decider · Bundled Planner and Decider
+
+为体验版 Release 构建设置下列环境变量，模型配置沿用本机原有的私有文件。Gradle 会从文件读取两个模型服务，并校验原有服务地址。
+
+For an experience release, set the environment variables below before invoking the build script. Gradle loads the existing private model profile and checks both service addresses.
+
+```powershell
+$env:ORG_GRADLE_PROJECT_clawmateExperience = 'true'
+$env:ORG_GRADLE_PROJECT_clawmateExperienceModelProfile = Join-Path $env:LOCALAPPDATA 'ClawMate/Experience/models.json'
+```
+
+调试包只需设置 `ORG_GRADLE_PROJECT_clawmateExperienceModelProfile` 即可使用同一配置。如果同时设置了测试专用的 `clawmateDebugDeciderOrigin`，调试包会使用测试地址。体验版需要覆盖安装时，可用 `ORG_GRADLE_PROJECT_clawmateExperienceVersionCode` 指定高于已分发包的内部版本号。
+
+For a debug build, set only `ORG_GRADLE_PROJECT_clawmateExperienceModelProfile` to use the same profile. An explicit `clawmateDebugDeciderOrigin` selects the debug test endpoint. For an experience upgrade, set `ORG_GRADLE_PROJECT_clawmateExperienceVersionCode` above the previously distributed APK's version code.
+
 ## 产物与测试 · Outputs and tests
 
 | 用途 / Purpose | 命令或路径 / Command or path |
