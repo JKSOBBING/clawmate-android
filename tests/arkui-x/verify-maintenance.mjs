@@ -49,11 +49,14 @@ try {
   put(ets + 'Unused.ets', 'export const unused = true;');
   put(app + 'module.json5', JSON.stringify({ module: { pages: '$profile:main_pages', abilities: [{ srcEntry: './ets/entryability/EntryAbility.ets' }] } }));
   put(app + 'resources/base/profile/main_pages.json', JSON.stringify({ src: ['pages/settings/SettingsCenterPage', 'pages/chat/ChatPage'] }));
+  const formSource = 'android-capabilities/src/main/resources/workflows/node_forms.json';
+  const formCatalog = { format: 1, common: [], nodes: [{ type: 'fixture', label: 'Fixture', fields: [] }] };
+  put(formSource, JSON.stringify(formCatalog));
   for (const file of ['AppScope/app.json5', 'entry/build-profile.json5', 'entry/hvigorfile.ts', 'entry/oh-package.json5',
     'tools/arkui-x/template/hvigor/hvigor-config.json5', 'tools/arkui-x/template/build-profile.json5',
     'tools/arkui-x/template/.arkui-x/arkui-x-config.json5', 'tools/arkui-x/template/hvigorfile.ts',
     'tools/arkui-x/template/oh-package.json5', 'tools/arkui-x/bootstrap.mjs', 'tools/arkui-x/prepare.mjs',
-    'tools/arkui-x/build-state.mjs', 'tools/arkui-x/package-android.py', 'scripts/build-shared.ps1',
+    'tools/arkui-x/build-state.mjs', 'tools/arkui-x/workflow-form-index.mjs', 'tools/arkui-x/package-android.py', 'scripts/build-shared.ps1',
     'scripts/build-shared.sh', 'tools/arkui-x/locks/toolchain-lock.json', '.arkui-x-validation/build-tools/node_modules/fixture']) put(file, '{}');
   const lock = JSON.stringify({ repository: 'doulujiyao12/mobiinfra-oh', ref: 'a'.repeat(40), files: [] });
   for (const file of ['tools/arkui-x/locks/upstream-lock.json', 'tools/arkui-x/locks/ui-upstream-lock.json', 'tools/arkui-x/locks/resource-lock.json']) put(file, lock);
@@ -87,6 +90,15 @@ try {
     }
     put(runtimeFile, 'changed binary'); assert.throws(() => verifyRuntime(fixture), /stale/);
     put(project + app + 'module.json5', 'stale'); assert.throws(() => verifyPrepared(fixture), /stale/);
+  });
+  check('an executor form change invalidates the build and publishes a new UI catalog index', () => {
+    const indexPath = path.join(fixture, project + app + 'resources/rawfile/workflows/node_forms.index.json');
+    const oldDigest = JSON.parse(fs.readFileSync(indexPath)).digest;
+    formCatalog.nodes[0].fields.push({ key: 'title', kind: 'text', label: 'Title' });
+    put(formSource, JSON.stringify(formCatalog));
+    assert.throws(() => verifyPrepared(fixture), /stale/);
+    prepareProject(fixture);
+    assert.notEqual(JSON.parse(fs.readFileSync(indexPath)).digest, oldDigest);
   });
   check('preparation rejects a link inside generated source before cleanup', () => {
     const target = path.join(fixture, project + ets + 'Redirect');

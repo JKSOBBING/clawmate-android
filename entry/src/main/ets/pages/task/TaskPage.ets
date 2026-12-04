@@ -1,5 +1,7 @@
-import { AUTO_SYNC_AFTER_BATCH_TASKS } from '../../config/TaskExecutionConfig';
 import Bridge from '@arkui-x.bridge';
+import { AUTO_SYNC_AFTER_BATCH_TASKS } from '../../config/TaskExecutionConfig';
+import { WorkflowNodeForm } from '../../components/WorkflowNodeForm';
+import { WorkflowFormCatalog } from '../../utils/WorkflowFormCatalog';
 import { SettingsStore } from '../../platform/SettingsStore';
 import { taskServiceLabel, taskStatusLabel } from '../../platform/TaskServices';
 import { AppTheme } from '../../utils/AppTheme';
@@ -20,8 +22,7 @@ import {
   WorkflowJsonValue,
   WorkflowManagedFile,
   WorkflowStep,
-  WorkflowTask,
-  WorkflowToolInputs
+  WorkflowTask
 } from '../../utils/WorkflowTypes';
 import { workflowSceneConfigs, WorkflowSceneConfig } from '../../utils/WorkflowSceneConfig';
 import { TaskDeviceControlPanel } from '../../components/TaskDeviceControlPanel';
@@ -35,11 +36,6 @@ import {
 } from '../../utils/CollectionReminderService';
 import { HuaweiAccountSession } from '../../utils/HuaweiAccountSession';
 
-interface CollectionAppChoice {
-  label: string;
-  packageName: string;
-}
-
 interface WorkflowNodeTemplate {
   key: string;
   label: string;
@@ -52,11 +48,6 @@ interface WorkflowNodeTemplate {
 interface StepPathPart {
   branch: string;
   index: number;
-}
-
-interface SegmentOption {
-  label: string;
-  value: string;
 }
 
 interface FlowRenderItem {
@@ -74,42 +65,6 @@ const NODE_TEMPLATES: WorkflowNodeTemplate[] = [
   { key: 'if', label: 'If 条件', shortLabel: '条件', group: '控制流', accentColor: '#7C4DFF', backgroundColor: '#F0EAFF' },
   { key: 'for_loop', label: 'For 循环', shortLabel: '循环', group: '控制流', accentColor: '#7C4DFF', backgroundColor: '#F0EAFF' },
   { key: 'until_loop', label: 'Until 循环', shortLabel: '直到', group: '控制流', accentColor: '#7C4DFF', backgroundColor: '#F0EAFF' }
-];
-
-const ACTION_OPTIONS: SegmentOption[] = [
-  { label: '截图', value: 'screenshot' },
-  { label: '点击', value: 'click' },
-  { label: '输入', value: 'input' },
-  { label: '坐标滑动', value: 'swipe_with_coords' },
-  { label: '方向滑动', value: 'swipe' },
-  { label: '按键', value: 'keyevent' },
-  { label: '等待', value: 'sleep' },
-  { label: '启动 App', value: 'app_start' },
-  { label: '停止 App', value: 'app_stop' }
-];
-
-const CONDITION_OPTIONS: SegmentOption[] = [
-  { label: '等于', value: '==' },
-  { label: '不等于', value: '!=' },
-  { label: '包含', value: 'contains' },
-  { label: '不包含', value: 'not_contains' },
-  { label: '大于', value: '>' },
-  { label: '大于等于', value: '>=' },
-  { label: '小于', value: '<' },
-  { label: '小于等于', value: '<=' }
-];
-
-const SWIPE_OPTIONS: SegmentOption[] = [
-  { label: '上', value: 'up' },
-  { label: '下', value: 'down' },
-  { label: '左', value: 'left' },
-  { label: '右', value: 'right' }
-];
-
-const KEY_OPTIONS: SegmentOption[] = [
-  { label: '返回', value: 'BACK' },
-  { label: '主页', value: 'HOME' },
-  { label: '确认', value: 'ENTER' }
 ];
 
 const ROOT_BRANCH = 'root';
@@ -150,6 +105,7 @@ export struct TaskPage {
 
   @State tasks: WorkflowTask[] = [];
   @State editorOpen: boolean = false;
+  @State private editorSaving: boolean = false;
   @State editorText: string = '';
   @State editorMode: string = 'graph';
   @State editingTaskId: string = '';
@@ -165,33 +121,20 @@ export struct TaskPage {
   @State cardContextRenderVersion: number = 0;
   @State workflowNameDraft: string = '';
   @State workflowDescriptionDraft: string = '';
-  @State toolSchemaText: string = '';
-  @State nodeIdDraft: string = '';
-  @State nodeNameDraft: string = '';
-  @State nodeOnErrorDraft: string = 'stop';
-  @State openAppNameDraft: string = '';
-  @State guiTaskDraft: string = '';
-  @State actionFileNameDraft: string = '';
-  @State summaryQuestionDraft: string = '';
-  @State summaryBlockingDraft: boolean = false;
-  @State loopTimesDraft: string = '';
-  @State loopMaxTimesDraft: string = '';
-  @State conditionLeftDraft: string = '';
-  @State conditionOperatorDraft: string = '==';
-  @State conditionRightDraft: string = '';
-  @State breakLeftDraft: string = '';
-  @State breakOperatorDraft: string = '==';
-  @State breakRightDraft: string = '';
+  @State private formsReady: boolean = false;
+  @State private graphViewportWidth: number = 0;
+  @State private formLoadError: string = '';
+  @State private formSession: number = 0;
+  @State private nodeDraft: string = '';
+  @State private summaryDraft: string = '';
+  private nodeFormError: string = '';
+  private summaryFormError: string = '';
   @State runningTaskId: string = '';
   @State private preparingTaskId: string = '';
   @Link @Watch('onConfigViewChanged') configViewOpen: boolean;
   @State private focusedConfigTaskId: string = '';
   @State batchRunning: boolean = false;
   @State private batchSyncing: boolean = false;
-  @State private collectionPageLimit: number = 1;
-  @State private collectionDirection: string = 'down';
-  @State private collectionApps: CollectionAppChoice[] = [];
-  @State private expandedCollectionPath: string = '';
   @StorageLink('androidCollectedResultsReady') private androidCollectedResultsReady: boolean = false;
   @State private batchStopRequested: boolean = false;
   @State batchRunStatusText: string = '';
@@ -698,9 +641,19 @@ export struct TaskPage {
     this.openWorkflowEditor(WorkflowStorage.readTaskWorkflowJson(this.filesDir, task), mode, task.sceneId);
   }
 
+  private loadFormDefinitions(): void {
+    if (this.formsReady) { return; }
+    this.formLoadError = '';
+    WorkflowFormCatalog.load(getContext(this) as common.UIAbilityContext).then(() => {
+      this.formsReady = true;
+    }).catch((e: Error) => {
+      this.formLoadError = '读取节点配置失败：' + e.message;
+    });
+  }
+
   private openWorkflowEditor(rawJson: string, mode: string, sceneId: number): void {
     try {
-      this.expandedCollectionPath = '';
+      if (mode === 'graph') { this.loadFormDefinitions(); }
       this.editorText = rawJson;
       this.editorWorkflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
       this.editorContextText = this.contextToText(this.editorWorkflow.context);
@@ -712,7 +665,6 @@ export struct TaskPage {
       this.flowCanvasMounted = true;
       this.flowStructureBusy = false;
       this.syncFlowRenderSteps();
-      this.syncToolSchemaDraft();
       this.loadNodeDraft(this.selectedPath);
       this.editorOpen = true;
     } catch (e) {
@@ -722,6 +674,7 @@ export struct TaskPage {
   }
 
   private openBlankGraphEditor(): void {
+    this.loadFormDefinitions();
     this.editorSceneId = this.taskScene;
     this.editorWorkflow = {
       metadata: {
@@ -747,20 +700,25 @@ export struct TaskPage {
     this.flowCanvasMounted = true;
     this.flowStructureBusy = false;
     this.syncFlowRenderSteps();
-    this.toolSchemaText = '';
     this.clearNodeDrafts();
     this.editorOpen = true;
   }
 
-  private saveEditor(): void {
+  private async saveEditor(): Promise<void> {
+    if (this.editorSaving) { return; }
+    this.editorSaving = true;
     try {
       if (this.editorMode === 'graph') {
         this.applyWorkflowMetaDraft();
-        this.applyNodeDraftToSelection(true);
+        this.applyNodeDrafts();
         this.applyContextDraft();
         this.syncEditorTextFromWorkflow();
       }
-      let task = WorkflowStorage.createTaskFromJson(this.filesDir, this.editorSceneId, this.editorText, this.editingTaskId);
+      const raw = this.editorText;
+      const error = await Bridge.createBridge('ClawMatePlatform').callMethod('workflowValidateEditor', raw) as string;
+      if (error) { throw new Error(error); }
+      if (!this.editorOpen) { return; }
+      let task = WorkflowStorage.createTaskFromJson(this.filesDir, this.editorSceneId, raw, this.editingTaskId);
       if (this.editingTaskId.length > 0) {
         let existing = this.findTask(this.editingTaskId);
         if (existing) {
@@ -785,6 +743,8 @@ export struct TaskPage {
     } catch (e) {
       let err = e as Error;
       showToastSafely('保存失败：' + err.message, 2500);
+    } finally {
+      this.editorSaving = false;
     }
   }
 
@@ -794,6 +754,7 @@ export struct TaskPage {
     }
     try {
       if (mode === 'graph') {
+        this.loadFormDefinitions();
         this.editorWorkflow = WorkflowStorage.validateWorkflowJson(this.editorText, false);
         this.editorContextText = this.contextToText(this.editorWorkflow.context);
         this.loadWorkflowMetaDraft();
@@ -808,11 +769,10 @@ export struct TaskPage {
         this.flowCanvasMounted = true;
         this.flowStructureBusy = false;
         this.syncFlowRenderSteps();
-        this.syncToolSchemaDraft();
         this.loadNodeDraft(this.selectedPath);
       } else {
         this.applyWorkflowMetaDraft();
-        this.applyNodeDraftToSelection(true);
+        this.applyNodeDrafts();
         this.applyContextDraft();
         this.syncEditorTextFromWorkflow();
       }
@@ -1179,6 +1139,7 @@ export struct TaskPage {
 
   private applyContextDraft(): void {
     let text = this.editorContextText.trim();
+    if (!this.editorWorkflow.context && (!text || text === '{}')) { return; }
     if (text.length === 0) {
       this.editorWorkflow.context = {};
       return;
@@ -1300,166 +1261,50 @@ export struct TaskPage {
   }
 
   private clearNodeDrafts(): void {
-    this.nodeIdDraft = '';
-    this.nodeNameDraft = '';
-    this.nodeOnErrorDraft = 'stop';
-    this.openAppNameDraft = '';
-    this.guiTaskDraft = '';
-    this.actionFileNameDraft = '';
-    this.summaryQuestionDraft = '';
-    this.summaryBlockingDraft = false;
-    this.loopTimesDraft = '';
-    this.loopMaxTimesDraft = '';
-    this.conditionLeftDraft = '';
-    this.conditionOperatorDraft = '==';
-    this.conditionRightDraft = '';
-    this.breakLeftDraft = '';
-    this.breakOperatorDraft = '==';
-    this.breakRightDraft = '';
-    this.toolSchemaText = '';
+    this.loadNodeDraft('');
   }
 
   private loadNodeDraft(path: string): void {
-    let step = this.stepByPath(path);
-    if (!step) {
-      this.clearNodeDrafts();
-      return;
-    }
-    this.nodeIdDraft = String(step.id);
-    this.nodeNameDraft = step.name || '';
-    this.collectionPageLimit = step.page_limit ?? 1;
-    this.collectionDirection = step.direction || 'down';
-    this.nodeOnErrorDraft = step.on_error || 'stop';
-    this.openAppNameDraft = this.openAppNameFromDescription(step.task_description || '');
-    this.guiTaskDraft = step.task_description || '';
-    this.actionFileNameDraft = step.file_name || '';
-    this.summaryQuestionDraft = '';
-    this.summaryBlockingDraft = false;
-    this.loopTimesDraft = this.valueText(step.times as WorkflowJsonValue);
-    this.loopMaxTimesDraft = this.valueText(step.max_times as WorkflowJsonValue);
-
-    let condition = this.conditionObjectByPath(path, 'if');
-    this.conditionLeftDraft = this.valueText(condition.left);
-    this.conditionOperatorDraft = condition.operator || '==';
-    this.conditionRightDraft = this.valueText(condition.right);
-    let breakCondition = this.conditionObjectByPath(path, 'break');
-    this.breakLeftDraft = this.valueText(breakCondition.left);
-    this.breakOperatorDraft = breakCondition.operator || '==';
-    this.breakRightDraft = this.valueText(breakCondition.right);
-
-    let summary = this.toolTargetStepByPath(path);
-    if (summary && summary.inputs) {
-      this.summaryQuestionDraft = summary.inputs.question || '';
-      this.summaryBlockingDraft = summary.inputs.blocking === true;
-      if (summary.inputs.json_schema) {
-        this.toolSchemaText = ArkJSON.stringify(summary.inputs.json_schema, null, 2);
-      } else {
-        this.toolSchemaText = '';
-      }
-    } else {
-      this.toolSchemaText = '';
-    }
-    let pairSummary = this.pairSummaryStepByPath(path);
-    if (pairSummary && pairSummary.inputs) {
-      this.summaryQuestionDraft = pairSummary.inputs.question || '';
-      this.summaryBlockingDraft = pairSummary.inputs.blocking === true;
-    }
+    this.formSession++;
+    this.nodeFormError = '';
+    this.summaryFormError = '';
+    const step = this.stepByPath(path);
+    const summary = path ? this.pairSummaryStepByPath(path) : null;
+    this.nodeDraft = step ? this.formJson(step) : '';
+    this.summaryDraft = summary ? this.formJson(summary) : '';
   }
 
-  private applyNodeDraftToSelection(throwOnError: boolean): void {
-    if (this.applyNodeDraftToPath(this.selectedPath, throwOnError)) {
-      this.markWorkflowChanged();
+  // Child nodes are edited by the graph. Keep them out of field-level serialization.
+  private formJson(step: WorkflowStep): string {
+    const source = step as Object as WorkflowJsonMap;
+    const own: WorkflowJsonMap = {};
+    for (const key of Object.keys(source)) {
+      if (key !== 'steps' && key !== 'then_steps' && key !== 'else_steps') { own[key] = source[key]; }
     }
+    return ArkJSON.stringify(own);
   }
 
-  private applyNodeDraftToPath(path: string, throwOnError: boolean): boolean {
-    let step = this.stepByPath(path);
-    if (!step) {
-      return false;
-    }
-    if (this.nodeNameDraft !== (step.name || '')) {
-      step.name = this.nodeNameDraft;
-    }
-    if (this.nodeOnErrorDraft !== (step.on_error || 'stop')) {
-      step.on_error = this.nodeOnErrorDraft || 'stop';
-    }
-
-    if (this.isShotSummaryPairPath(path)) {
-      step.file_name = this.actionFileNameDraft;
-      let summary = this.pairSummaryStepByPath(path);
-      if (summary) {
-        summary.tool_name = 'vlm_qa';
-        let inputs = this.ensureToolInputs(summary);
-        inputs.mode = 'summary';
-        inputs.image = this.shotImageVariable(step);
-        inputs.question = this.summaryQuestionDraft;
-        inputs.blocking = this.summaryBlockingDraft;
-        this.applyToolSchemaDraftToPath(path, throwOnError);
-      }
-      return true;
-    }
-
-    if (step.type === 'gui_task' && !this.isModelCollectionStep(step)) {
-      if (this.isOpenAppStep(step, path)) {
-        let appName = this.openAppNameDraft.trim();
-        step.task_description = appName.length > 0 ? '打开' + appName : '打开目标应用';
-      } else {
-        step.task_description = this.guiTaskDraft;
-      }
-    } else if (step.type === 'gui_action') {
-      if (step.action === 'screenshot') {
-        step.file_name = this.actionFileNameDraft;
-      }
-    } else if (step.type === 'tool') {
-      step.tool_name = 'vlm_qa';
-      let inputs = this.ensureToolInputs(step);
-      inputs.mode = inputs.mode || 'summary';
-      inputs.question = this.summaryQuestionDraft;
-      inputs.blocking = this.summaryBlockingDraft;
-      this.applyToolSchemaDraftToPath(path, throwOnError);
-    } else if (step.type === 'loop') {
-      if (this.loopUsesBreakCondition(step)) {
-        step.times = undefined;
-        this.assignNumberOrTextToStep(step, 'max_times', this.loopMaxTimesDraft);
-        this.writeConditionAtPath(path, 'break', this.breakLeftDraft, this.breakOperatorDraft, this.breakRightDraft);
-      } else {
-        this.assignNumberOrTextToStep(step, 'times', this.loopTimesDraft);
-        step.max_times = undefined;
-        step.break_if = undefined;
-      }
-    } else if (step.type === 'if') {
-      this.writeConditionAtPath(path, 'if', this.conditionLeftDraft, this.conditionOperatorDraft, this.conditionRightDraft);
-    }
-    return true;
+  private restoreBranches(draft: string, previous: WorkflowStep): WorkflowStep {
+    const result = ArkJSON.parse(draft) as WorkflowStep;
+    if (previous.steps !== undefined) { result.steps = previous.steps; }
+    if (previous.then_steps !== undefined) { result.then_steps = previous.then_steps; }
+    if (previous.else_steps !== undefined) { result.else_steps = previous.else_steps; }
+    return result;
   }
 
-  private assignNumberOrTextToStep(step: WorkflowStep, field: string, text: string): void {
-    let value = text.trim();
-    if (value.length === 0) {
-      if (field === 'times') {
-        step.times = undefined;
-      } else if (field === 'max_times') {
-        step.max_times = undefined;
-      }
-      return;
-    }
-    let parsed = Number(value);
-    if (field === 'times') {
-      step.times = isNaN(parsed) ? value : parsed;
-    } else if (field === 'max_times') {
-      step.max_times = isNaN(parsed) ? value : parsed;
-    }
-  }
-
-  private writeCondition(kind: string, leftText: string, operator: string, rightText: string): void {
-    this.writeConditionAtPath(this.selectedPath, kind, leftText, operator, rightText);
-  }
-
-  private writeConditionAtPath(path: string, kind: string, leftText: string, operator: string, rightText: string): void {
-    let condition = this.ensureConditionByPath(path, kind);
-    condition.left = this.parseJsonValueText(leftText);
-    condition.operator = operator.length > 0 ? operator : '==';
-    condition.right = this.parseJsonValueText(rightText);
+  // Replace only the selected node(s); the renderer edits the original JSON including unknown keys.
+  private applyNodeDrafts(): boolean {
+    const invalid = this.nodeFormError || this.summaryFormError;
+    if (invalid) { throw new Error(invalid); }
+    if (!this.selectedPath || !this.nodeDraft) { return false; }
+    const container = this.containerByPath(this.selectedPath);
+    const index = this.pathIndex(this.selectedPath);
+    if (!container || !container[index]) { return false; }
+    const changed = this.formJson(container[index]) !== this.nodeDraft;
+    const summaryChanged = this.summaryDraft.length > 0 && this.formJson(container[index + 1]) !== this.summaryDraft;
+    if (changed) { container[index] = this.restoreBranches(this.nodeDraft, container[index]); }
+    if (summaryChanged) { container[index + 1] = this.restoreBranches(this.summaryDraft, container[index + 1]); }
+    return changed || summaryChanged;
   }
 
   private makePath(parentPath: string, branch: string, index: number): string {
@@ -1587,29 +1432,18 @@ export struct TaskPage {
     return path.substring(0, pos);
   }
 
-  private persistSelectedDraftInPlace(): boolean {
-    if (this.selectedPath.length === 0) {
+  private finishNodeEdit(): boolean {
+    try {
+      if (this.applyNodeDrafts()) { this.markWorkflowChanged(); }
+      return true;
+    } catch (e) {
+      showToastSafely((e as Error).message, 2200);
       return false;
     }
-    return this.applyNodeDraftToPath(this.selectedPath, false);
   }
 
   private selectStep(path: string): void {
-    if (this.selectedPath === path) {
-      return;
-    }
-    if (this.persistSelectedDraftInPlace()) {
-      this.markWorkflowChanged();
-    }
-    this.selectedPath = path;
-    this.loadNodeDraft(path);
-  }
-
-  private focusStepForStructureAction(path: string): void {
-    if (this.selectedPath === path) {
-      return;
-    }
-    this.persistSelectedDraftInPlace();
+    if (this.selectedPath === path || !this.finishNodeEdit()) { return; }
     this.selectedPath = path;
     this.loadNodeDraft(path);
   }
@@ -1732,10 +1566,6 @@ export struct TaskPage {
     return '';
   }
 
-  private selectedPairSummaryStep(): WorkflowStep | null {
-    return this.pairSummaryStepByPath(this.selectedPath);
-  }
-
   private pairSummaryStepByPath(path: string): WorkflowStep | null {
     let container = this.containerByPath(path);
     let index = this.pathIndex(path);
@@ -1743,14 +1573,6 @@ export struct TaskPage {
       return null;
     }
     return container[index + 1];
-  }
-
-  private isSelectedShotSummaryPair(): boolean {
-    return this.isShotSummaryPairPath(this.selectedPath);
-  }
-
-  private isShotSummaryPairPath(path: string): boolean {
-    return this.pairSummaryStepByPath(path) !== null;
   }
 
   private stepGroupLength(container: WorkflowStep[], index: number): number {
@@ -1910,7 +1732,7 @@ export struct TaskPage {
       this.queueTemplateInsert(templateKey);
       return;
     }
-    this.persistSelectedDraftInPlace();
+    if (!this.finishNodeEdit()) { return; }
     let hasSelectedNode = this.selectedPath.length > 0 && this.stepByPath(this.selectedPath) !== null;
     if (!hasSelectedNode) {
       this.selectedPath = '';
@@ -1927,7 +1749,7 @@ export struct TaskPage {
       this.queueTemplateInsert(templateKey);
       return;
     }
-    this.persistSelectedDraftInPlace();
+    if (!this.finishNodeEdit()) { return; }
     let parent = this.stepByPath(parentPath);
     if (!parent) {
       return;
@@ -2030,8 +1852,7 @@ export struct TaskPage {
     if (!this.canDeleteStepAtPath(path)) {
       return;
     }
-    this.focusStepForStructureAction(path);
-    this.persistSelectedDraftInPlace();
+    if (!this.finishNodeEdit()) { return; }
     let container = this.containerByPath(path);
     let index = this.pathIndex(path);
     if (!container || index < 0 || index >= container.length) {
@@ -2057,8 +1878,7 @@ export struct TaskPage {
     if (!this.canMoveWorkflowStepAtPath(path, offset)) {
       return;
     }
-    this.focusStepForStructureAction(path);
-    this.persistSelectedDraftInPlace();
+    if (!this.finishNodeEdit()) { return; }
     let container = this.containerByPath(path);
     let index = this.pathIndex(path);
     if (!container || index < 0 || index >= container.length || offset === 0) {
@@ -2105,7 +1925,7 @@ export struct TaskPage {
       return;
     }
     path = this.workflowGroupStartPath(path);
-    this.persistSelectedDraftInPlace();
+    if (!this.finishNodeEdit()) { return; }
     let container = this.containerByPath(path);
     let index = this.pathIndex(path);
     if (!container || index < 0 || index >= container.length) {
@@ -2146,16 +1966,6 @@ export struct TaskPage {
     return this.stepByPath(this.selectedPath);
   }
 
-  private selectedStepType(): string {
-    let step = this.selectedStep();
-    return step ? step.type : '';
-  }
-
-  private selectedStepAction(): string {
-    let step = this.selectedStep();
-    return step && step.action ? step.action : '';
-  }
-
   private isOpenAppStep(step: WorkflowStep, path: string): boolean {
     if (step.type !== 'gui_task') {
       return false;
@@ -2164,50 +1974,11 @@ export struct TaskPage {
     return description.startsWith('打开');
   }
 
-  private isSelectedOpenAppStep(): boolean {
-    let step = this.selectedStep();
-    return step ? this.isOpenAppStep(step, this.selectedPath) : false;
-  }
-
   private openAppNameFromDescription(description: string): string {
     if (description.startsWith('打开')) {
       return description.substring(2);
     }
     return description;
-  }
-
-  private selectedOpenAppName(): string {
-    let step = this.selectedStep();
-    if (!step) {
-      return '';
-    }
-    return this.openAppNameFromDescription(step.task_description || '');
-  }
-
-  private updateSelectedOpenAppName(value: string): void {
-    let step = this.selectedStep();
-    if (!step) {
-      return;
-    }
-    let appName = value.trim();
-    step.task_description = appName.length > 0 ? '打开' + appName : '打开目标应用';
-    this.markWorkflowChanged();
-  }
-
-  private updateDraftStringField(field: string, value: string): void {
-    if (field === 'id') {
-      this.nodeIdDraft = value;
-    } else if (field === 'name') {
-      this.nodeNameDraft = value;
-    } else if (field === 'file_name') {
-      this.actionFileNameDraft = value;
-    } else if (field === 'task_description') {
-      this.guiTaskDraft = value;
-    } else if (field === 'tool_name') {
-      return;
-    } else {
-      this.updateSelectedStringField(field, value);
-    }
   }
 
   private workflowNameText(): string {
@@ -2230,11 +2001,12 @@ export struct TaskPage {
   }
 
   private applyWorkflowMetaDraft(): void {
-    if (!this.editorWorkflow.metadata) {
-      this.editorWorkflow.metadata = {};
-    }
-    this.editorWorkflow.metadata.name = this.workflowNameDraft;
-    this.editorWorkflow.metadata.description = this.workflowDescriptionDraft;
+    const nameChanged = this.workflowNameDraft !== this.workflowNameText();
+    const descriptionChanged = this.workflowDescriptionDraft !== this.workflowDescriptionText();
+    if (!nameChanged && !descriptionChanged) { return; }
+    if (!this.editorWorkflow.metadata) { this.editorWorkflow.metadata = {}; }
+    if (nameChanged) { this.editorWorkflow.metadata.name = this.workflowNameDraft; }
+    if (descriptionChanged) { this.editorWorkflow.metadata.description = this.workflowDescriptionDraft; }
   }
 
   private updateWorkflowName(value: string): void {
@@ -2272,323 +2044,11 @@ export struct TaskPage {
     return step.max_times !== undefined && step.times === undefined;
   }
 
-  private selectedLoopUsesBreakCondition(): boolean {
-    return this.loopUsesBreakCondition(this.selectedStep());
-  }
-
-  private selectedStringField(field: string): string {
-    let step = this.selectedStep();
-    if (!step) {
-      return '';
-    }
-    if (field === 'id') {
-      return String(step.id);
-    }
-    if (field === 'name') {
-      return step.name || '';
-    }
-    if (field === 'task_description') {
-      return step.task_description || '';
-    }
-    if (field === 'file_name') {
-      return step.file_name || '';
-    }
-    if (field === 'text') {
-      return step.text || '';
-    }
-    if (field === 'direction') {
-      return step.direction || 'up';
-    }
-    if (field === 'key') {
-      return step.key || 'BACK';
-    }
-    if (field === 'package_name') {
-      return step.package_name || '';
-    }
-    if (field === 'tool_name') {
-      return step.tool_name || 'vlm_qa';
-    }
-    if (field === 'on_error') {
-      return step.on_error || 'stop';
-    }
-    return '';
-  }
-
-  private selectedNumberField(field: string): string {
-    let step = this.selectedStep();
-    if (!step) {
-      return '';
-    }
-    let value: number | string | undefined = undefined;
-    if (field === 'x') {
-      value = step.x;
-    } else if (field === 'y') {
-      value = step.y;
-    } else if (field === 'start_x') {
-      value = step.start_x;
-    } else if (field === 'start_y') {
-      value = step.start_y;
-    } else if (field === 'end_x') {
-      value = step.end_x;
-    } else if (field === 'end_y') {
-      value = step.end_y;
-    } else if (field === 'seconds') {
-      value = step.seconds;
-    } else if (field === 'times') {
-      value = step.times;
-    } else if (field === 'max_times') {
-      value = step.max_times;
-    }
-    return value === undefined ? '' : String(value);
-  }
-
-  private updateSelectedStringField(field: string, value: string): void {
-    let step = this.selectedStep();
-    if (!step) {
-      return;
-    }
-    if (field === 'id') {
-      step.id = value;
-      let summary = this.selectedPairSummaryStep();
-      if (summary && summary.inputs) {
-        summary.inputs.image = this.shotImageVariable(step);
-      }
-    } else if (field === 'name') {
-      step.name = value;
-    } else if (field === 'task_description') {
-      step.task_description = value;
-    } else if (field === 'ready_text') {
-      step.ready_text = value;
-    } else if (field === 'route') {
-      step.route = value.length > 0 ? value.split('→') : [];
-    } else if (field === 'target_id') {
-      step.target_id = value;
-    } else if (field === 'ready_id') {
-      step.ready_id = value;
-    } else if (field === 'target_text') {
-      step.target_text = value.trim() || undefined;
-    } else if (field === 'file_name') {
-      step.file_name = value;
-    } else if (field === 'text') {
-      step.text = value;
-    } else if (field === 'direction') {
-      step.direction = value;
-    } else if (field === 'key') {
-      step.key = value;
-    } else if (field === 'package_name') {
-      step.package_name = value;
-    } else if (field === 'tool_name') {
-      step.tool_name = value;
-    } else if (field === 'on_error') {
-      step.on_error = value;
-    }
-    this.markWorkflowChanged();
-  }
-
-  private updateSelectedNumberField(field: string, value: string): void {
-    let step = this.selectedStep();
-    if (!step) {
-      return;
-    }
-    if (value.trim().length === 0) {
-      this.clearSelectedNumberField(step, field);
-      this.markWorkflowChanged();
-      return;
-    }
-    let parsed = Number(value);
-    if (isNaN(parsed)) {
-      return;
-    }
-    if (field === 'x') {
-      step.x = parsed;
-    } else if (field === 'y') {
-      step.y = parsed;
-    } else if (field === 'start_x') {
-      step.start_x = parsed;
-    } else if (field === 'start_y') {
-      step.start_y = parsed;
-    } else if (field === 'end_x') {
-      step.end_x = parsed;
-    } else if (field === 'end_y') {
-      step.end_y = parsed;
-    } else if (field === 'seconds') {
-      step.seconds = parsed;
-    } else if (field === 'times') {
-      step.times = parsed;
-    } else if (field === 'max_times') {
-      step.max_times = parsed;
-    }
-    this.markWorkflowChanged();
-  }
-
-  private clearSelectedNumberField(step: WorkflowStep, field: string): void {
-    if (field === 'x') {
-      step.x = undefined;
-    } else if (field === 'y') {
-      step.y = undefined;
-    } else if (field === 'start_x') {
-      step.start_x = undefined;
-    } else if (field === 'start_y') {
-      step.start_y = undefined;
-    } else if (field === 'end_x') {
-      step.end_x = undefined;
-    } else if (field === 'end_y') {
-      step.end_y = undefined;
-    } else if (field === 'seconds') {
-      step.seconds = undefined;
-    } else if (field === 'times') {
-      step.times = undefined;
-    } else if (field === 'max_times') {
-      step.max_times = undefined;
-    }
-  }
-
-  private updateSelectedAction(value: string): void {
-    let step = this.selectedStep();
-    if (!step) {
-      return;
-    }
-    step.action = value;
-    if (value === 'screenshot' && !step.file_name) {
-      step.file_name = 'screen_' + String(step.id) + '.jpg';
-    }
-    if (value === 'sleep' && step.seconds === undefined) {
-      step.seconds = 1;
-    }
-    if (value === 'keyevent' && !step.key) {
-      step.key = 'BACK';
-    }
-    if (value === 'swipe' && !step.direction) {
-      step.direction = 'up';
-    }
-    this.markWorkflowChanged();
-  }
-
-  private ensureToolInputs(step: WorkflowStep): WorkflowToolInputs {
-    if (!step.inputs) {
-      step.inputs = {};
-    }
-    return step.inputs;
-  }
-
-  private selectedToolInput(field: string): string {
-    let step = this.selectedToolTargetStep();
-    if (!step || !step.inputs) {
-      return field === 'mode' ? 'summary' : '';
-    }
-    if (field === 'mode') {
-      return step.inputs.mode || 'summary';
-    }
-    if (field === 'image') {
-      return step.inputs.image || '';
-    }
-    if (field === 'question') {
-      return step.inputs.question || '';
-    }
-    return '';
-  }
-
-  private updateSelectedToolInput(field: string, value: string): void {
-    let step = this.selectedToolTargetStep();
-    if (!step) {
-      return;
-    }
-    let inputs = this.ensureToolInputs(step);
-    if (field === 'mode') {
-      inputs.mode = value;
-    } else if (field === 'image') {
-      inputs.image = value;
-    } else if (field === 'question') {
-      inputs.question = value;
-    }
-    this.markWorkflowChanged();
-  }
-
-  private updateSelectedToolBlocking(value: boolean): void {
-    let step = this.selectedToolTargetStep();
-    if (!step) {
-      return;
-    }
-    let inputs = this.ensureToolInputs(step);
-    inputs.blocking = value;
-    this.markWorkflowChanged();
-  }
-
-  private selectedToolBlocking(): boolean {
-    let step = this.selectedToolTargetStep();
-    if (!step || !step.inputs) {
-      return false;
-    }
-    return step.inputs.blocking === true;
-  }
-
-  private syncToolSchemaDraft(): void {
-    let step = this.selectedToolTargetStep();
-    if (step && step.type === 'tool' && step.inputs && step.inputs.json_schema) {
-      this.toolSchemaText = ArkJSON.stringify(step.inputs.json_schema, null, 2);
-    } else {
-      this.toolSchemaText = '';
-    }
-  }
-
-  private applySelectedToolSchemaDraft(throwOnError: boolean): void {
-    this.applyToolSchemaDraftToPath(this.selectedPath, throwOnError);
-  }
-
-  private applyToolSchemaDraftToPath(path: string, throwOnError: boolean): void {
-    let step = this.toolTargetStepByPath(path);
-    if (!step || step.type !== 'tool') {
-      return;
-    }
-    let inputs = this.ensureToolInputs(step);
-    let text = this.toolSchemaText.trim();
-    if (text.length === 0) {
-      inputs.json_schema = undefined;
-      return;
-    }
-    try {
-      inputs.json_schema = ArkJSON.parse(text) as Object;
-    } catch (e) {
-      if (throwOnError) {
-        let err = e as Error;
-        throw new Error('JSON Schema 格式错误：' + err.message);
-      }
-    }
-  }
-
-  private selectedToolTargetStep(): WorkflowStep | null {
-    return this.toolTargetStepByPath(this.selectedPath);
-  }
-
-  private toolTargetStepByPath(path: string): WorkflowStep | null {
-    let pairSummary = this.pairSummaryStepByPath(path);
-    if (pairSummary) {
-      return pairSummary;
-    }
-    let step = this.stepByPath(path);
-    if (step && step.type === 'tool') {
-      return step;
-    }
-    return null;
-  }
-
   private summaryQuestion(step: WorkflowStep): string {
     if (step.inputs && step.inputs.question) {
       return step.inputs.question;
     }
     return '请总结当前截图';
-  }
-
-  private parseJsonValueText(value: string): WorkflowJsonValue {
-    let text = value.trim();
-    if (text.length === 0) {
-      return '';
-    }
-    try {
-      return ArkJSON.parse(text) as WorkflowJsonValue;
-    } catch (e) {
-      return value;
-    }
   }
 
   private valueText(value: WorkflowJsonValue | undefined): string {
@@ -2599,76 +2059,6 @@ export struct TaskPage {
       return value;
     }
     return ArkJSON.stringify(value);
-  }
-
-  private selectedConditionObject(kind: string): WorkflowCondition {
-    return this.conditionObjectByPath(this.selectedPath, kind);
-  }
-
-  private conditionObjectByPath(path: string, kind: string): WorkflowCondition {
-    let step = this.stepByPath(path);
-    if (!step) {
-      return {};
-    }
-    if (kind === 'break') {
-      return step.break_if ? step.break_if : {};
-    }
-    let condition = step.condition;
-    if (condition === undefined || condition === null) {
-      return {};
-    }
-    if (typeof condition === 'object') {
-      return condition as WorkflowCondition;
-    }
-    return {
-      left: condition as WorkflowJsonValue,
-      operator: '==',
-      right: true
-    };
-  }
-
-  private ensureSelectedCondition(kind: string): WorkflowCondition {
-    return this.ensureConditionByPath(this.selectedPath, kind);
-  }
-
-  private ensureConditionByPath(path: string, kind: string): WorkflowCondition {
-    let step = this.stepByPath(path);
-    if (!step) {
-      return {};
-    }
-    if (kind === 'break') {
-      if (!step.break_if) {
-        step.break_if = {};
-      }
-      return step.break_if;
-    }
-    if (typeof step.condition !== 'object' || step.condition === null) {
-      step.condition = {};
-    }
-    return step.condition as WorkflowCondition;
-  }
-
-  private selectedConditionValue(kind: string, field: string): string {
-    let condition = this.selectedConditionObject(kind);
-    if (field === 'left') {
-      return this.valueText(condition.left);
-    }
-    if (field === 'right') {
-      return this.valueText(condition.right);
-    }
-    return condition.operator || '==';
-  }
-
-  private updateSelectedCondition(kind: string, field: string, value: string): void {
-    let condition = this.ensureSelectedCondition(kind);
-    if (field === 'left') {
-      condition.left = this.parseJsonValueText(value);
-    } else if (field === 'right') {
-      condition.right = this.parseJsonValueText(value);
-    } else {
-      condition.operator = value;
-    }
-    this.markWorkflowChanged();
   }
 
   private nodeLabel(step: WorkflowStep, path: string): string {
@@ -2722,13 +2112,8 @@ export struct TaskPage {
     return step.type;
   }
 
-  private collectionAppName(pkg: string): string {
-    let app = this.collectionApps.find((item: CollectionAppChoice) => item.packageName === pkg);
-    return app?.label || pkg;
-  }
-
   private nodeSummary(step: WorkflowStep, path: string): string {
-    if (step.action === 'collection_open_app') { return this.collectionAppName(step.package_name || '') || '选择应用'; }
+    if (step.action === 'collection_open_app') { return step.package_name || '选择应用'; }
     if (step.type === 'gui_task' && step.action === 'collection_model_read') { return step.task_description || '填写采集提示词'; }
     if (step.type === 'android_accessibility') {
       if (step.action === 'collection_preview') { return '将采集结果写入本机记录'; }
@@ -2826,20 +2211,6 @@ export struct TaskPage {
     return '#FFF3E2';
   }
 
-  @Builder SegmentButton(label: string, value: string, activeValue: string, color: string, onTap: () => void) {
-    Text(label)
-      .fontSize(11)
-      .fontWeight(activeValue === value ? FontWeight.Bold : FontWeight.Regular)
-      .fontColor(AppTheme.text(activeValue === value ? Color.White : color))
-      .height(30)
-      .padding({ left: 10, right: 10 })
-      .textAlign(TextAlign.Center)
-      .backgroundColor(AppTheme.background(activeValue === value ? color : '#F2F5FA'))
-      .borderRadius(8)
-      .margin({ right: 8, bottom: 8 })
-      .onClick(onTap)
-  }
-
   @Builder FieldLabel(text: string) {
     Text(text)
       .fontSize(11)
@@ -2854,65 +2225,6 @@ export struct TaskPage {
       .fontColor(AppTheme.text('#6F7584'))
       .width('100%')
       .margin({ top: 10, bottom: 6 })
-  }
-
-  @Builder TextField(label: string, placeholder: string, value: string, field: string) {
-    Column() {
-      this.FieldLabel(label)
-      TextInput({ placeholder: placeholder, text: value })
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .height(38)
-        .fontSize(12)
-        .fontColor(AppTheme.text('#1E2633'))
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding({ left: 10, right: 10 })
-        .onChange((val: string) => {
-          this.updateDraftStringField(field, val);
-        })
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .margin({ top: 10 })
-  }
-
-  @Builder ReadOnlyField(label: string, value: string) {
-    Column() {
-      this.FieldLabel(label)
-      Text(value)
-        .height(38)
-        .fontSize(12)
-        .fontColor(AppTheme.text('#1E2633'))
-        .width('100%')
-        .padding({ left: 10, right: 10 })
-        .textAlign(TextAlign.Start)
-        .backgroundColor(AppTheme.background('#F6F8FC'))
-        .borderRadius(8)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .margin({ top: 10 })
-  }
-
-  @Builder NumberField(label: string, placeholder: string, value: string, field: string) {
-    Column() {
-      this.FieldLabel(label)
-      TextInput({ placeholder: placeholder, text: value })
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .height(38)
-        .fontSize(12)
-        .fontColor(AppTheme.text('#1E2633'))
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding({ left: 10, right: 10 })
-        .onChange((val: string) => {
-          this.updateSelectedNumberField(field, val);
-        })
-    }
-    .layoutWeight(1)
-    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder WorkflowMetaPanel() {
@@ -3317,11 +2629,11 @@ export struct TaskPage {
           .fontColor(AppTheme.text('#4E5666'))
           .borderRadius(8)
           .onClick(() => {
-            this.selectedPath = '';
-            this.toolSchemaText = '';
+            this.selectStep('');
           })
       }
       .width('100%')
+      .onAreaChange((_old: Area, area: Area): void => { this.graphViewportWidth = Number(area.width); })
       .margin({ bottom: 12 })
       if (!this.flowCanvasMounted) {
         Blank()
@@ -3399,24 +2711,6 @@ export struct TaskPage {
       }
       .width('100%')
       if (this.selectedPath.length > 0 && this.selectedStep()) {
-        this.ReadOnlyField('节点 ID', this.nodeIdDraft)
-        this.TextField('显示名称', '可选', this.nodeNameDraft, 'name')
-        Row() {
-          Text('失败策略')
-            .fontSize(11)
-            .fontColor(AppTheme.text('#6F7584'))
-            .margin({ right: 10, bottom: 8 })
-          this.SegmentButton('停止', 'stop', this.nodeOnErrorDraft, '#B42318', () => {
-            this.nodeOnErrorDraft = 'stop';
-          })
-          if (this.selectedStepType() !== 'android_accessibility' && !this.isModelCollectionStep(this.selectedStep())) {
-            this.SegmentButton('继续', 'continue', this.nodeOnErrorDraft, '#148F73', () => {
-              this.nodeOnErrorDraft = 'continue';
-            })
-          }
-        }
-        .width('100%')
-        .margin({ top: 10 })
         Column() {
           this.FieldLabel('在当前节点后添加')
           Scroll() {
@@ -3440,549 +2734,43 @@ export struct TaskPage {
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .margin({ top: 8 })
-        if (this.isSelectedShotSummaryPair()) {
-          this.ShotSummaryEditor()
+        if (this.formsReady) {
+          if (this.summaryDraft) { this.FieldLabelTop('截图') }
+          if (WorkflowFormCatalog.fieldsFor(this.selectedStep()!.type).length > 0) {
+            WorkflowNodeForm({
+              bindingKey: String(this.formSession) + '/node',
+              schemaType: this.selectedStep()!.type,
+              nodeJson: this.nodeDraft,
+              onNodeChange: (json: string): void => { this.nodeDraft = json; },
+              onValidityChange: (message: string): void => { this.nodeFormError = message; }
+            })
+          } else {
+            Text('此节点的配置可在 JSON 模式中编辑。').fontSize(12)
+          }
+          if (this.summaryDraft) {
+            this.FieldLabelTop('截图摘要')
+            WorkflowNodeForm({
+              bindingKey: String(this.formSession) + '/summary',
+              schemaType: 'tool',
+              nodeJson: this.summaryDraft,
+              onNodeChange: (json: string): void => { this.summaryDraft = json; },
+              onValidityChange: (message: string): void => { this.summaryFormError = message; }
+            })
+          }
+        } else if (this.formLoadError) {
+          Text(this.formLoadError).fontSize(12).fontColor($r('app.color.ui_accent_red'))
+          Button('重新读取').onClick(() => { this.loadFormDefinitions(); })
         } else {
-          if (this.selectedStepType() === 'gui_task' && !this.isModelCollectionStep(this.selectedStep())) {
-            this.GuiTaskEditor()
-          }
-          if (this.selectedStepType() === 'gui_action') {
-            this.GuiActionEditor()
-          }
-          if (this.selectedStepType() === 'android_accessibility' || this.isModelCollectionStep(this.selectedStep())) {
-            this.CollectionActionEditor()
-          }
-          if (this.selectedStepType() === 'tool') {
-            this.ToolEditor()
-          }
-          if (this.selectedStepType() === 'if') {
-            this.ConditionEditor('if', '判断条件')
-          }
-          if (this.selectedStepType() === 'loop') {
-            this.LoopEditor()
-          }
+          Text('正在读取节点配置…').fontSize(12)
         }
       }
     }
     .width('100%')
+    // The canvas can pan to nested branches; the property form still fits a phone viewport.
+    // The ID column and gap use 42vp; the selected card reserves 15vp at each edge.
+    .constraintSize({ maxWidth: this.graphViewportWidth > 72 ? this.graphViewportWidth - 72 : '100%' })
+    .alignSelf(ItemAlign.Start)
     .margin({ top: 12 })
-  }
-
-  private isModelCollectionStep(step: WorkflowStep | null): boolean {
-    return step !== null && step.type === 'gui_task' &&
-      (step.action === 'collection_open_app' || step.action === 'collection_model_read');
-  }
-
-  private updateWeiboItemLimit(limit: number): void {
-    let step = this.selectedStep();
-    if (step && step.type === 'android_accessibility' && step.action === 'weibo_read_hot') {
-      step.item_limit = limit;
-      this.markWorkflowChanged();
-    }
-  }
-
-  private async chooseCollectionApp(): Promise<void> {
-    let node = this.selectedStep();
-    try {
-      let raw = await Bridge.createBridge('ClawMatePlatform').callMethod('guiCollectionApps') as string;
-      let apps = ArkJSON.parse(raw) as CollectionAppChoice[];
-      if (!this.editorOpen || this.selectedStep() !== node) { return; }
-      if (apps.length === 0) { showToastSafely('找不到可选择的应用', 2000); return; }
-      this.collectionApps = apps;
-    } catch (error) {
-      showToastSafely('无法读取已安装应用，请返回任务页重试', 2200);
-    }
-  }
-
-  private updateCollectionPages(pages: number): void {
-    let step = this.selectedStep();
-    if (step && (step.action === 'collection_read_pages' || step.action === 'collection_model_read')) {
-      step.page_limit = pages;
-      this.collectionPageLimit = pages;
-      this.markWorkflowChanged();
-    }
-  }
-
-  @Builder CollectionActionEditor() {
-    Column({ space: 8 }) {
-      if (this.selectedStepAction() === 'collection_open_app') {
-        this.FieldLabel('应用名称')
-        if (this.collectionApps.length > 0) {
-          Select(this.collectionApps.map((app: CollectionAppChoice): SelectOption =>
-            ({ value: app.label + ' · ' + app.packageName })))
-            .value(this.collectionAppName(this.selectedStep()?.package_name || '') || '选择已安装的应用')
-            .onSelect((index: number) => {
-              if (this.collectionApps[index] !== undefined && this.selectedStepAction() === 'collection_open_app') {
-                this.updateSelectedStringField('package_name', this.collectionApps[index].packageName);
-              }
-            })
-        } else {
-          Button(this.selectedStep()?.package_name || '加载已安装的应用').fontSize(12)
-            .onClick(() => { this.chooseCollectionApp(); })
-        }
-        this.CollectionOptionsToggle()
-        if (this.expandedCollectionPath === this.selectedPath) {
-          this.FieldLabel('入口路径')
-          if (this.selectedStep()?.route !== undefined) {
-            TextInput({ placeholder: '我的→订单', text: this.selectedStep()?.route?.join('→') || '' })
-              .backgroundColor(AppTheme.inputBackground())
-              .onChange((value: string) => { this.updateSelectedStringField('route', value); })
-          } else {
-            TextInput({ placeholder: '例如 我的 → 订单', text: this.selectedStep()?.task_description || '' })
-              .maxLength(180).backgroundColor(AppTheme.inputBackground())
-              .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
-          }
-          this.CollectionReadyFields()
-        }
-      } else if (this.selectedStepAction() === 'collection_navigate') {
-        this.FieldLabel('入口文字')
-        TextInput({ placeholder: '例如 我的订单', text: this.selectedStep()?.target_text || '' })
-          .backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('target_text', value); })
-        this.CollectionOptionsToggle()
-        if (this.expandedCollectionPath === this.selectedPath) {
-          this.FieldLabel('入口控件 ID')
-          TextInput({ text: this.selectedStep()?.target_id || '' }).backgroundColor(AppTheme.inputBackground())
-            .onChange((value: string) => { this.updateSelectedStringField('target_id', value); })
-          this.CollectionReadyFields()
-        }
-      } else if (this.selectedStepAction() === 'collection_model_read' || this.selectedStepAction() === 'collection_read_pages') {
-        if (this.selectedStepAction() === 'collection_model_read') {
-          this.FieldLabel('GUI 任务描述')
-          TextArea({ placeholder: '例如：逐页提取可见笔记标题，读够 5 条就结束', text: this.selectedStep()?.task_description || '' })
-            .fontColor($r('app.color.ui_text_primary')).backgroundColor(AppTheme.inputBackground())
-            .width('100%').height(108).maxLength(1000).borderRadius(8).padding(10)
-            .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
-          Text('工作流负责定位与翻页。此节点按提示词读取图片，确认预览后保存。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
-        }
-        this.FieldLabel('最多读取页数')
-        Row({ space: 6 }) {
-          Text('1').fontSize(11)
-            .fontWeight(this.collectionPageLimit === 1 ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionPageLimit === 1 ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionPageLimit === 1 ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.updateCollectionPages(1); })
-          Text('2').fontSize(11)
-            .fontWeight(this.collectionPageLimit === 2 ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionPageLimit === 2 ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionPageLimit === 2 ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.updateCollectionPages(2); })
-          Text('3').fontSize(11)
-            .fontWeight(this.collectionPageLimit === 3 ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionPageLimit === 3 ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionPageLimit === 3 ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.updateCollectionPages(3); })
-          if (this.selectedStepAction() === 'collection_read_pages' && this.editorWorkflow.steps.length > 0 &&
-            this.editorWorkflow.steps[0].package_name === 'me.ele') {
-          Text('5').fontSize(11)
-            .fontWeight(this.collectionPageLimit === 5 ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionPageLimit === 5 ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionPageLimit === 5 ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.updateCollectionPages(5); })
-          Text('7').fontSize(11)
-            .fontWeight(this.collectionPageLimit === 7 ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionPageLimit === 7 ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionPageLimit === 7 ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.updateCollectionPages(7); })
-          }
-        }
-        if (this.collectionPageLimit > 1) {
-          this.FieldLabel('翻页方向')
-          Row({ space: 6 }) {
-          Text('向下').fontSize(11)
-            .fontWeight(this.collectionDirection === 'down' ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionDirection === 'down' ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionDirection === 'down' ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.collectionDirection = 'down'; this.updateSelectedStringField('direction', 'down'); })
-          Text('向上').fontSize(11)
-            .fontWeight(this.collectionDirection === 'up' ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(AppTheme.text(this.collectionDirection === 'up' ? Color.White : '#148F73'))
-            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.background(this.collectionDirection === 'up' ? '#148F73' : '#F2F5FA'))
-            .borderRadius(8).margin({ right: 8, bottom: 8 }).onClick(() => { this.collectionDirection = 'up'; this.updateSelectedStringField('direction', 'up'); })
-          }
-        }
-      } else if (this.selectedStepAction() === 'collection_preview') {
-        Text('确认预览后保存到本机采集记录。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
-      } else if (this.selectedStepAction() === 'xhs_public_notes') {
-        this.FieldLabel('公开搜索关键词')
-        TextInput({ placeholder: '例如 上海城市漫步', text: this.selectedStep()?.text || '' })
-          .maxLength(40).backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('text', value); })
-        this.FieldLabel('公开搜索结果分类')
-        TextInput({ placeholder: '全部', text: this.selectedStep()?.target_text || '' })
-          .maxLength(40).backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('target_text', value); })
-        this.FieldLabel('采集提示词')
-        TextArea({ placeholder: '例如 采集两页公开笔记摘录，然后预览', text: this.selectedStep()?.task_description || '' })
-          .maxLength(300).height(96).backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })
-        Text('默认流程自动读取两页。分类名称变化时，确认后由手机助手选择入口。自定义提示词由 Decider 选择操作。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
-      } else if (this.selectedStepAction() === 'weibo_select_hot') {
-        this.FieldLabel('主榜入口名称')
-        TextInput({ placeholder: '热搜', text: this.selectedStep()?.target_text || '' })
-          .maxLength(40).backgroundColor(AppTheme.inputBackground())
-          .onChange((value: string) => { this.updateSelectedStringField('target_text', value); })
-      } else if (this.selectedStepAction() === 'weibo_read_hot') {
-        this.FieldLabel('读取范围')
-        this.SegmentButton('整榜', '0', String(this.selectedStep()?.item_limit ?? 0), '#148F73',
-          () => { this.updateWeiboItemLimit(0); })
-        Row({ space: 6 }) {
-          ForEach([1, 2, 3, 4, 5], (limit: number) => {
-            this.SegmentButton(String(limit), String(limit), String(this.selectedStep()?.item_limit ?? 0),
-              '#148F73', () => { this.updateWeiboItemLimit(limit); })
-          }, (limit: number) => String(limit))
-        }
-        Text('整榜会自动翻页。保存标题、采集日期、可核对的名次和热度。').fontSize(11).fontColor(AppTheme.text('#6F7584'))
-      } else {
-        Text(this.nodeSummary(this.selectedStep()!, this.selectedPath)).fontSize(11).fontColor(AppTheme.text('#6F7584'))
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder CollectionOptionsToggle() {
-    Button(this.expandedCollectionPath === this.selectedPath ? '收起安卓参数' : '展开安卓参数').fontSize(12)
-      .onClick(() => {
-        this.expandedCollectionPath = this.expandedCollectionPath === this.selectedPath ? '' : this.selectedPath;
-      })
-  }
-
-  @Builder CollectionReadyFields() {
-    this.FieldLabel('到达页面的标志文字')
-    TextInput({ placeholder: '例如 订单明细', text: this.selectedStep()?.ready_text || '' })
-      .backgroundColor(AppTheme.inputBackground())
-      .onChange((value: string) => { this.updateSelectedStringField('ready_text', value); })
-    this.FieldLabel('到达页面的控件 ID')
-    TextInput({ text: this.selectedStep()?.ready_id || '' }).backgroundColor(AppTheme.inputBackground())
-      .onChange((value: string) => { this.updateSelectedStringField('ready_id', value); })
-  }
-
-  @Builder GuiTaskEditor() {
-    Column() {
-      if (this.isSelectedOpenAppStep()) {
-        this.FieldLabel('应用名称')
-        TextInput({ placeholder: '例如：支付宝 / 微信 / 哔哩哔哩', text: this.openAppNameDraft })
-          .fontColor($r('app.color.ui_text_primary'))
-          .placeholderColor($r('app.color.ui_text_placeholder'))
-          .caretColor($r('app.color.ui_accent_blue'))
-          .height(40)
-          .fontSize(12)
-          .backgroundColor(AppTheme.inputBackground())
-          .borderRadius(8)
-          .padding({ left: 10, right: 10 })
-          .onChange((val: string) => { this.openAppNameDraft = val; })
-      } else {
-        this.FieldLabel('GUI 任务描述')
-        TextArea({ placeholder: '例如：进入我的订单页并查看当前列表', text: this.guiTaskDraft })
-          .fontColor($r('app.color.ui_text_primary'))
-          .placeholderColor($r('app.color.ui_text_placeholder'))
-          .caretColor($r('app.color.ui_accent_blue'))
-          .width('100%')
-          .height(96)
-          .fontSize(12)
-          .backgroundColor(AppTheme.inputBackground())
-          .borderRadius(8)
-          .padding(10)
-          .onChange((val: string) => {
-            this.guiTaskDraft = val;
-          })
-      }
-    }
-    .width('100%')
-  }
-
-  @Builder ShotSummaryEditor() {
-    Column() {
-      this.TextField('截图文件名', 'screen.jpg', this.actionFileNameDraft, 'file_name')
-      Column() {
-        this.FieldLabel('Summary 内容')
-        TextArea({ placeholder: '请总结当前截图内容', text: this.summaryQuestionDraft })
-          .fontColor($r('app.color.ui_text_primary'))
-          .placeholderColor($r('app.color.ui_text_placeholder'))
-          .caretColor($r('app.color.ui_accent_blue'))
-          .width('100%')
-          .height(110)
-          .fontSize(12)
-          .backgroundColor(AppTheme.inputBackground())
-          .borderRadius(8)
-          .padding(10)
-          .onChange((val: string) => { this.summaryQuestionDraft = val; })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .margin({ top: 10 })
-      Row() {
-        Text('阻塞执行')
-          .fontSize(12)
-          .fontColor(AppTheme.text('#4E5666'))
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.summaryBlockingDraft })
-          .selectedColor(AppTheme.background('#148F73'))
-          .width(44)
-          .height(26)
-          .onChange((value: boolean) => { this.summaryBlockingDraft = value; })
-      }
-      .width('100%')
-      .margin({ top: 10 })
-      this.FieldLabelTop('结构化输出 Schema')
-      TextArea({ placeholder: '{"summary":{"type":"string","description":"..."}}', text: this.toolSchemaText })
-        .fontColor($r('app.color.ui_text_primary'))
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .width('100%')
-        .height(96)
-        .fontSize(11)
-        .fontFamily('monospace')
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding(10)
-        .onChange((val: string) => { this.toolSchemaText = val; })
-    }
-    .width('100%')
-  }
-
-  @Builder GuiActionEditor() {
-    Column() {
-      this.FieldLabel('动作类型')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(ACTION_OPTIONS, (option: SegmentOption) => {
-          this.SegmentButton(option.label, option.value, this.selectedStepAction(), '#C76800', () => {
-            this.updateSelectedAction(option.value);
-          })
-        }, (option: SegmentOption) => option.value)
-      }
-      .width('100%')
-      if (this.selectedStepAction() === 'screenshot') {
-        this.TextField('文件名', 'screen.jpg', this.selectedStringField('file_name'), 'file_name')
-      }
-      if (this.selectedStepAction() === 'click') {
-        Row() {
-          this.NumberField('X 坐标', '540', this.selectedNumberField('x'), 'x')
-          Column().width(10)
-          this.NumberField('Y 坐标', '1200', this.selectedNumberField('y'), 'y')
-        }.width('100%').margin({ top: 10 })
-      }
-      if (this.selectedStepAction() === 'input') {
-        this.TextField('输入文本', '需要输入的内容', this.selectedStringField('text'), 'text')
-      }
-      if (this.selectedStepAction() === 'swipe_with_coords') {
-        Row() {
-          this.NumberField('起点 X', '540', this.selectedNumberField('start_x'), 'start_x')
-          Column().width(8)
-          this.NumberField('起点 Y', '1700', this.selectedNumberField('start_y'), 'start_y')
-        }.width('100%').margin({ top: 10 })
-        Row() {
-          this.NumberField('终点 X', '540', this.selectedNumberField('end_x'), 'end_x')
-          Column().width(8)
-          this.NumberField('终点 Y', '650', this.selectedNumberField('end_y'), 'end_y')
-        }.width('100%').margin({ top: 10 })
-      }
-      if (this.selectedStepAction() === 'swipe') {
-        this.FieldLabelTop('方向')
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(SWIPE_OPTIONS, (option: SegmentOption) => {
-            this.SegmentButton(option.label, option.value, this.selectedStringField('direction'), '#C76800', () => {
-              this.updateSelectedStringField('direction', option.value);
-            })
-          }, (option: SegmentOption) => option.value)
-        }.width('100%')
-      }
-      if (this.selectedStepAction() === 'keyevent') {
-        this.FieldLabelTop('按键')
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(KEY_OPTIONS, (option: SegmentOption) => {
-            this.SegmentButton(option.label, option.value, this.selectedStringField('key'), '#C76800', () => {
-              this.updateSelectedStringField('key', option.value);
-            })
-          }, (option: SegmentOption) => option.value)
-        }.width('100%')
-        this.TextField('自定义 Key', 'BACK / HOME / ENTER / 2054', this.selectedStringField('key'), 'key')
-      }
-      if (this.selectedStepAction() === 'sleep') {
-        Row() {
-          this.NumberField('等待秒数', '1', this.selectedNumberField('seconds'), 'seconds')
-        }.width('100%').margin({ top: 10 })
-      }
-      if (this.selectedStepAction() === 'app_start' || this.selectedStepAction() === 'app_stop') {
-        this.TextField('包名', 'com.example.app', this.selectedStringField('package_name'), 'package_name')
-      }
-    }
-    .width('100%')
-  }
-
-  @Builder ToolEditor() {
-    Column() {
-      this.TextField('工具名', 'vlm_qa', this.selectedStringField('tool_name'), 'tool_name')
-      this.FieldLabelTop('模式')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        this.SegmentButton('Summary', 'summary', this.selectedToolInput('mode'), '#148F73', () => {
-          this.updateSelectedToolInput('mode', 'summary');
-        })
-        this.SegmentButton('问答', 'answer', this.selectedToolInput('mode'), '#148F73', () => {
-          this.updateSelectedToolInput('mode', 'answer');
-        })
-      }.width('100%')
-      Column() {
-        this.FieldLabel('图片变量')
-        TextInput({ placeholder: '${steps.3.output.image_b64}', text: this.selectedToolInput('image') })
-          .fontColor($r('app.color.ui_text_primary'))
-          .placeholderColor($r('app.color.ui_text_placeholder'))
-          .caretColor($r('app.color.ui_accent_blue'))
-          .height(38)
-          .fontSize(12)
-          .fontFamily('monospace')
-          .backgroundColor(AppTheme.inputBackground())
-          .borderRadius(8)
-          .padding({ left: 10, right: 10 })
-          .onChange((val: string) => { this.updateSelectedToolInput('image', val); })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .margin({ top: 10 })
-      this.FieldLabelTop('Summary 提示词')
-      TextArea({ placeholder: '请总结当前截图内容', text: this.summaryQuestionDraft })
-        .fontColor($r('app.color.ui_text_primary'))
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .width('100%')
-        .height(96)
-        .fontSize(12)
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding(10)
-        .onChange((val: string) => { this.summaryQuestionDraft = val; })
-      Row() {
-        Text('阻塞执行')
-          .fontSize(12)
-          .fontColor(AppTheme.text('#4E5666'))
-          .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.summaryBlockingDraft })
-          .selectedColor(AppTheme.background('#148F73'))
-          .width(44)
-          .height(26)
-          .onChange((value: boolean) => { this.summaryBlockingDraft = value; })
-      }
-      .width('100%')
-      .margin({ top: 10 })
-      this.FieldLabelTop('结构化输出 Schema')
-      TextArea({ placeholder: '{"summary":{"type":"string","description":"..."}}', text: this.toolSchemaText })
-        .fontColor($r('app.color.ui_text_primary'))
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .width('100%')
-        .height(96)
-        .fontSize(11)
-        .fontFamily('monospace')
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding(10)
-        .onChange((val: string) => { this.toolSchemaText = val; })
-    }
-    .width('100%')
-  }
-
-  @Builder ConditionEditor(kind: string, label: string) {
-    Column() {
-      this.FieldLabel(label)
-      TextInput({ placeholder: '${steps.2.output.response}', text: kind === 'break' ? this.breakLeftDraft : this.conditionLeftDraft })
-        .fontColor($r('app.color.ui_text_primary'))
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .height(38)
-        .fontSize(12)
-        .fontFamily('monospace')
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding({ left: 10, right: 10 })
-        .onChange((val: string) => {
-          if (kind === 'break') {
-            this.breakLeftDraft = val;
-          } else {
-            this.conditionLeftDraft = val;
-          }
-        })
-      this.FieldLabelTop('比较方式')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(CONDITION_OPTIONS, (option: SegmentOption) => {
-          this.SegmentButton(option.label, option.value, kind === 'break' ? this.breakOperatorDraft : this.conditionOperatorDraft, '#7C4DFF', () => {
-            if (kind === 'break') {
-              this.breakOperatorDraft = option.value;
-            } else {
-              this.conditionOperatorDraft = option.value;
-            }
-          })
-        }, (option: SegmentOption) => option.value)
-      }.width('100%')
-      this.FieldLabelTop('右侧值')
-      TextInput({ placeholder: 'true / 3 / 关键词', text: kind === 'break' ? this.breakRightDraft : this.conditionRightDraft })
-        .fontColor($r('app.color.ui_text_primary'))
-        .placeholderColor($r('app.color.ui_text_placeholder'))
-        .caretColor($r('app.color.ui_accent_blue'))
-        .height(38)
-        .fontSize(12)
-        .fontFamily('monospace')
-        .backgroundColor(AppTheme.inputBackground())
-        .borderRadius(8)
-        .padding({ left: 10, right: 10 })
-        .onChange((val: string) => {
-          if (kind === 'break') {
-            this.breakRightDraft = val;
-          } else {
-            this.conditionRightDraft = val;
-          }
-        })
-    }
-    .width('100%')
-  }
-
-  @Builder LoopEditor() {
-    Column() {
-      if (this.selectedLoopUsesBreakCondition()) {
-        Column() {
-          this.FieldLabel('最多次数')
-          TextInput({ placeholder: '10', text: this.loopMaxTimesDraft })
-            .fontColor($r('app.color.ui_text_primary'))
-            .placeholderColor($r('app.color.ui_text_placeholder'))
-            .caretColor($r('app.color.ui_accent_blue'))
-            .height(38)
-            .fontSize(12)
-            .backgroundColor(AppTheme.inputBackground())
-            .borderRadius(8)
-            .padding({ left: 10, right: 10 })
-            .onChange((val: string) => { this.loopMaxTimesDraft = val; })
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .margin({ top: 10 })
-        this.ConditionEditor('break', '退出条件')
-      } else {
-        Column() {
-          this.FieldLabel('固定次数')
-          TextInput({ placeholder: '3', text: this.loopTimesDraft })
-            .fontColor($r('app.color.ui_text_primary'))
-            .placeholderColor($r('app.color.ui_text_placeholder'))
-            .caretColor($r('app.color.ui_accent_blue'))
-            .height(38)
-            .fontSize(12)
-            .backgroundColor(AppTheme.inputBackground())
-            .borderRadius(8)
-            .padding({ left: 10, right: 10 })
-            .onChange((val: string) => { this.loopTimesDraft = val; })
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .margin({ top: 10 })
-      }
-    }
-    .width('100%')
   }
 
   @Builder GraphEditorPanel() {
@@ -4061,7 +2849,7 @@ export struct TaskPage {
           this.JsonEditorPanel()
         }
         Row() {
-          Button('保存 Workflow')
+          Button(this.editorSaving ? '正在核实配置…' : '保存 Workflow')
             .height(42)
             .layoutWeight(1)
             .fontSize(13)
@@ -4072,6 +2860,7 @@ export struct TaskPage {
         .width('100%')
         .margin({ top: 14 })
       }
+      .enabled(!this.editorSaving)
       .width('92%')
       .padding(16)
       .backgroundColor(AppTheme.background('#F4F7FB'))

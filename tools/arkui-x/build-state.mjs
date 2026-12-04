@@ -25,11 +25,12 @@ function roots(repo) {
 }
 function inputs(repo) {
   const files = [
-    'tools/arkui-x/bootstrap.mjs', 'tools/arkui-x/prepare.mjs', 'tools/arkui-x/build-state.mjs',
+    'tools/arkui-x/bootstrap.mjs', 'tools/arkui-x/prepare.mjs', 'tools/arkui-x/build-state.mjs', 'tools/arkui-x/workflow-form-index.mjs',
     'tools/arkui-x/package-android.py', 'scripts/build-shared.ps1', 'scripts/build-shared.sh',
     'tools/arkui-x/locks/upstream-lock.json', 'tools/arkui-x/locks/resource-lock.json',
     'tools/arkui-x/locks/ui-upstream-lock.json', 'tools/arkui-x/locks/toolchain-lock.json',
-    'entry/build-profile.json5', 'entry/hvigorfile.ts', 'entry/oh-package.json5'
+    'entry/build-profile.json5', 'entry/hvigorfile.ts', 'entry/oh-package.json5',
+    'android-capabilities/src/main/resources/workflows/node_forms.json'
   ].map(name => path.join(repo, name));
   for (const directory of ['AppScope', 'entry/src/main', 'tools/arkui-x/template']) {
     files.push(...filesUnder(path.join(repo, directory)));

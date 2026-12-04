@@ -11,7 +11,9 @@ object WorkflowEditValidator {
     const val MAX_CHARS = 256_000
     private val json = Json { isLenient = false }
 
-    fun error(raw: String): String? {
+    fun error(raw: String): String? = error(raw, null)
+
+    internal fun error(raw: String, checkStep: ((JsonObject, JsonObject) -> String?)?): String? {
         if (raw.isBlank()) return "配置不能为空"
         if (raw.length > MAX_CHARS) return "配置过长，最多支持 $MAX_CHARS 个字符"
         val root = try {
@@ -23,10 +25,11 @@ object WorkflowEditValidator {
             if (key in root && root[key] !is JsonObject) return "$key 必须是 JSON 对象"
         }
         val steps = root["steps"] as? JsonArray ?: return "steps 必须是数组"
-        return checkSteps(steps, "steps", 0)
+        val additionalCheck = checkStep?.let { check -> { step: JsonObject -> check(root, step) } }
+        return checkSteps(steps, "steps", 0, additionalCheck)
     }
 
-    private fun checkSteps(steps: JsonArray, path: String, depth: Int): String? {
+    private fun checkSteps(steps: JsonArray, path: String, depth: Int, checkStep: ((JsonObject) -> String?)?): String? {
         if (depth > 32) return "步骤嵌套过深，最多支持 32 层"
         val seen = mutableSetOf<String>()
         steps.forEachIndexed { index, value ->
@@ -41,10 +44,11 @@ object WorkflowEditValidator {
             if (type == null || !type.isString || type.content.isBlank()) {
                 return "$location.type 必须是非空字符串"
             }
+            checkStep?.invoke(step)?.let { return "$location $it" }
             for (branch in listOf("steps", "then_steps", "else_steps")) {
                 if (branch !in step) continue
                 val children = step[branch] as? JsonArray ?: return "$location.$branch 必须是数组"
-                checkSteps(children, "$location.$branch", depth + 1)?.let { return it }
+                checkSteps(children, "$location.$branch", depth + 1, checkStep)?.let { return it }
             }
         }
         return null

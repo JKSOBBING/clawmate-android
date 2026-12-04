@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { checkedPaths, lockedInputs, toolchainPaths } from './bootstrap.mjs';
 import { filesUnder, recordPrepared } from './build-state.mjs';
+import { workflowFormIndex } from './workflow-form-index.mjs';
 
 const projectPath = '.arkui-x-validation/application/project';
 const etsRoot = 'entry/src/main/ets/';
@@ -55,6 +56,8 @@ export function prepareProject(repo) {
   const pins = new Map(lock.files.map(file => [file.target || file.path, file.gitBlob]));
   const sources = reachableSources(repo);
   const copies = [];
+  copies.push([path.join(repo, 'android-capabilities/src/main/resources/workflows/node_forms.json'),
+    'entry/src/main/resources/rawfile/workflows/node_forms.json']);
   for (const [root, name] of [[repo, 'AppScope'], [repo, 'entry/src/main/resources'], [template, 'hvigor']]) {
     for (const file of filesUnder(path.join(root, name))) copies.push([file, relative(root, file)]);
   }
@@ -71,6 +74,9 @@ export function prepareProject(repo) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(file, target);
   }
+  const workflows = path.join(project, 'entry/src/main/resources/rawfile/workflows');
+  const formIndex = workflowFormIndex(json(path.join(workflows, 'node_forms.json')));
+  fs.writeFileSync(path.join(workflows, 'node_forms.index.json'), JSON.stringify(formIndex));
   const files = sources.map(name => {
     const bytes = fs.readFileSync(path.join(project, etsRoot, name));
     const pin = pins.get(etsRoot + name);

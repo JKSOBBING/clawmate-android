@@ -11,6 +11,8 @@ import { FloatingArchive } from '../platform/FloatingArchive';
 import { CollectionPage } from '../pages/collection/CollectionPage';
 import { TaskPage } from '../pages/task/TaskPage';
 import { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';
+import { WorkflowFormCatalog } from '../utils/WorkflowFormCatalog';
+import { AppLogger } from '../utils/AppLogger';
 import { PERSONAL_INFO_MEMORY_SCENE_ID } from '../utils/WorkflowSceneConfig';
 import { ChatPage } from '../pages/chat/ChatPage';
 import { CodexPage } from '../pages/codex/CodexPage';
@@ -266,6 +268,9 @@ struct Index {
     this.reloadSessions();
     if (this.sessions.length > 0) { await this.selectSession(this.sessions[0].id); }
     this.ready = true;
+    WorkflowFormCatalog.initialize(context).catch((cause: Error): void => {
+      AppLogger.warnCause('WorkflowFormCatalog', '节点表单预加载失败，打开编辑器时将重试', cause);
+    });
     await this.openFloatingHome();
     CollectionReminderService.setWindowReady(true);
     this.startRuntime();

@@ -55,6 +55,7 @@ class PlatformBridge(private val activity: StageActivity) :
     private val modelProfile by lazy { com.clawmate.platform.mika.MikaEndpoints.experienceProfile(activity) }
     fun installedModelDefaults(): String = modelProfile.toString()
     fun workflowDisplayProfiles(): String = SharedNativeWork.workflowDisplayProfiles(activity.applicationContext)
+    fun workflowValidateEditor(raw: String): String = com.clawmate.platform.gui.workflowValidateEditor(raw)
     private val plannerTransport by lazy { ExperiencePlannerTransport(modelProfile.optString("cloudPlannerBaseUrl")) }
     fun plannerRequestStart(url: String, key: String, body: String, timeout: Int): String =
         plannerTransport.start(url, key, body, timeout)

@@ -506,43 +506,48 @@ await check('the graph editor creates Harmony GUI steps and can still edit saved
     { id: 1, type: 'gui_task', task_description: '打开目标应用', on_error: 'stop' },
     { id: 2, type: 'gui_task', task_description: '描述需要智能体完成的界面操作', on_error: 'stop' }
   ]);
-  assert.ok(page.includes("this.FieldLabel('GUI 任务描述')"));
-  assert.ok(page.includes('this.CollectionOptionsToggle()'));
-  const applyDraft = page.match(/^  private (applyNodeDraftToPath\([\s\S]*?^  \})/m);
-  const apply = runInNewContext(stripTypeScriptTypes('({' + applyDraft[1] + '}).applyNodeDraftToPath'));
-  for (const [type, action] of [['gui_task', 'collection_open_app'], ['gui_task', 'collection_model_read'],
-    ['android_accessibility', 'collection_open_app'], ['android_accessibility', 'collection_navigate']]) {
-    const node = { type, action, id: 17, package_name: 'com.example.fixture', task_description: '我的 → 订单',
-      route: ['我的', '订单'], target_text: '我的订单', ready_text: '订单详情', target_id: 'id/a', ready_id: 'id/b',
-      direction: 'up', page_limit: 3, extra: { saved: true } };
-    for (const metadata of [{}, { name: '自定义入口', on_error: 'continue' }]) {
-      Object.assign(node, metadata);
-      const before = JSON.stringify(node);
-      apply.call({ stepByPath: () => node, nodeNameDraft: node.name || '', nodeOnErrorDraft: node.on_error || 'stop',
-        isShotSummaryPairPath: () => false, isModelCollectionStep: () => type === 'gui_task' }, 'root/0', true);
-      assert.equal(JSON.stringify(node), before, action);
+  const methods = ['applyNodeDrafts', 'formJson', 'restoreBranches'].map(name => {
+    const method = page.match(new RegExp('^  private (' + name + '\\([^]*?^  \\})', 'm'));
+    assert.ok(method, name);
+    return method[1];
+  });
+  const form = runInNewContext(stripTypeScriptTypes('({' + methods.join(',\n') + '})'), { ArkJSON: JSON });
+  const catalog = JSON.parse(fs.readFileSync('android-capabilities/src/main/resources/workflows/node_forms.json', 'utf8'));
+  const configs = 'entry/src/main/resources/rawfile/workflows/configs/';
+  const directory = fs.readdirSync(configs).filter(file => file.endsWith('.json'));
+  const types = new Set(catalog.nodes.map(node => node.type));
+  function verify(step) {
+    assert.ok(types.has(step.type), step.type);
+    const raw = form.formJson(step);
+    form.selectedPath = 'root:0';
+    form.nodeDraft = raw;
+    form.summaryDraft = '';
+    form.containerByPath = () => [step];
+    form.pathIndex = () => 0;
+    assert.equal(form.applyNodeDrafts(), false);
+    const restored = form.restoreBranches(raw, step);
+    assert.deepEqual(JSON.parse(JSON.stringify(restored)), step);
+    for (const key of ['steps', 'then_steps', 'else_steps']) {
+      assert.equal(JSON.parse(raw)[key], undefined);
+      (step[key] ?? []).forEach(verify);
     }
   }
-  const editor = page.match(/^  private (updateCollectionPages\(pages: number\): void \{[\s\S]*?^  \})/m);
-  assert.ok(editor);
-  const update = runInNewContext(stripTypeScriptTypes('({' + editor[1] + '}).updateCollectionPages'));
-  const step = { id: 2, type: 'gui_task', action: 'collection_model_read', page_limit: 3 };
-  let changed = false;
-  update.call({ selectedStep: () => step, markWorkflowChanged: () => { changed = true; } }, 2);
-  assert.equal(step.page_limit, 2);
-  assert.equal(changed, true);
-  const picker = page.match(/^  private (async chooseCollectionApp\(\): Promise<void> \{[\s\S]*?^  \})/m);
-  assert.ok(picker);
-  const pick = runInNewContext(stripTypeScriptTypes('({' + picker[1] + '}).chooseCollectionApp'), {
-    ArkJSON: JSON, Bridge: { createBridge: () => ({ async callMethod(name) {
-      assert.equal(name, 'guiCollectionApps');
-      return '[{"label":"示例应用","packageName":"com.example.fixture"}]';
-    } }) }
-  });
-  const legacyOpen = { id: 1, type: 'gui_task', action: 'collection_open_app', package_name: 'com.example.fixture' };
-  const view = { editorOpen: true, selectedStep: () => legacyOpen };
-  await pick.call(view);
-  assert.equal(view.collectionApps[0].packageName, 'com.example.fixture');
+  for (const file of directory) JSON.parse(fs.readFileSync(configs + file, 'utf8')).steps.forEach(verify);
+  const shot = { id: 2, type: 'gui_action', action: 'screenshot', extension: {retain:true} };
+  const summary = { id: 3, type: 'tool', inputs: {mode:'summary', image:'${steps.2.output.image_path}', unknown:1} };
+  const pair = [shot,summary];
+  form.containerByPath = () => pair;
+  form.nodeDraft = form.formJson(shot);
+  form.summaryDraft = JSON.stringify({ ...summary, inputs: { ...summary.inputs, question:'新提示词' } });
+  form.summaryFormError = '区域坐标无效';
+  assert.throws(() => form.applyNodeDrafts(), /区域坐标无效/);
+  assert.equal(pair[1], summary);
+  form.summaryFormError = '';
+  assert.equal(form.applyNodeDrafts(), true);
+  assert.equal(pair[0], shot);
+  assert.deepEqual(JSON.parse(JSON.stringify(pair[1].inputs)), { ...summary.inputs, question:'新提示词' });
+  assert.match(page, /WorkflowNodeForm\(\{[\s\S]*?schemaType: this.selectedStep\(\)!.type/);
+  assert.match(page, /workflowValidateEditor/);
 });
 
 const { WorkflowSwipeConfig } = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
@@ -803,14 +808,16 @@ await check('task creation and legacy loading persist device gestures for subseq
 
 await check('older Weibo tasks retain the editable board limit', () => {
   const graph = {steps:[{id: 3, type: 'android_accessibility', action: 'weibo_read_hot', item_limit: 0}]};
-  const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
-  const method = page.match(/^  private (updateWeiboItemLimit\(limit: number\): void \{[\s\S]*?^  \})/m);
-  assert.ok(method);
-  const update = runInNewContext(stripTypeScriptTypes('({' + method[1] + '}).updateWeiboItemLimit'));
-  let changes = 0;
-  update.call({ selectedStep: () => graph.steps[0], markWorkflowChanged: () => changes++ }, 1);
-  assert.equal(graph.steps[0].item_limit, 1);
-  assert.equal(changes, 1);
+  const catalog = JSON.parse(fs.readFileSync('android-capabilities/src/main/resources/workflows/node_forms.json', 'utf8'));
+  const expand = fields => fields.flatMap(field => field.ref ? expand(catalog.fragments[field.ref]) : [field]);
+  const fields = expand(catalog.nodes.find(node => node.type === 'android_accessibility').fields);
+  const { formFieldVisible, writeFormValue, parseFormNumber } = module(generated + 'utils/WorkflowFormValues.ets',
+    'formFieldVisible,writeFormValue,parseFormNumber', { ArkJSON: JSON });
+  const limit = fields.find(field => field.key === 'item_limit' && formFieldVisible(field, graph.steps[0]));
+  assert.ok(limit && !limit.readOnly);
+  const edited = writeFormValue(graph.steps[0], limit.key, parseFormNumber(limit, '1'));
+  assert.deepEqual(JSON.parse(JSON.stringify(edited)), { ...graph.steps[0], item_limit: 1 });
+  assert.equal(graph.steps[0].item_limit, 0);
 });
 
 await check('ordinary nested gui_task uses the authorized Mika host and preserves its failure', async () => {

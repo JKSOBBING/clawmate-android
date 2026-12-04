@@ -1,0 +1,1041 @@
+{
+  "format": 1,
+  "common": [
+    { "key": "name", "label": "节点名称", "kind": "text" },
+    { "key": "id", "label": "步骤 ID", "kind": "json", "advanced": true, "readOnly": true, "hint": "供其他节点引用。" },
+    { "key": "type", "label": "节点类型", "kind": "text", "advanced": true, "readOnly": true }
+  ],
+  "fragments": {
+    "markerText": [
+      { "key": "text", "label": "标志文字", "kind": "text", "max": 160, "hint": "单个标志可填写一项文字，或使用备选文字列表。" },
+      {
+        "key": "any_text",
+        "label": "备选文字",
+        "kind": "array",
+        "min": 1,
+        "max": 12,
+        "initial": ["页面标志"],
+        "item": { "key": "item", "label": "文字", "kind": "text", "max": 160, "initial": "页面标志" }
+      },
+      {
+        "key": "match",
+        "label": "文字匹配方式",
+        "kind": "select",
+        "options": [
+          { "value": "exact", "label": "完全相同" },
+          { "value": "contains", "label": "包含文字" },
+          { "value": "token", "label": "独立词" }
+        ],
+        "initial": "exact"
+      },
+      {
+        "key": "center_x",
+        "label": "标志中心的横坐标范围",
+        "kind": "interval",
+        "advanced": true,
+        "initial": [0, 999]
+      }
+    ],
+    "markerRegion": [
+      {
+        "key": "region",
+        "label": "标志所在区域",
+        "kind": "region",
+        "advanced": true,
+        "initial": [0, 0, 999, 999]
+      }
+    ],
+    "ocr": [
+      {
+        "key": "ocr_fallback",
+        "label": "局部 OCR 补读",
+        "kind": "array",
+        "advanced": true,
+        "max": 6,
+        "initial": [],
+        "hint": "整屏识别不足时依次核实指定区域。空列表关闭补读，移除此字段恢复默认策略。",
+        "item": {
+          "key": "item",
+          "label": "补读区域",
+          "kind": "object",
+          "initial": {
+            "region": [0, 0, 999, 999],
+            "mode": "color"
+          },
+          "fields": [
+            {
+              "key": "region",
+              "label": "目标窗口区域",
+              "kind": "region",
+              "required": true,
+              "initial": [0, 0, 999, 999]
+            },
+            {
+              "key": "mode",
+              "label": "识别方式",
+              "kind": "select",
+              "options": [
+                { "value": "color", "label": "原色" },
+                { "value": "dark_ink", "label": "深色文字" },
+                { "value": "green_highlight", "label": "绿色高亮文字" }
+              ],
+              "initial": "color"
+            }
+          ]
+        }
+      }
+    ],
+    "comparison": [
+      { "key": "left", "label": "左侧值", "kind": "json", "hint": "支持 JSON 值或带引号的变量表达式。", "initial": "${loop.index}" },
+      {
+        "key": "operator",
+        "label": "比较方式",
+        "kind": "select",
+        "options": [
+          { "value": "==", "label": "等于" },
+          { "value": "!=", "label": "不等于" },
+          { "value": "contains", "label": "包含" },
+          { "value": "not_contains", "label": "不包含" },
+          { "value": ">", "label": "大于" },
+          { "value": ">=", "label": "大于等于" },
+          { "value": "<", "label": "小于" },
+          { "value": "<=", "label": "小于等于" }
+        ],
+        "initial": "=="
+      },
+      { "key": "right", "label": "右侧值", "kind": "json", "hint": "布尔值和数字可以直接输入，文字或变量表达式加双引号。", "initial": 1 }
+    ],
+    "collection": [
+      {
+        "key": "package_name",
+        "label": "采集应用",
+        "kind": "package",
+        "when": {
+          "key": "action",
+          "values": ["collection_open_app"]
+        },
+        "required": true
+      },
+      {
+        "key": "task_description",
+        "label": "页面入口说明",
+        "kind": "text",
+        "when": {
+          "key": "action",
+          "values": ["collection_open_app"]
+        },
+        "max": 180,
+        "hint": "可以用箭头依次写出要经过的入口，如“我的 → 订单”。"
+      },
+      {
+        "key": "route",
+        "label": "入口路径",
+        "kind": "array",
+        "advanced": true,
+        "when": {
+          "key": "action",
+          "values": ["collection_open_app"]
+        },
+        "max": 12,
+        "initial": [],
+        "hint": "按顺序填写入口文字。填写后以这份路径为准。",
+        "item": { "key": "item", "label": "入口文字", "kind": "text", "min": 1, "max": 120, "initial": "入口" }
+      },
+      {
+        "key": "start_position",
+        "label": "采集起始位置",
+        "kind": "select",
+        "advanced": true,
+        "when": {
+          "key": "action",
+          "values": ["collection_open_app"]
+        },
+        "options": [
+          { "value": "current", "label": "当前位置" },
+          { "value": "first", "label": "最前面" },
+          { "value": "last", "label": "最后面" }
+        ],
+        "initial": "current"
+      },
+      {
+        "key": "target_id",
+        "label": "入口控件 ID",
+        "kind": "text",
+        "advanced": true,
+        "when": {
+          "key": "action",
+          "values": ["collection_navigate"]
+        }
+      },
+      {
+        "key": "ready_id",
+        "label": "到达控件 ID",
+        "kind": "text",
+        "advanced": true,
+        "when": {
+          "key": "action",
+          "values": ["collection_open_app", "collection_navigate"]
+        }
+      },
+      {
+        "key": "ready_text",
+        "label": "到达标志文字",
+        "kind": "text",
+        "advanced": true,
+        "when": {
+          "key": "action",
+          "values": ["collection_open_app", "collection_navigate"]
+        }
+      },
+      {
+        "key": "task_description",
+        "label": "采集提示词",
+        "kind": "multiline",
+        "required": true,
+        "when": {
+          "key": "action",
+          "values": ["collection_model_read"]
+        },
+        "min": 1,
+        "max": 1000
+      },
+      {
+        "key": "page_limit",
+        "label": "最多读取页数",
+        "kind": "number",
+        "when": {
+          "key": "action",
+          "values": ["collection_read_pages"]
+        },
+        "min": 1,
+        "max": 7,
+        "initial": 1,
+        "hint": "通常最多读取 3 页，饿了么订单支持最多 7 页。"
+      },
+      {
+        "key": "page_limit",
+        "label": "最多读取页数",
+        "kind": "number",
+        "when": {
+          "key": "action",
+          "values": ["collection_model_read"]
+        },
+        "min": 1,
+        "max": 3,
+        "initial": 1
+      },
+      {
+        "key": "direction",
+        "label": "翻页方向",
+        "kind": "select",
+        "when": {
+          "key": "action",
+          "values": ["collection_read_pages", "collection_model_read"]
+        },
+        "options": [
+          { "value": "down", "label": "向下" },
+          { "value": "up", "label": "向上" }
+        ],
+        "initial": "down"
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "type": "gui_task",
+      "label": "GUI 任务",
+      "fields": [
+        {
+          "key": "task_description",
+          "label": "任务描述",
+          "kind": "multiline",
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "required": true,
+          "min": 1,
+          "max": 1000,
+          "hint": "填写此步要达到的目标，可引用工作流变量。"
+        },
+        {
+          "key": "arrival",
+          "label": "页面到达核实",
+          "kind": "object",
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "initial": {
+            "all": [
+              { "text": "页面标题" }
+            ]
+          },
+          "hint": "所有标志同时符合后，执行器确认已到达目标页面。",
+          "fields": [
+            {
+              "key": "all",
+              "label": "必须满足的条件",
+              "kind": "array",
+              "required": true,
+              "min": 1,
+              "max": 16,
+              "initial": [
+                { "text": "页面标题" }
+              ],
+              "item": {
+                "key": "item",
+                "label": "到达条件",
+                "kind": "object",
+                "initial": { "text": "页面标志" },
+                "hint": "每项使用单一标志、备选文字或一组同排标志。",
+                "fields": [
+                  { "ref": "markerText" },
+                  { "ref": "markerRegion" },
+                  {
+                    "key": "same_row",
+                    "label": "同排标志",
+                    "kind": "array",
+                    "min": 2,
+                    "max": 8,
+                    "initial": [
+                      { "text": "标志一" },
+                      { "text": "标志二" }
+                    ],
+                    "hint": "同排条件仅使用同排标志、区域和容差。",
+                    "item": {
+                      "key": "item",
+                      "label": "同排标志",
+                      "kind": "object",
+                      "initial": { "text": "页面标志" },
+                      "fields": [
+                        { "ref": "markerText" },
+                        { "ref": "markerRegion" }
+                      ]
+                    }
+                  },
+                  { "key": "tolerance", "label": "同排纵向容差", "kind": "number", "advanced": true, "min": 0, "max": 100, "initial": 30, "hint": "用于同排标志，单位为目标窗口高度的千分之一。" }
+                ]
+              }
+            },
+            { "ref": "ocr" }
+          ]
+        },
+        {
+          "key": "search_result",
+          "label": "搜索结果核实",
+          "kind": "object",
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "initial": {
+            "text": "结果名称",
+            "label_region": [0, 0, 999, 999]
+          },
+          "hint": "完全匹配结果名称后核实所在分组或区域。",
+          "fields": [
+            { "key": "text", "label": "结果名称", "kind": "text", "required": true, "min": 1, "max": 300, "hint": "可引用 ${context.contact_name} 等任务变量。" },
+            {
+              "key": "sections",
+              "label": "允许的分组",
+              "kind": "array",
+              "max": 30,
+              "initial": [],
+              "hint": "可填写分组名称，或用对象指定分组与结果行之间的位置关系。",
+              "item": {
+                "key": "item",
+                "label": "分组",
+                "kind": "object",
+                "initial": { "header": "分组名称" },
+                "fields": [
+                  { "key": "header", "label": "分组标题", "kind": "text", "required": true, "min": 1, "max": 100 },
+                  { "key": "only_text", "label": "仅匹配此结果名称", "kind": "text", "advanced": true, "min": 1, "max": 300 },
+                  {
+                    "key": "label_left",
+                    "label": "结果文字左边界范围",
+                    "kind": "interval",
+                    "advanced": true,
+                    "initial": [0, 999]
+                  },
+                  { "key": "max_gap", "label": "离分组标题的最大距离", "kind": "number", "advanced": true, "min": 0, "max": 999 },
+                  { "key": "highlight_green", "label": "识别绿色高亮文字", "kind": "boolean", "advanced": true, "initial": true, "hint": "用于沿用默认补读策略的工作流。" }
+                ]
+              }
+            },
+            {
+              "key": "excluded_sections",
+              "label": "排除的分组",
+              "kind": "array",
+              "advanced": true,
+              "max": 30,
+              "initial": [],
+              "hint": "先设置允许的分组，再填写需要排除的标题。",
+              "item": { "key": "item", "label": "分组标题", "kind": "text", "min": 1, "max": 100, "initial": "分组名称" }
+            },
+            {
+              "key": "label_region",
+              "label": "结果文字所在区域",
+              "kind": "region",
+              "initial": [0, 0, 999, 999],
+              "hint": "没有设置允许分组时，需要指定结果文字区域。"
+            },
+            {
+              "key": "section_region",
+              "label": "分组标题所在区域",
+              "kind": "region",
+              "advanced": true,
+              "initial": [0, 0, 999, 999]
+            },
+            {
+              "key": "section_probe",
+              "label": "默认补读的标题区域",
+              "kind": "region",
+              "advanced": true,
+              "initial": [0, 0, 999, 999],
+              "hint": "沿用默认补读策略时生效。"
+            },
+            {
+              "key": "label_probe",
+              "label": "默认补读的结果区域",
+              "kind": "region",
+              "advanced": true,
+              "initial": [0, 0, 999, 999],
+              "hint": "沿用默认补读策略时生效。"
+            },
+            { "ref": "ocr" }
+          ]
+        },
+        {
+          "key": "action",
+          "label": "采集动作",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "collection_open_app", "label": "打开采集应用" },
+            { "value": "collection_navigate", "label": "进入采集页面" },
+            { "value": "collection_read_pages", "label": "读取页面文字" },
+            { "value": "collection_model_read", "label": "模型读屏" },
+            { "value": "collection_preview", "label": "预览并保存" }
+          ],
+          "initial": "collection_open_app",
+          "hint": "普通 GUI 任务使用任务描述。配置具体采集动作后，按该动作的参数执行。"
+        },
+        { "ref": "collection" },
+        {
+          "key": "target_text",
+          "label": "入口文字",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["collection_navigate"]
+          }
+        },
+        {
+          "key": "ready_text",
+          "label": "到达标志文字",
+          "kind": "text",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "hint": "可为执行器补充目标页上的文字线索。"
+        },
+        {
+          "key": "max_steps",
+          "label": "最多决策次数",
+          "kind": "number",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "min": 1,
+          "max": 2147483647,
+          "initial": 20
+        },
+        {
+          "key": "use_experience",
+          "label": "使用任务经验",
+          "kind": "boolean",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "initial": true,
+          "hint": "未设置时沿用工作流默认值。"
+        },
+        {
+          "key": "extract_result",
+          "label": "提取执行结果",
+          "kind": "boolean",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": [""]
+          },
+          "initial": true
+        },
+        {
+          "key": "extract_result_screenshot_count",
+          "label": "结果截图张数",
+          "kind": "number",
+          "advanced": true,
+          "when": {
+            "key": "extract_result",
+            "values": ["true"]
+          },
+          "min": 1,
+          "max": 8,
+          "initial": 2
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" },
+            { "value": "continue", "label": "继续下一步" }
+          ],
+          "initial": "stop",
+          "when": {
+            "key": "action",
+            "values": [""]
+          }
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" }
+          ],
+          "initial": "stop",
+          "hint": "此采集节点出错时停止工作流。",
+          "when": {
+            "key": "action",
+            "values": ["collection_open_app", "collection_navigate", "collection_read_pages", "collection_model_read", "collection_preview"]
+          }
+        }
+      ]
+    },
+    {
+      "type": "gui_action",
+      "label": "GUI 动作",
+      "fields": [
+        {
+          "key": "action",
+          "label": "动作",
+          "kind": "select",
+          "required": true,
+          "options": [
+            { "value": "screenshot", "label": "截图" },
+            { "value": "click", "label": "点击" },
+            { "value": "input", "label": "输入" },
+            { "value": "swipe_with_coords", "label": "坐标滑动" },
+            { "value": "swipe", "label": "方向滑动" },
+            { "value": "keyevent", "label": "按键" },
+            { "value": "sleep", "label": "等待" },
+            { "value": "app_start", "label": "启动应用" },
+            { "value": "app_stop", "label": "停止应用" },
+            { "value": "collection_open_app", "label": "打开采集应用" },
+            { "value": "collection_navigate", "label": "进入采集页面" },
+            { "value": "collection_read_pages", "label": "读取页面文字" },
+            { "value": "collection_model_read", "label": "模型读屏" },
+            { "value": "collection_preview", "label": "预览并保存" }
+          ],
+          "initial": "screenshot"
+        },
+        {
+          "key": "file_name",
+          "label": "截图文件名",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["screenshot"]
+          },
+          "initial": "screenshot.jpg"
+        },
+        {
+          "key": "x",
+          "label": "点击横坐标（像素）",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["click"]
+          },
+          "min": 0
+        },
+        {
+          "key": "y",
+          "label": "点击纵坐标（像素）",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["click"]
+          },
+          "min": 0
+        },
+        {
+          "key": "text",
+          "label": "输入内容",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["input"]
+          }
+        },
+        {
+          "key": "target_element",
+          "label": "目标控件说明",
+          "kind": "text",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": ["input", "click"]
+          }
+        },
+        {
+          "key": "direction",
+          "label": "滑动方向",
+          "kind": "select",
+          "when": {
+            "key": "action",
+            "values": ["swipe"]
+          },
+          "options": [
+            { "value": "down", "label": "向下" },
+            { "value": "up", "label": "向上" },
+            { "value": "left", "label": "向左" },
+            { "value": "right", "label": "向右" }
+          ],
+          "initial": "down"
+        },
+        {
+          "key": "start_x",
+          "label": "起点横坐标（像素）",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["swipe_with_coords", "swipe"]
+          },
+          "min": 0
+        },
+        {
+          "key": "start_y",
+          "label": "起点纵坐标（像素）",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["swipe_with_coords", "swipe"]
+          },
+          "min": 0
+        },
+        {
+          "key": "end_x",
+          "label": "终点横坐标（像素）",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["swipe_with_coords", "swipe"]
+          },
+          "min": 0
+        },
+        {
+          "key": "end_y",
+          "label": "终点纵坐标（像素）",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["swipe_with_coords", "swipe"]
+          },
+          "min": 0
+        },
+        {
+          "key": "duration_ms",
+          "label": "滑动时长（毫秒）",
+          "kind": "number",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": ["swipe"]
+          },
+          "min": 550,
+          "max": 1600,
+          "initial": 750
+        },
+        {
+          "key": "swipe_basis",
+          "label": "手势使用的窗口参数",
+          "kind": "text",
+          "advanced": true,
+          "readOnly": true,
+          "when": {
+            "key": "action",
+            "values": ["swipe"]
+          }
+        },
+        {
+          "key": "key",
+          "label": "按键",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["keyevent"]
+          },
+          "initial": "BACK",
+          "hint": "可填写 BACK、HOME、ENTER 或设备支持的键码。"
+        },
+        {
+          "key": "seconds",
+          "label": "等待秒数",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["sleep"]
+          },
+          "min": 0,
+          "initial": 1
+        },
+        {
+          "key": "package_name",
+          "label": "应用",
+          "kind": "package",
+          "when": {
+            "key": "action",
+            "values": ["app_start", "app_stop"]
+          }
+        },
+        {
+          "key": "app_name",
+          "label": "应用名称",
+          "kind": "text",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": ["app_start"]
+          }
+        },
+        {
+          "key": "reset_first",
+          "label": "启动前重置",
+          "kind": "boolean",
+          "advanced": true,
+          "when": {
+            "key": "action",
+            "values": ["app_start"]
+          },
+          "initial": true,
+          "hint": "连接设备桥并启动应用时使用。"
+        },
+        { "ref": "collection" },
+        {
+          "key": "target_text",
+          "label": "入口文字",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["collection_navigate"]
+          }
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" },
+            { "value": "continue", "label": "继续下一步" }
+          ],
+          "initial": "stop",
+          "when": {
+            "key": "action",
+            "values": ["screenshot", "click", "input", "swipe_with_coords", "swipe", "keyevent", "sleep", "app_start", "app_stop"]
+          }
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" }
+          ],
+          "initial": "stop",
+          "hint": "此采集节点出错时停止工作流。",
+          "when": {
+            "key": "action",
+            "values": ["collection_open_app", "collection_navigate", "collection_read_pages", "collection_model_read", "collection_preview"]
+          }
+        }
+      ]
+    },
+    {
+      "type": "tool",
+      "label": "工具",
+      "fields": [
+        {
+          "key": "tool_name",
+          "label": "工具",
+          "kind": "select",
+          "required": true,
+          "options": [
+            { "value": "vlm_qa", "label": "视觉问答" },
+            { "value": "summary", "label": "保存摘要" },
+            { "value": "echo", "label": "回显输入" }
+          ],
+          "initial": "vlm_qa"
+        },
+        {
+          "key": "inputs",
+          "label": "视觉问答设置",
+          "kind": "object",
+          "required": true,
+          "when": {
+            "key": "tool_name",
+            "values": ["vlm_qa"]
+          },
+          "initial": { "mode": "answer", "question": "描述截图中的可见内容", "image": "${steps.1.output.image_b64}" },
+          "fields": [
+            { "key": "question", "label": "提示词", "kind": "multiline", "required": true, "min": 1, "max": 8000 },
+            {
+              "key": "mode",
+              "label": "模式",
+              "kind": "select",
+              "options": [
+                { "value": "answer", "label": "问答" },
+                { "value": "summary", "label": "摘要" }
+              ],
+              "initial": "answer"
+            },
+            { "key": "image", "label": "图片引用", "kind": "text", "required": true, "min": 1, "max": 2000, "hint": "可引用截图步骤，例如 ${steps.1.output.image_b64}。" },
+            { "key": "blocking", "label": "等待模型返回后继续", "kind": "boolean", "advanced": true, "initial": true },
+            {
+              "key": "time_context",
+              "label": "摘要时间上下文",
+              "kind": "select",
+              "advanced": true,
+              "when": {
+                "key": "inputs.mode",
+                "values": ["summary"]
+              },
+              "options": [
+                { "value": "capture_only", "label": "仅使用截图时间" }
+              ],
+              "initial": "capture_only"
+            },
+            {
+              "key": "json_schema",
+              "label": "结构化输出定义",
+              "kind": "json",
+              "advanced": true,
+              "initial": {
+                "summary": { "type": "string" }
+              },
+              "hint": "使用 JSON 对象描述所需的输出字段。"
+            }
+          ]
+        },
+        {
+          "key": "inputs",
+          "label": "摘要输入",
+          "kind": "object",
+          "when": {
+            "key": "tool_name",
+            "values": ["summary"]
+          },
+          "initial": { "text": "" },
+          "fields": [
+            { "key": "text", "label": "摘要内容", "kind": "multiline" },
+            { "key": "summary", "label": "备用摘要内容", "kind": "multiline", "advanced": true, "hint": "未填写 text 字段时读取。" },
+            { "key": "value", "label": "备用值", "kind": "text", "advanced": true, "hint": "text 和 summary 都没有设置时读取。" }
+          ]
+        },
+        {
+          "key": "inputs",
+          "label": "回显内容",
+          "kind": "json",
+          "when": {
+            "key": "tool_name",
+            "values": ["echo"]
+          },
+          "initial": {}
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" },
+            { "value": "continue", "label": "继续下一步" }
+          ],
+          "initial": "stop"
+        }
+      ]
+    },
+    {
+      "type": "loop",
+      "label": "循环",
+      "fields": [
+        { "key": "times", "label": "重复次数", "kind": "number", "min": 0, "max": 100, "allowVariable": true, "initial": 3 },
+        {
+          "key": "max_times",
+          "label": "最多循环次数",
+          "kind": "number",
+          "min": 0,
+          "max": 100,
+          "allowVariable": true,
+          "initial": 10,
+          "hint": "设置后按此次数限制循环，可搭配提前结束条件。"
+        },
+        {
+          "key": "break_if",
+          "label": "提前结束条件",
+          "kind": "object",
+          "initial": { "left": "${loop.index}", "operator": "==", "right": 1 },
+          "fields": [
+            { "ref": "comparison" }
+          ],
+          "hint": "每轮执行后检查。也可沿用已有的布尔值或变量表达式。"
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" },
+            { "value": "continue", "label": "继续下一步" }
+          ],
+          "initial": "stop"
+        }
+      ]
+    },
+    {
+      "type": "if",
+      "label": "条件分支",
+      "fields": [
+        {
+          "key": "condition",
+          "label": "分支条件",
+          "kind": "object",
+          "initial": { "left": true, "operator": "==", "right": true },
+          "fields": [
+            { "ref": "comparison" }
+          ],
+          "hint": "满足条件时执行真分支。既有的布尔值或变量表达式也可作为条件。"
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" },
+            { "value": "continue", "label": "继续下一步" }
+          ],
+          "initial": "stop"
+        }
+      ]
+    },
+    {
+      "type": "android_accessibility",
+      "label": "Android 采集动作",
+      "fields": [
+        {
+          "key": "action",
+          "label": "采集动作",
+          "kind": "select",
+          "required": true,
+          "options": [
+            { "value": "collection_open_app", "label": "打开采集应用" },
+            { "value": "collection_navigate", "label": "进入采集页面" },
+            { "value": "collection_read_pages", "label": "读取页面文字" },
+            { "value": "collection_model_read", "label": "模型读屏" },
+            { "value": "collection_preview", "label": "预览并保存" },
+            { "value": "weibo_open_board", "label": "打开微博榜单" },
+            { "value": "weibo_select_hot", "label": "切换热搜标签" },
+            { "value": "weibo_read_hot", "label": "读取热搜" },
+            { "value": "weibo_preview", "label": "预览热搜" },
+            { "value": "xhs_public_notes", "label": "采集小红书公开笔记" }
+          ],
+          "initial": "collection_open_app"
+        },
+        { "ref": "collection" },
+        {
+          "key": "target_text",
+          "label": "入口文字",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["collection_navigate"]
+          }
+        },
+        {
+          "key": "target_text",
+          "label": "目标标签",
+          "kind": "text",
+          "when": {
+            "key": "action",
+            "values": ["weibo_select_hot", "xhs_public_notes"]
+          },
+          "min": 1,
+          "max": 40
+        },
+        {
+          "key": "item_limit",
+          "label": "热搜条数",
+          "kind": "number",
+          "when": {
+            "key": "action",
+            "values": ["weibo_read_hot"]
+          },
+          "min": 0,
+          "max": 5,
+          "initial": 0,
+          "hint": "0 读取整榜，1 至 5 只读取前几条。"
+        },
+        {
+          "key": "text",
+          "label": "搜索关键词",
+          "kind": "text",
+          "required": true,
+          "when": {
+            "key": "action",
+            "values": ["xhs_public_notes"]
+          },
+          "min": 1,
+          "max": 40
+        },
+        {
+          "key": "task_description",
+          "label": "采集提示词",
+          "kind": "multiline",
+          "required": true,
+          "when": {
+            "key": "action",
+            "values": ["xhs_public_notes"]
+          },
+          "min": 1,
+          "max": 300
+        },
+        {
+          "key": "on_error",
+          "label": "出错时",
+          "kind": "select",
+          "advanced": true,
+          "options": [
+            { "value": "stop", "label": "停止工作流" }
+          ],
+          "initial": "stop",
+          "hint": "此采集节点出错时停止工作流。"
+        }
+      ]
+    }
+  ]
+}
