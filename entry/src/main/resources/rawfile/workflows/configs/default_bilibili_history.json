@@ -21,6 +21,17 @@
       "id": 2,
       "type": "gui_task",
       "task_description": "进入个人中心，打开历史记录页面，查看浏览记录",
+      "arrival": {
+        "all": [
+          { "text": "历史记录", "region": [0, 0, 999, 150], "center_x": [325, 675] },
+          {
+            "region": [0, 40, 999, 235],
+            "same_row": [{ "text": "全部", "match": "token" }, { "text": "视频", "match": "token" }],
+            "tolerance": 30
+          }
+        ],
+        "ocr_fallback": [{ "region": [0, 0, 999, 235], "mode": "color" }]
+      },
       "on_error": "stop"
     },
     {

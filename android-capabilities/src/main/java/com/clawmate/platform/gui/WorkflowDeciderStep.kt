@@ -1,6 +1,8 @@
 package com.clawmate.platform.gui
 
 import com.clawmate.app.task.model.WorkflowStep
+import com.clawmate.app.task.runner.GUI_DIAGNOSTICS
+import com.clawmate.app.task.runner.WorkflowStepDiagnosticException
 import com.clawmate.platform.mika.MikaVisionConfig
 import com.wangzan101.mika.core.action.*
 import com.wangzan101.mika.core.assembly.toolDispatcher
@@ -12,6 +14,7 @@ import com.wangzan101.mika.core.record.RunSink
 import com.wangzan101.mika.core.uistate.*
 import com.wangzan101.mika.core.visual.FrameDiff
 import com.wangzan101.mika.core.visual.FrameGrid
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
@@ -25,6 +28,61 @@ internal object WorkflowDeciderStep {
             "在微信的会话列表中找到名称完全为「$contact」的会话，点击该行进入普通聊天窗口。目标不在列表中时先滑动列表，误入其他页面时返回。仅导航，不发送、转发或编辑任何内容。"
         require(goal.length in 1..2000) { "请填写本步 GUI 目标" }
         val ready = (step.raw["ready_text"] as? JsonPrimitive)?.content.orEmpty().trim()
+        val (arrivalRule, searchRule) = try {
+            val arrival = WorkflowArrivalRule.from(step.raw)
+            val search = WorkflowSearchRule.from(step.raw)
+            require(contact == null || search == null || search.text == contact) { "搜索结果名称与本次微信联系人不一致" }
+            arrival to search
+        } catch (invalid: IllegalArgumentException) {
+            throw WorkflowStepDiagnosticException("verification_config_invalid", invalid.message ?: "工作流的界面核实规则无效")
+        }
+        if (contact == null && port is AdbWorkflowScreenPort) {
+            val visual = WorkflowVisualStep(goal, ready)
+            val biliHistory = target == AccountCollectionPage.BILI.pkg && goal == BiliHistoryScreen.DEFAULT_NAVIGATION_GOAL &&
+                (ready.isEmpty() || ready == "历史记录")
+            val eleOrders = target == AccountCollectionPage.ELE.pkg && goal == AccountCollectionPage.DEFAULT_ELE_NAVIGATION_GOAL &&
+                (ready.isEmpty() || ready == "全部订单")
+            val legacyEvidence = when {
+                arrivalRule != null -> null
+                biliHistory -> BiliHistoryScreen::arrivalEvidence
+                eleOrders -> AccountCollectionPage.ELE::orderListEvidence
+                else -> null
+            }
+            val arrivalInstructions = when {
+                arrivalRule != null -> "\n" + arrivalRule.prompt
+                biliHistory -> "\n到达历史记录页应同时看到顶部「历史记录」标题及下方同一行的「全部」「视频」筛选项。"
+                eleOrders -> "\n顶部「全部订单」与订单状态筛选项同排时，即已进入订单列表，可以结束导航。"
+                else -> ""
+            }
+            lateinit var config: MikaVisionConfig
+            return WorkflowVisualNavigation(port, { includePng ->
+                port.observeWorkflowVisual(includePng,
+                    allowEmptyOcr = arrivalRule?.hasOcrFallback == true || searchRule?.hasOcrFallback == true)
+            }, visual, sink,
+                arrivalEvidence = legacyEvidence, arrivalRule = arrivalRule, searchRule = searchRule).run(
+                limit = step.maxSteps?.toInt() ?: 20,
+                extract = (step.raw["extract_result"] as? JsonPrimitive)?.booleanOrNull == true,
+                authorize = { config = collection.config("$label · 执行 GUI 步骤，将发送本步的目标窗口截图和操作记录：$goal") },
+                propose = { image, history ->
+                    val searchInstructions = searchRule?.let {
+                        "\n输入并核实搜索词「${it.text}」后，请点击符合配置分组的同名结果。"
+                    }.orEmpty()
+                    val task = "$goal\n${visual.instructions}$arrivalInstructions$searchInstructions\n${WorkflowVisualNavigation.WAIT_INSTRUCTIONS}"
+                    WorkflowDecider.propose(config, collection.http, task, history, image, includeResult = true)
+                },
+            )
+        }
+        val trace = WorkflowVisualTrace()
+        if (contact == null && searchRule != null)
+            throw trace.failure("search_result_route_unsupported", "搜索结果核实需要可观察的通用执行器窗口")
+        val hasVerification = contact != null || arrivalRule != null
+        suspend fun checkConfiguredArrival(): Boolean {
+            val result = requireNotNull(arrivalRule).verify(port, expectedPackage = target) {
+                trace.recordOcr("arrival", it, "verify_arrival")
+            }
+            trace.arrivalCheck = result.diagnostic()
+            return result.matched
+        }
         var config: MikaVisionConfig? = null
         var searching = false
         var enteredContact = false
@@ -36,24 +94,41 @@ internal object WorkflowDeciderStep {
             val s = collection.safeScreen(port, target)
             val facts = ScreenFacts(target, s.hasWindow, s.elements.size, s.changedDuringRead, emptyList(),
                 s.elements.map { it.name }, s.elements.any { it.secret })
-            check(!ScreenDiagnosis.classify(facts).needsHuman) { "此页需要用户亲自处理" }
+            if (ScreenDiagnosis.classify(facts).needsHuman) {
+                if (contact != null) throw trace.failure("wechat_page_needs_user", "此页需要用户亲自处理", needsUser = true)
+                error("此页需要用户亲自处理")
+            }
             return s
         }
         val executor = ActionExecutor(tools, OperationGuards(), null, gate = { port.checkAppAccess() },
             recorder = ActionRecorder(sink))
-        suspend fun finish(s: ScreenSnapshot, reasoning: String = ""): JsonObject {
+        suspend fun finish(s: ScreenSnapshot, reasoning: String = "", arrivalChecked: Boolean = false): JsonObject {
             val lines = s.elements.filterNot { it.editable }.map { it.name.trim() }.filter(String::isNotBlank).distinct()
-            check(if (contact == null) ready.isEmpty() || ready in lines else collection.centeredHeading(port, contact)) { "未核实 GUI 步骤的到达标志" }
+            val verified = when {
+                arrivalChecked -> true
+                arrivalRule != null -> !enteredContact && checkConfiguredArrival()
+                contact != null -> collection.centeredHeading(port, contact)
+                else -> ready.isEmpty() || ready in lines
+            }
+            if (!verified) throw trace.failure("arrival_evidence_missing", "未核实 GUI 步骤的到达标志")
+            if (arrivalRule != null) trace.event("arrival_verified", "verify_arrival", reason = "workflow_arrival_rule")
             if ((step.raw["extract_result"] as? JsonPrimitive)?.booleanOrNull == true) port.captureFinalWorkflowImage()
             return buildJsonObject {
                 put("response", ("已核对当前页面\n" + lines.joinToString("\n")).take(4000))
                 if (reasoning.isNotBlank()) put("final_decider_reasoning", reasoning.take(1000))
+                if (hasVerification) put(GUI_DIAGNOSTICS, trace.details("arrived"))
             }
         }
+        suspend fun modelConfig() = config ?: collection.config("$label · 执行 GUI 步骤，将发送本步的目标窗口截图和操作记录：$goal").also { config = it }
         val limit = step.maxSteps?.toInt() ?: 20
         for (index in 0..limit) {
+            trace.stage = "observe"
+            trace.action = null
+            trace.observationAttempts++
             val stable = port.waitStable(1500)
             val before = screen()
+            trace.observations++
+            if (contact != null && !stable) trace.event("wechat_observation_unstable", reason = "frame_not_stable")
             if (index < limit && stable && searching && !enteredContact && !triedFocusedPaste &&
                 contact != null && port is AdbWorkflowScreenPort) {
                 val result = port.pasteInEditorActivity(WECHAT_SEARCH_ACTIVITY, contact)
@@ -61,25 +136,36 @@ internal object WorkflowDeciderStep {
                     triedFocusedPaste = true
                     if (result is ActionResult.Ok) {
                         enteredContact = true
+                        trace.inputs++
+                        trace.event("wechat_input_verified", "verify_input", "input", "focused_paste")
                         android.util.Log.i("ClawMateWechat", "search inputVerified=true source=focused_paste")
                         history += "已在微信顶部搜索框输入并核实指定联系人。"
                         continue
                     }
                     // Re-observe a fresh frame before the model can explicitly focus and replace the text.
                     android.util.Log.i("ClawMateWechat", "search focusedPaste=unverified")
+                    trace.event("wechat_input_unverified", "verify_input", "input", reason = wechatInputFailure(result))
                     continue
                 }
             }
-            val arrived = if (contact != null) collection.centeredHeading(port, contact) else hasArrivalMarker(ready, before.elements)
+            val arrived = when {
+                arrivalRule != null -> !enteredContact && checkConfiguredArrival()
+                contact != null -> collection.centeredHeading(port, contact)
+                else -> hasArrivalMarker(ready, before.elements)
+            }
             if (contact != null) android.util.Log.i("ClawMateWechat", "navigation step=$index matchedHeading=$arrived")
-            if (arrived) return finish(before)
+            if (arrived) return finish(before, arrivalChecked = arrivalRule != null)
             if (index == limit) break
             val window = port.lastObservedWindow
             suspend fun fresh(): ScreenSnapshot = screen().also {
-                check(port.lastObservedWindow == window && it.width == before.width && it.height == before.height &&
-                    it.elements == before.elements) { "等待 Decider 期间目标页面已变化" }
+                if (port.lastObservedWindow != window || it.width != before.width || it.height != before.height ||
+                    it.elements != before.elements) {
+                    val message = "等待 Decider 期间目标页面已变化"
+                    if (contact != null) throw trace.failure("wechat_window_changed", message)
+                    error(message)
+                }
             }
-            val approved = config ?: collection.config("$label · 执行 GUI 步骤，将发送本步的目标窗口截图和操作记录：$goal").also { config = it }
+            val approved = modelConfig()
             fresh()
             val image = requireNotNull(port.screenshotPng()) { "无法读取工作流目标窗口" }
             fresh()
@@ -90,9 +176,13 @@ internal object WorkflowDeciderStep {
                 !searching -> "$goal\n本轮只在截图中定位微信顶部的搜索入口，返回 click、可见目标名称及位置。此轮先不要输入。"
                 else -> "$goal\n上一动作已点按搜索区域。请先确认新截图显示微信搜索框。已聚焦时返回 input；未聚焦时可点击顶部搜索输入框，让下一轮输入。"
             }
+            trace.stage = "decide"
+            trace.modelRequests++
             val reply = WorkflowDecider.propose(approved, collection.http, visualGoal, history, image)
             val s = fresh()
             val kind = reply.json.getValue("action").jsonPrimitive.content
+            trace.action = kind.takeIf { it in setOf("click", "click_input", "input", "swipe", "press_back", "wait", "done") }
+            if (kind != "wait") trace.consecutiveWaits = 0
             val params = WorkflowDecider.parameters(reply.json)
             android.util.Log.i("ClawMateGuiDecision", "model=" + approved.modelName.substringAfterLast('/').take(100) + " step=" + (index + 1) + " action=" + kind.take(32))
             if (searchPending) {
@@ -105,6 +195,8 @@ internal object WorkflowDeciderStep {
                     val change = FrameDiff.compare(pixels, latest, listOf(0, 0, 999, 180))
                     if (change == null || change.large || (change.region ?: 0.0) >= 0.15) {
                         android.util.Log.i("ClawMateWechat", "search skipped=viewport_changed")
+                        trace.event("wechat_search_click_deferred", "guard_action",
+                            reason = if (change == null) "frame_unavailable" else "search_region_changed")
                         history += "搜索区域画面已变动，请根据最新截图重试。"
                         continue
                     }
@@ -126,26 +218,37 @@ internal object WorkflowDeciderStep {
                         when (val result = port.typeInObservedEditor(snapshotWindow, expected, field)) {
                             is ActionResult.Ok -> {
                                 enteredContact = true
+                                trace.inputs++
+                                trace.event("wechat_input_verified", "verify_input", outcome = "editor_readback")
                                 android.util.Log.i("ClawMateWechat", "search inputVerified=true")
                                 history += "已在微信顶部搜索框输入指定联系人。"
                                 continue
                             }
-                            ActionResult.Failed("no_focused_editor") ->
+                            ActionResult.Failed("no_focused_editor") -> {
+                                trace.event("wechat_input_deferred", "verify_input", reason = "no_focused_editor")
                                 android.util.Log.i("ClawMateWechat", "search editor=not_focused")
-                            else -> error("未能核实指定联系人已输入：$result")
+                            }
+                            else -> {
+                                trace.stage = "verify_input"
+                                trace.event("wechat_editor_readback_failed", reason = wechatInputFailure(result))
+                                throw trace.failure("wechat_input_unverified", "未能核实指定联系人已输入")
+                            }
                         }
                     }
                     if (point != null) {
                         fresh()
                         val tap = port.tapObservedPoint(snapshotWindow, point.first, point.second)
-                        check(tap is ActionResult.Ok) { "未能点按微信顶部搜索：$tap" }
+                        if (tap !is ActionResult.Ok) throw trace.failure("wechat_search_click_unconfirmed", "未能点按微信顶部搜索")
                         searching = true
+                        trace.inputs++
+                        trace.event("wechat_search_click_accepted", "dispatch")
                         android.util.Log.i("ClawMateWechat", "search tapAccepted=true")
                         history += "已点按微信顶部搜索区域。请查看新截图确认搜索框及其焦点。"
                     } else {
                         android.util.Log.i("ClawMateWechat", "search skipped=no_target hasPosition=" +
                             ("bbox" in params || "coords" in params) + " searchNamed=" + searchLabel(targetLabel) +
                             " contactMatches=" + (suggestedInput == expected))
+                        trace.event("wechat_search_target_unverified", "resolve_control", reason = "search_entry_not_located")
                         history += "请根据最新截图定位顶部搜索按钮或搜索输入框。"
                     }
                     continue
@@ -154,33 +257,87 @@ internal object WorkflowDeciderStep {
             if (contact != null && kind == "click") {
                 val box = (params["bbox"] as? JsonArray)?.takeIf { it.size == 4 && params["target_element"]?.jsonPrimitive?.content == contact }
                     ?.map { WorkflowDecider.pixel(it, 1000) }?.takeIf { it[0] < it[2] && it[1] < it[3] }
-                val row = collection.namedConversationRow(port, target, contact, enteredContact, box)
-                if (row == null) {
-                    history += "没有在会话列表找到目标名称的唯一行。请滑动列表查找目标。"
+                trace.stage = "resolve_control"
+                val match = collection.namedConversationRow(port, target, contact, enteredContact, box, searchRule) {
+                    trace.recordOcr("search_result", it, "resolve_control")
+                }
+                trace.recordSearchResult(match, if (searchRule != null) "workflow" else "legacy")
+                if (match is WorkflowSearchRow.Missing) {
+                    trace.event("wechat_result_row_rejected", reason = match.reason)
+                    if (match.reason in setOf("conversation_name_ambiguous", "search_result_ambiguous"))
+                        throw trace.failure("wechat_result_ambiguous", "有多个同名会话，无法唯一确定联系人")
+                    trace.retries++
+                    history += if (enteredContact) "未核实到可打开的会话结果，请检查结果分组，不要点击同名网络搜索。" else
+                        "没有在会话列表找到目标名称的唯一行。请滑动列表查找目标。"
                     continue
                 }
+                val row = (match as WorkflowSearchRow.Found).bounds
                 // The model may aim at the avatar or the preview on the same verified row.
                 val entry = DeciderEntry(contact, listOf(0, (row[1] - 9).coerceAtLeast(0), 999, (row[3] + 35).coerceAtMost(930)))
                 if (runCatching { WorkflowDecider.resolve(reply.json.toString(), reply.width, reply.height, listOf(entry)) }.isFailure) {
                     android.util.Log.i("ClawMateWechat", "row bboxMatched=false")
+                    trace.retries++
+                    trace.event("wechat_result_row_rejected", reason = "proposed_point_outside_verified_row")
                     history += "点击未对应核实过的目标行。目标名称位于归一化区域 " + row
                     continue
                 }
                 fresh()
-                check(collection.namedConversationRow(port, target, contact, enteredContact, box) == row) { "等待点击期间会话列表已变化" }
-                val tap = port.tapXY((row[0] + row[2]) * (s.width - 1) / 1998, (row[1] + row[3]) * (s.height - 1) / 1998)
+                val current = collection.namedConversationRow(port, target, contact, enteredContact, box, searchRule) {
+                    trace.recordOcr("search_result", it, "guard_action")
+                }
+                trace.recordSearchResult(current, if (searchRule != null) "workflow" else "legacy", recheck = true)
+                if (current !is WorkflowSearchRow.Found || !match.sameRow(current))
+                    throw trace.failure("wechat_result_row_changed", "等待点击期间会话列表已变化")
+                trace.stage = "dispatch"
+                val (left, top, right, bottom) = current.bounds
+                val tap = port.tapXY((left + right) * (s.width - 1) / 1998, (top + bottom) * (s.height - 1) / 1998)
                 android.util.Log.i("ClawMateWechat", "row bboxMatched=true tapped=${tap is ActionResult.Ok}")
-                check(tap is ActionResult.Ok) { "未能打开选定的会话行" }
+                if (tap !is ActionResult.Ok) throw trace.failure("wechat_result_click_unconfirmed", "未能打开选定的会话行")
+                trace.inputs++
+                trace.event("wechat_result_click_accepted")
                 // Do not send the next screen to the navigation model before local title verification.
-                collection.verifyConversationPage(port, contact)
-                return finish(screen())
+                trace.stage = "verify_arrival"
+                try {
+                    if (arrivalRule != null) {
+                        var verified = false
+                        for (attempt in 0..2) {
+                            if (checkConfiguredArrival()) {
+                                verified = true
+                                break
+                            }
+                            if (attempt < 2) {
+                                trace.event("arrival_wait", reason = "required_page_markers_missing")
+                                delay(220)
+                                port.waitStable(700)
+                            }
+                        }
+                        check(verified) { "未核实到达工作流指定会话" }
+                    } else collection.verifyConversationPage(port, contact)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: IllegalStateException) {
+                    throw trace.failure("wechat_title_unverified", failure.message ?: "未能核实会话标题")
+                }
+                trace.event("wechat_title_verified")
+                return finish(screen(), arrivalChecked = arrivalRule != null)
             }
             if (contact != null) require(kind in setOf("press_back", "swipe", "wait", "done")) { "打开会话时无须输入或执行其他操作" }
             if (kind == "done") {
                 check(params["status"]?.jsonPrimitive?.content == "success") { "Decider 未能完成当前 GUI 步骤" }
                 return finish(s, (reply.json["reasoning"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty())
             }
-            if (kind == "wait") delay(1000) else {
+            if (kind == "wait") {
+                if (contact != null) {
+                    trace.modelWaits++
+                    trace.consecutiveWaits++
+                    trace.event("model_wait", reason = when {
+                        searching && !enteredContact -> "search_input_not_verified"
+                        searchPending -> "search_entry_not_open"
+                        else -> "conversation_not_open"
+                    })
+                }
+                delay(1000)
+            } else {
                 val (tool, args) = action(kind, params, reply, s)
                 // Mika's guard resolves a reference against an observation registered in its own session.
                 val checked = if ("ref" in args) {
@@ -198,8 +355,16 @@ internal object WorkflowDeciderStep {
             }
             history += "${index + 1}. $kind " + (params["target_element"] as? JsonPrimitive)?.content.orEmpty().take(120)
         }
+        if (contact != null) throw trace.failure("wechat_decision_limit", "达到本步允许的 Decider 调用次数，尚未核实到达指定会话")
         error("达到本步允许的 Decider 调用次数，尚未核实完成")
     }
+
+    private fun wechatInputFailure(result: ActionResult): String =
+        when (val reason = (result as? ActionResult.Failed)?.reason) {
+            "editor_paste_unverified", "invalid_input_text", "no_focused_editor", "stale_snapshot",
+            "adb_input_rejected", "text_not_verified_inspect_before_retry" -> reason
+            else -> "input_unconfirmed"
+        }
 
     private fun visualGrid(png: ByteArray): FrameGrid? {
         val bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
@@ -248,7 +413,7 @@ internal object WorkflowDeciderStep {
         return !marker.clickable && !marker.editable && !marker.hint && !marker.secret
     }
 
-    private fun action(kind: String, params: JsonObject, reply: WorkflowDecider.Proposal, s: ScreenSnapshot): Pair<String, JsonObject> {
+    internal fun action(kind: String, params: JsonObject, reply: WorkflowDecider.Proposal, s: ScreenSnapshot): Pair<String, JsonObject> {
         fun point(key: String): List<Int> {
             val coords = params.getValue(key).jsonArray
             require(coords.size == 2)

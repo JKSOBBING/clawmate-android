@@ -12,7 +12,8 @@ import com.clawmate.app.task.runner.WorkflowRunnerImpl
 import com.clawmate.app.task.runner.WorkflowRunResult
 import com.clawmate.app.task.runner.WorkflowModelTool
 import com.clawmate.platform.gui.GuiCollectionWorkflow
-import com.clawmate.platform.gui.XhsGuiWorkflow
+import com.clawmate.platform.gui.PublicWorkflowNodes
+import com.clawmate.platform.gui.PublicWorkflowPort
 import com.clawmate.platform.display.agentDisplayMetrics
 import com.clawmate.platform.display.detailedAgentDisplayMetrics
 import kotlinx.coroutines.runBlocking
@@ -46,32 +47,43 @@ object SharedNativeWork {
         val parsed = WorkflowJsonParser.parse(raw) as? WorkflowJsonParser.Result.Ok
             ?: error("无法解析工作流")
         val session = guiTask as? com.clawmate.platform.gui.MikaWorkflowSession
-        session?.bindNamedConversation(parsed.definition)
+        session?.bindWorkflow(parsed.definition)
         val collection = session?.collection
-        if (collection != null && (XhsGuiWorkflow.matches(parsed.definition) || parsed.definition.steps.any { it.type == GuiCollectionWorkflow.TYPE &&
-                (it.action == XhsGuiWorkflow.ACTION || it.action?.startsWith("weibo_") == true) })) {
-            return@runBlocking collection.results.receipt(session.runPublic(parsed.definition))
-        }
         if (collection == null && GuiCollectionWorkflow.containsNode(parsed.definition.steps)) {
             return@runBlocking WorkflowRunResult(RunStatus.BLOCKED, "请在任务列表启动界面工作流")
         }
         // The shared ArkTS host owns its workflow files and commits actual summaries.
-        WorkflowRunnerImpl(modelTool = modelTool, guiTask = guiTask, maxTotalSteps = if (collection?.namedChat == true) 510 else 200,
-            maxMillis = if (guiTask == null) 60_000 else 660_000, parallelWechatHistory = session?.parallelHistory == true).run(parsed.definition)
-            .let { result ->
-                if (collection == null) result else {
-                    val history = collection.historyReceipt(result)
-                    val keepVerified = result.status == RunStatus.FAILED && (result.hasSummaryReadFailure ||
-                        history != null && listOf("时限", "超时", "上限", "budget", "size limit", "timeout")
-                            .any { result.message.contains(it, ignoreCase = true) })
-                    if ((result.status == RunStatus.SUCCESS || keepVerified && result.resultSummary.isNotBlank()) && (result.resultSummary.isNotBlank() || collection.isNamedChatResult(session.packageName, result) ||
-                            collection.results.autoSave && session.packageName == "com.tencent.mm") && !collection.savedRecord &&
-                        session.packageName.isNotEmpty()) {
-                        val approved = collection.saveSummary(session.packageName, session.appName, result, history)
-                        if (!approved) return@runBlocking result.copy(status = RunStatus.CANCELLED, message = "已取消保存", resultSummary = "", summaryEntries = emptyList())
-                    }
-                    collection.results.receipt(result.copy(message = history?.message ?: result.message, collectionModelRequests = collection.requests.get()))
-                }
+        val publicPort = if (session != null && collection != null && PublicWorkflowNodes.matches(parsed.definition)) {
+            try {
+                PublicWorkflowNodes.validate(parsed.definition)
+            } catch (invalid: IllegalArgumentException) {
+                return@runBlocking collection.results.receipt(WorkflowRunResult(RunStatus.BLOCKED,
+                    invalid.message ?: "公开采集图配置有误"))
             }
+            val nodes = PublicWorkflowNodes(parsed.definition.steps)
+            PublicWorkflowPort(nodes, session, this) { session.runPublic(parsed.definition, nodes) }
+        } else null
+        val result = try {
+            val graph = WorkflowRunnerImpl(modelTool = modelTool, guiTask = publicPort ?: guiTask,
+                maxTotalSteps = if (collection?.namedChat == true) 510 else 200,
+                maxMillis = if (guiTask == null) 60_000 else 660_000, parallelWechatHistory = session?.parallelHistory == true).run(parsed.definition)
+            if (publicPort != null) return@runBlocking requireNotNull(collection).results.receipt(publicPort.receipt(graph))
+            graph
+        } finally {
+            publicPort?.close()
+        }
+        if (collection == null) result else {
+            val history = collection.historyReceipt(result)
+            val keepVerified = result.status == RunStatus.FAILED && (result.hasSummaryReadFailure ||
+                history != null && listOf("时限", "超时", "上限", "budget", "size limit", "timeout")
+                    .any { result.message.contains(it, ignoreCase = true) })
+            if ((result.status == RunStatus.SUCCESS || keepVerified && result.resultSummary.isNotBlank()) && (result.resultSummary.isNotBlank() || collection.isNamedChatResult(session.packageName, result) ||
+                    collection.results.autoSave && session.packageName == "com.tencent.mm") && !collection.savedRecord &&
+                session.packageName.isNotEmpty()) {
+                val approved = collection.saveSummary(session.packageName, session.appName, result, history)
+                if (!approved) return@runBlocking result.copy(status = RunStatus.CANCELLED, message = "已取消保存", resultSummary = "", summaryEntries = emptyList())
+            }
+            collection.results.receipt(result.copy(message = history?.message ?: result.message, collectionModelRequests = collection.requests.get()))
+        }
     }
 }

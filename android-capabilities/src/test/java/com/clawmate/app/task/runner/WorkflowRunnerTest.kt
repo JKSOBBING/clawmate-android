@@ -10,9 +10,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,6 +29,25 @@ import org.junit.Test
  *  - step-budget and loop-iteration bounds are enforced.
  */
 class WorkflowRunnerTest {
+
+    @Test
+    fun `nested GUI verification resolves workflow variables and executes the opening task`() = runBlocking {
+        val definition = parse("""{"context":{"word":"比赛"},"steps":[
+            {"id":1,"type":"gui_task","task_description":"搜索${'$'}{context.word}",
+             "search_result":{"text":"${'$'}{context.word}","label_region":[1,200,998,998]},
+             "arrival":{"all":[{"text":"${'$'}{context.word}"}]}},
+            {"id":2,"type":"gui_action","action":"screenshot"}]}""")
+        var verified = false
+        WorkflowRunnerImpl(guiTask = WorkflowGuiTask { step, _, openOnly ->
+            assertTrue(!openOnly)
+            assertEquals(Json.parseToJsonElement("""{"text":"比赛","label_region":[1,200,998,998]}"""), step.raw["search_result"])
+            assertEquals(Json.parseToJsonElement("""{"all":[{"text":"比赛"}]}"""), step.raw["arrival"])
+            verified = true
+            StepOutcome.Success(buildJsonObject {})
+        }).run(definition)
+        assertTrue(verified)
+        assertTrue(definition.steps.first().raw.toString().contains("context.word"))
+    }
 
     @Test
     fun `two gui steps open once and pass the verified answer to the summary`() = runBlocking {
@@ -79,6 +102,46 @@ class WorkflowRunnerTest {
         assertEquals(RunStatus.FAILED, result.status)
         assertEquals("证据不足", result.steps.single().detail)
         assertEquals("", result.resultSummary)
+    }
+
+    @Test
+    fun guiDiagnosticsSurviveCompletionAndKeepTheOrdinaryOutputSeparate() = runBlocking {
+        val diagnostics = buildJsonObject { put("attempts", 2) }
+        val definition = parse("""{"steps":[
+            {"id":1,"type":"gui_task","task_description":"读取目标页","extract_result":true},
+            {"id":2,"type":"tool","tool_name":"summary","inputs":{"text":"${'$'}{steps.1.output.response}"}}]}""")
+        val result = WorkflowRunnerImpl(guiTask = WorkflowGuiTask { _, _, _ ->
+            StepOutcome.Success(buildJsonObject { put("response", "已核实的结果") }, diagnostics)
+        }).run(definition)
+
+        assertEquals(RunStatus.SUCCESS, result.status)
+        assertEquals("已核实的结果", result.resultSummary)
+        val step = result.steps.first()
+        assertEquals(JsonPrimitive("已核实的结果"), step.output?.get("response"))
+        assertNull(step.output?.get(GUI_DIAGNOSTICS))
+        assertEquals(JsonPrimitive(2), step.guiDiagnostics?.get("attempts"))
+        assertNotNull((step.guiDiagnostics?.get("elapsed_ms") as? JsonPrimitive)?.longOrNull)
+    }
+
+    @Test
+    fun guiDiagnosticsSurviveFailureAndUserIntervention() = runBlocking {
+        val definition = parse("""{"steps":[
+            {"id":1,"type":"gui_task","task_description":"打开订单列表"},
+            {"id":2,"type":"tool","tool_name":"summary","inputs":{"text":"不可执行"}}]}""")
+        for ((needsUser, status) in listOf(false to RunStatus.FAILED, true to RunStatus.BLOCKED)) {
+            val result = WorkflowRunnerImpl(guiTask = WorkflowGuiTask { _, _, _ ->
+                throw WorkflowStepDiagnosticException("frame_unstable", "页面已变化",
+                    buildJsonObject { put("attempts", 3) }, needsUser = needsUser)
+            }).run(definition)
+
+            assertEquals(status, result.status)
+            val step = result.steps.single()
+            assertEquals(status, step.status)
+            assertEquals("页面已变化", step.detail)
+            assertEquals(JsonPrimitive("frame_unstable"), step.guiDiagnostics?.get("code"))
+            assertEquals(JsonPrimitive(3), step.guiDiagnostics?.get("attempts"))
+            assertNull(step.output)
+        }
     }
 
     @Test fun navigationGetsOnlyItsOwnGoalAndTheActualNextSibling() = runBlocking {

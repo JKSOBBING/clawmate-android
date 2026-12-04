@@ -22,6 +22,19 @@
       "id": 2,
       "type": "gui_task",
       "task_description": "点击“我的”图标，点击全部全部订单，结束任务",
+      "arrival": {
+        "all": [
+          {
+            "region": [0, 0, 999, 235],
+            "same_row": [
+              { "text": "全部订单", "match": "contains" },
+              { "any_text": ["待评价", "待收货", "退款"], "match": "contains" }
+            ],
+            "tolerance": 30
+          }
+        ],
+        "ocr_fallback": [{ "region": [0, 0, 999, 235], "mode": "color" }]
+      },
       "on_error": "stop",
       "name": ""
     },

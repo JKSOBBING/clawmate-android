@@ -51,6 +51,8 @@ export interface WorkflowStep {
   target_id?: string;
   ready_id?: string;
   ready_text?: string;
+  arrival?: Object;
+  search_result?: Object;
   target_text?: string;
   duration_ms?: number;
   swipe_basis?: string;

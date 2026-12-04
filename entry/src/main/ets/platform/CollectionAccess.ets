@@ -5,8 +5,9 @@ import { WorkflowCancellation } from '../utils/WorkflowCancellation';
 interface AccessState { connected: boolean; supported: boolean; helperAvailable: boolean; wirelessPaired: boolean; }
 
 export async function ensureCollectionAccess(cancellation: WorkflowCancellation, virtual: boolean,
-  requiresAccessibility: boolean = true): Promise<void> {
+  resolveAccessibility?: () => Promise<boolean>): Promise<void> {
   const bridge = Bridge.createBridge('ClawMatePlatform');
+  const requiresAccessibility = resolveAccessibility ? await resolveAccessibility() : true;
   while (true) {
     cancellation.throwIfCancelled();
     const state = JSON.parse(await bridge.callMethod('guiControlStatus') as string) as AccessState;

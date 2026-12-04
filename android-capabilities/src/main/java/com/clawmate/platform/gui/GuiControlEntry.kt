@@ -29,14 +29,14 @@ object GuiControlEntry {
     }
 
     internal suspend fun runWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
-        destination: String, collection: VirtualWorkflowCollection,
+        destination: String, collection: VirtualWorkflowCollection, nodes: PublicWorkflowNodes,
     ): WorkflowRunResult {
         val steps = definition.steps
         if (XhsGuiWorkflow.matches(definition) || steps.any { it.action == XhsGuiWorkflow.ACTION }) {
-            return runXhsWorkflow(activity, definition, model, destination, collection)
+            return runXhsWorkflow(activity, definition, model, destination, collection, nodes)
         }
         if (steps.any { it.type == WeiboGuiWorkflow.TYPE && it.action?.startsWith("weibo_") == true }) {
-            return runWeiboWorkflow(activity, steps, collection)
+            return runWeiboWorkflow(activity, steps, collection, nodes)
         }
         return WorkflowRunResult(RunStatus.BLOCKED, "无法识别公开采集节点")
     }
@@ -90,18 +90,18 @@ object GuiControlEntry {
         }.setNegativeButton("取消",null).show()
     }
 
-    private suspend fun runWeiboWorkflow(activity: Activity, steps: List<WorkflowStep>, collection: VirtualWorkflowCollection): WorkflowRunResult {
+    private suspend fun runWeiboWorkflow(activity: Activity, steps: List<WorkflowStep>, collection: VirtualWorkflowCollection, nodes: PublicWorkflowNodes): WorkflowRunResult {
         val limit = try {
             WeiboGuiWorkflow.validate(steps)
         } catch (failure: IllegalArgumentException) {
             return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "微博采集图配置有误")
         }
-        val run = WeiboGuiRun(steps, limit, collection)
+        val run = WeiboGuiRun(steps, limit, collection, nodes)
         return MikaPhoneEntry.runPublicAction(activity, "采集微博热搜榜", PublicWorkflowAction.Board(run))
     }
 
     private suspend fun runXhsWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
-        destination: String, collection: VirtualWorkflowCollection,
+        destination: String, collection: VirtualWorkflowCollection, nodes: PublicWorkflowNodes,
     ): WorkflowRunResult {
         val search = try { XhsGuiWorkflow.plan(definition) }
         catch (failure: IllegalArgumentException) {
@@ -109,7 +109,7 @@ object GuiControlEntry {
         }
         val local = search.prompt == XhsGuiWorkflow.DEFAULT_PROMPT
         if (!local && destination.isBlank()) return WorkflowRunResult(RunStatus.BLOCKED, "自定义笔记采集需要配置 Decider，请从任务卡运行")
-        val run = XhsGuiRun(search, model, collection)
+        val run = XhsGuiRun(search, model, collection, nodes)
         val result = MikaPhoneEntry.runPublicAction(activity, "在小红书搜索「${search.keyword}」。${search.prompt}",
             PublicWorkflowAction.Notes(run, search.keyword))
         run.finish(result.status, result.message)

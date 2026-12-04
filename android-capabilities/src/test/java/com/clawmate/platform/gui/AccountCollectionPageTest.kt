@@ -40,6 +40,27 @@ class AccountCollectionPageTest {
         assertEquals(listOf("真实标题"), page.records(list, emptyList()))
     }
 
+    @Test fun screenshotHistoryRequiresTheToolbarAndEvidenceBelowEachTitle() {
+        fun row(text: String, left: Int, top: Int, right: Int, bottom: Int) =
+            VisibleTextLine(text, listOf(left, top, right, bottom))
+        val tabs = listOf(row("历史记录", 430, 42, 580, 69), row("全部", 70, 110, 160, 136),
+            row("视频", 280, 110, 350, 136))
+        val title = row("测试视频", 435, 310, 620, 334)
+        val author = row("作者", 482, 360, 670, 377)
+        val end = row("没有更多了", 420, 860, 590, 881)
+        val complete = requireNotNull(BiliHistoryScreen.parse(tabs + listOf(title, author, end)))
+        assertEquals(listOf("测试视频"), complete.titles)
+        assertTrue(complete.end)
+        assertFalse(complete.uncertainRows)
+        assertNull(BiliHistoryScreen.parse(listOf(title, author, end)))
+        val ambiguous = requireNotNull(BiliHistoryScreen.parse(tabs + title))
+        assertTrue(ambiguous.titles.isEmpty())
+        assertTrue(ambiguous.uncertainRows)
+        val empty = row("暂无历史记录", 380, 530, 630, 554)
+        assertEquals("暂无历史记录", BiliHistoryScreen.parse(tabs + empty)?.empty)
+        assertNull(BiliHistoryScreen.parse(tabs + listOf(title, author, empty)))
+    }
+
     @Test fun recognizesBiliTitlesAndExplicitEmptyState() {
         val page = AccountCollectionPage.BILI
         val list = screen(node("历史记录", listOf(420, 50, 620, 77)), node("视频", listOf(200, 100, 345, 131)),
@@ -63,6 +84,15 @@ class AccountCollectionPageTest {
             line("共2件", 840, 358), line("优惠 ¥9.90", 780, 437))
         assertEquals(listOf("示例商家 · 状态未核验 · 商品名未读到 · 共2件 · 金额未核验"),
             AccountCollectionPage.ELE.records(screen(), rows))
+    }
+
+    @Test fun eleArrivalRequiresTheOrdersTabAndAnAdjacentStatusTab() {
+        val page = AccountCollectionPage.ELE
+        val all = line("全部订单", 24, 120)
+        assertEquals("全部订单", page.orderListEvidence(listOf(all, line("待收货/使用", 260, 123))))
+        assertEquals("全部订单", page.orderListEvidence(listOf(line("全部订单 待评价 退款", 24, 120))))
+        assertNull(page.orderListEvidence(listOf(all, line("退款", 800, 205))))
+        assertNull(page.orderListEvidence(listOf(line("我的订单", 24, 120), line("待评价", 520, 123))))
     }
 
     @Test fun ordersRequireListAndBothMerchantAndStatus() {

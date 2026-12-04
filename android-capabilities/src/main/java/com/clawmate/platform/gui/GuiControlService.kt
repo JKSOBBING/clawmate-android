@@ -33,7 +33,9 @@ import com.wangzan101.mika.core.uistate.ActionResult
 import com.wangzan101.mika.core.assembly.collectPages
 import com.wangzan101.mika.core.assembly.toolDispatcher
 import com.wangzan101.mika.core.uistate.ScreenPort
+import com.clawmate.app.task.runner.GUI_DIAGNOSTICS
 import com.clawmate.app.task.runner.RunStatus
+import com.clawmate.app.task.runner.WorkflowStepDiagnosticException
 import com.clawmate.platform.display.BackgroundDisplay
 import java.security.MessageDigest
 import java.time.Instant
@@ -56,6 +58,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 
 /** Exact-app sessions keep observations and gesture execution inside the native service. */
 class GuiControlService : AccessibilityService() {
@@ -284,7 +287,7 @@ class GuiControlService : AccessibilityService() {
                 if (!weibo.windowReady(if (tabs.isEmpty()) null else candidate.id to bounds, SystemClock.elapsedRealtime())) return
             }
             if (xhs != null && Build.VERSION.SDK_INT >= 34) {
-                xhs.displayId = candidate.displayId
+                if (!xhs.observeDisplay(candidate.displayId)) return
                 val bounds = Rect().also(candidate::getBoundsInScreen)
                 val area = safeBounds(bounds)
                 val ready = if (xhs.localPolicy || xhs.search.category != null) {
@@ -664,6 +667,9 @@ class GuiControlService : AccessibilityService() {
                             mika.complete("success", "已完成工作流动作 " + mika.workflowAction.action, output)
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
+                        } catch (diagnostic: WorkflowStepDiagnosticException) {
+                            mika.complete(if (diagnostic.needsUser) "needs_user" else "failed", diagnostic.message.orEmpty(),
+                                JsonObject(mapOf(GUI_DIAGNOSTICS to diagnostic.diagnostics)))
                         } catch (failure: Exception) {
                             mika.complete(if (failure is CollectionDeclined) "cancelled" else "failed", failure.message ?: "工作流界面动作失败")
                         }
@@ -1293,6 +1299,7 @@ class GuiControlService : AccessibilityService() {
             var tabLabel = "热搜"
             try {
                 for (step in run.steps) {
+                    run.nodes.awaitAdmission(step)
                     run.begin(step, checkNotNull(backgroundDisplay).id)
                     status.text = when (step.action) {
                         WeiboGuiWorkflow.OPEN -> "正在打开微博榜单"

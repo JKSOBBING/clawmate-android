@@ -35,6 +35,33 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
+internal data class WorkflowVisualObservation(
+    val window: Int,
+    val screen: ScreenSnapshot,
+    val png: ByteArray?,
+    val grid: FrameGrid,
+    val rows: List<VisibleTextLine>,
+    val capturedAtNanos: Long,
+    val separateWindow: Boolean = false,
+    val ocrIssue: String? = null,
+)
+
+internal class WorkflowObservationFailure(
+    val reason: String,
+    message: String = when (reason) {
+        "window_unavailable" -> "暂时无法核实后台屏中的目标窗口"
+        "window_changed" -> "读屏期间目标窗口已变化"
+        "window_protected" -> "后台屏已锁定或不可用"
+        "frame_unavailable" -> "暂时无法取得后台屏画面"
+        "png_unavailable" -> "无法编码当前工作流截图"
+        "ocr_unavailable" -> "暂时无法识别当前画面文字"
+        "ocr_empty" -> "当前画面没有可核实的文字"
+        else -> "暂时无法核实当前画面"
+    },
+) : IllegalStateException(message) {
+    val retryable: Boolean get() = reason != "window_protected" && reason != "png_unavailable"
+}
+
 /** Reads the task display's ImageReader and sends input through its bound shell host. */
 internal class AdbWorkflowScreenPort(
     private val activity: Activity,
@@ -75,7 +102,7 @@ internal class AdbWorkflowScreenPort(
         val hostActivity = runCatching { display.observedActivity() }.getOrNull() ?: return@withContext null
         val component = hostActivity.substringBefore('|').substringAfter(':', "")
         if (component.substringBefore('/') != target || '/' !in component) return@withContext null
-        val coordinates = hostActivity.substringAfter('|', "").split(',')
+        val coordinates = hostActivity.substringAfter('|', "").substringBefore('|').split(',')
         if (coordinates.size != 4) return@withContext null
         val (left, top, right, bottom) = coordinates.map { it.toIntOrNull() ?: return@withContext null }
         val bounds = Rect(left, top, right, bottom)
@@ -102,13 +129,17 @@ internal class AdbWorkflowScreenPort(
 
     override suspend fun snapshot(): ScreenSnapshot {
         val current = awaitViewport()
+        rememberViewport(current)
+        val screen = snapshotFor(current)
+        if (collectingImages()) observeImage(current?.let { encode(it, Bitmap.CompressFormat.JPEG) })
+        return screen
+    }
+
+    private fun rememberViewport(current: Viewport?) {
         if (current != lastViewport) {
             lastViewport = current
             observationId++
         }
-        val screen = snapshotFor(current)
-        if (collectingImages()) observeImage(current?.let { encode(it, Bitmap.CompressFormat.JPEG) })
-        return screen
     }
 
     private fun snapshotFor(view: Viewport?): ScreenSnapshot {
@@ -134,7 +165,7 @@ internal class AdbWorkflowScreenPort(
 
     // The caller has just observed this viewport. Check it again after acquiring the frame.
     private suspend fun frameFromObservedViewport(view: Viewport): Bitmap? {
-        val image = agent.latestFrameBitmap(frameFloor)?.let { cropToViewport(it, view) } ?: return null
+        val image = latestCroppedFrame(view) ?: return null
         var keep = false
         try {
             keep = !isBlack(image) && viewport() == view
@@ -143,6 +174,9 @@ internal class AdbWorkflowScreenPort(
             if (!keep) image.recycle()
         }
     }
+
+    private fun latestCroppedFrame(view: Viewport): Bitmap? =
+        agent.latestFrameBitmap(frameFloor)?.let { cropToViewport(it, view) }
 
     private fun cropToViewport(frame: Bitmap, view: Viewport): Bitmap? {
         var crop: Bitmap? = null
@@ -167,19 +201,73 @@ internal class AdbWorkflowScreenPort(
     private suspend fun encode(view: Viewport, format: Bitmap.CompressFormat): ByteArray? {
         val image = frame(view) ?: return null
         val bytes = try {
-            withContext(Dispatchers.Default) {
-                ByteArrayOutputStream().use { out ->
-                    val quality = if (format == Bitmap.CompressFormat.JPEG) 82 else 100
-                    if (!image.compress(format, quality, out)) return@use null
-                    if (format == Bitmap.CompressFormat.JPEG && out.size() > WorkflowResultImages.MAX_IMAGE_BYTES)
-                        return@use null
-                    out.toByteArray()
-                }
-            }
+            encodeBitmap(image, format)
         } finally {
             image.recycle()
         }
         return bytes.takeIf { viewport() == view }
+    }
+
+    private suspend fun encodeBitmap(image: Bitmap, format: Bitmap.CompressFormat): ByteArray? =
+        withContext(Dispatchers.Default) {
+            ByteArrayOutputStream().use { out ->
+                val quality = if (format == Bitmap.CompressFormat.JPEG) 82 else 100
+                if (!image.compress(format, quality, out)) return@use null
+                if (format == Bitmap.CompressFormat.JPEG && out.size() > WorkflowResultImages.MAX_IMAGE_BYTES)
+                    return@use null
+                out.toByteArray()
+            }
+        }
+
+    /** PNG, OCR and visual comparisons use the same cropped frame and coordinate space. */
+    internal suspend fun observeWorkflowVisual(includePng: Boolean = true, allowEmptyOcr: Boolean = false): WorkflowVisualObservation {
+        val view = workflowViewport() ?: throw WorkflowObservationFailure("window_unavailable")
+        val image = latestCroppedFrame(view) ?: throw WorkflowObservationFailure("frame_unavailable")
+        val capturedAtNanos = SystemClock.elapsedRealtimeNanos()
+        try {
+            if (isBlack(image)) throw WorkflowObservationFailure("frame_unavailable")
+            val grid = FrameGrid.sample(image.width, image.height, image::getPixel)
+                ?: throw WorkflowObservationFailure("frame_unavailable")
+            val png = if (includePng) {
+                encodeBitmap(image, Bitmap.CompressFormat.PNG) ?: throw WorkflowObservationFailure("png_unavailable")
+            } else null
+            val captureResult = includePng && collectingImages()
+            val jpeg = if (captureResult) encodeBitmap(image, Bitmap.CompressFormat.JPEG) else null
+            currentCoroutineContext().ensureActive()
+            val crop = Rect(0, 0, image.width, image.height)
+            val rows = recognize(prepareOcr(image, crop, darkInk = false, magnify = false), crop, view)
+            if (workflowViewport() != view) throw WorkflowObservationFailure("window_changed")
+            val ocrIssue = when {
+                rows == null -> "ocr_unavailable"
+                rows.isEmpty() -> "ocr_empty"
+                else -> null
+            }
+            if (ocrIssue != null && !allowEmptyOcr) throw WorkflowObservationFailure(ocrIssue)
+            val screen = snapshotFor(view)
+            if (screen.protected) {
+                rememberViewport(null)
+                throw WorkflowObservationFailure("window_protected")
+            }
+            currentCoroutineContext().ensureActive()
+            if (captureResult) observeImage(jpeg)
+            // A focused, bounded window that dims the app behind it is strong modal evidence.
+            val separateWindow = view.hostActivity.endsWith("|dim") &&
+                (view.width < view.displayWidth * 0.90 || view.height < view.displayHeight * 0.85)
+            return WorkflowVisualObservation(requireNotNull(lastObservedWindow), screen, png, grid, rows.orEmpty(),
+                capturedAtNanos, separateWindow, ocrIssue)
+        } finally {
+            image.recycle()
+        }
+    }
+
+    private suspend fun workflowViewport(): Viewport? {
+        val current = viewport()
+        if (!displayUsable()) {
+            rememberViewport(null)
+            throw WorkflowObservationFailure("window_protected")
+        }
+        rememberViewport(current)
+        return current
     }
 
     override suspend fun screenshotPng(): ByteArray? =
@@ -187,7 +275,7 @@ internal class AdbWorkflowScreenPort(
 
     override suspend fun standaloneScreenshot(): Pair<ByteArray, ScreenSnapshot> {
         val view = checkNotNull(awaitViewport()) { "后台屏没有当前任务授权的应用窗口" }
-        val image = checkNotNull(encode(view, Bitmap.CompressFormat.JPEG)) { "无法取得当前微信窗口的截图" }
+        val image = checkNotNull(encode(view, Bitmap.CompressFormat.JPEG)) { "无法取得当前目标窗口的截图" }
         return image to snapshotFor(view)
     }
 
@@ -247,15 +335,65 @@ internal class AdbWorkflowScreenPort(
         return readText(Region(left, top, right, bottom), darkInk, true).orEmpty()
     }
 
-    private fun prepareOcr(image: Bitmap, crop: Rect, darkInk: Boolean, magnify: Boolean): Bitmap {
+    override suspend fun readWorkflowOcrBatch(
+        screen: ScreenSnapshot,
+        window: Int,
+        probes: List<WorkflowOcrProbe>,
+        baseline: FrameGrid?,
+        evidenceRegions: List<List<Int>>,
+    ): WorkflowOcrBatch {
+        val view = lastViewport
+        if (view == null || lastObservedWindow != window || target != screen.packageName ||
+            view.width != screen.width || view.height != screen.height || viewport() != view)
+            return WorkflowOcrBatch("window_changed")
+        val image = frame(view) ?: return WorkflowOcrBatch(if (viewport() == view) "frame_unavailable" else "window_changed")
+        try {
+            val initial = FrameGrid.sample(image.width, image.height, image::getPixel)
+                ?: return WorkflowOcrBatch("frame_unavailable")
+            if (baseline != null && workflowOcrRegionsChanged(baseline, initial, evidenceRegions))
+                return WorkflowOcrBatch("region_changed")
+            val samples = probes.map { probe ->
+                val (left, top, right, bottom) = probe.region
+                val crop = Region(left, top, right, bottom).pixels(image.width, image.height)
+                val prepared = prepareOcr(image, crop, darkInk = probe.mode == WorkflowOcrMode.DARK_INK,
+                    magnify = true, highlightGreen = probe.mode == WorkflowOcrMode.GREEN_HIGHLIGHT)
+                val lines = recognize(prepared, crop, view)
+                val status = when {
+                    lines == null -> "ocr_unavailable"
+                    lines.isEmpty() -> "no_text"
+                    else -> "recognized"
+                }
+                WorkflowOcrSample(probe, status, lines.orEmpty())
+            }
+            if (viewport() != view || lastObservedWindow != window) return WorkflowOcrBatch("window_changed", samples)
+            val after = frame(view, 0)
+                ?: return WorkflowOcrBatch(if (viewport() == view) "frame_unavailable" else "window_changed", samples)
+            try {
+                val final = FrameGrid.sample(after.width, after.height, after::getPixel)
+                    ?: return WorkflowOcrBatch("frame_unavailable", samples)
+                if (workflowOcrRegionsChanged(initial, final, evidenceRegions))
+                    return WorkflowOcrBatch("region_changed", samples)
+            } finally {
+                after.recycle()
+            }
+            return WorkflowOcrBatch(samples = samples)
+        } finally {
+            image.recycle()
+        }
+    }
+
+    private fun prepareOcr(image: Bitmap, crop: Rect, darkInk: Boolean, magnify: Boolean, highlightGreen: Boolean = false): Bitmap {
         val width = crop.width()
         val height = crop.height()
         val pixels = IntArray(width * height)
         image.getPixels(pixels, 0, width, crop.left, crop.top, width, height)
-        if (darkInk) for (i in pixels.indices) {
+        if (darkInk || highlightGreen) for (i in pixels.indices) {
             val color = pixels[i]
-            val shade = maxOf(Color.red(color), Color.green(color), Color.blue(color))
-            pixels[i] = if (shade < 134) Color.BLACK else Color.WHITE
+            val red = Color.red(color)
+            val green = Color.green(color)
+            val blue = Color.blue(color)
+            val ink = if (highlightGreen) green - maxOf(red, blue) >= 25 else maxOf(red, green, blue) < 134
+            pixels[i] = if (ink) Color.BLACK else Color.WHITE
         }
         val native = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
         if (!magnify || width.toLong() * height * 4 > 5_000_000) return native

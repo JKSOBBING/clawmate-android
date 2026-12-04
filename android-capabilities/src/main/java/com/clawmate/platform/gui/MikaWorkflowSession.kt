@@ -7,8 +7,10 @@ import android.os.Build
 import com.clawmate.platform.display.WirelessDisplayPairing
 import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
+import com.clawmate.app.task.runner.GUI_DIAGNOSTICS
 import com.clawmate.app.task.runner.StepOutcome
 import com.clawmate.app.task.runner.WorkflowGuiTask
+import com.clawmate.app.task.runner.WorkflowStepDiagnosticException
 import com.clawmate.platform.display.BackgroundDisplay
 import com.clawmate.platform.mika.MikaRunStore
 import com.clawmate.platform.mika.MikaEndpoints
@@ -66,8 +68,9 @@ class MikaWorkflowSession(
     internal val parallelHistory: Boolean = false,
     private val readChatDates: Boolean = parallelHistory,
 ) : WorkflowGuiTask, Closeable {
+    private val reviewing = autoSave
     private var pendingChatNavigation: String? = null
-    private var visualWechat = false
+    private var screenRoute = WorkflowScreenRoute.SPECIALIZED
     private var visualDisplay: BackgroundDisplay? = null
     private var visualPort: AdbWorkflowScreenPort? = null
     private var visualPreview: MikaDisplayCard? = null
@@ -75,7 +78,7 @@ class MikaWorkflowSession(
     @Volatile private var visualStep: Job? = null
 
     override suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean {
-        if (!visualWechat || readChatDates || millis != 1_000L || previous == null) return false
+        if (!directChatCapture || screenRoute != WorkflowScreenRoute.ADB || readChatDates || millis != 1_000L || previous == null) return false
         if (previous["action"] != JsonPrimitive("swipe_with_coords")) return false
         val settled = (previous["settled"] as? JsonPrimitive)?.booleanOrNull ?: return false
         val port = activeVisualPort() ?: return false
@@ -88,9 +91,13 @@ class MikaWorkflowSession(
         return true
     }
 
-    internal fun bindNamedConversation(definition: WorkflowDefinition) {
+    internal fun bindWorkflow(definition: WorkflowDefinition) {
         pendingChatNavigation = requestedWechatConversation(definition)
-        visualWechat = directChatCapture && collection != null && pendingChatNavigation != null
+        screenRoute = if (collection == null) WorkflowScreenRoute.SPECIALIZED
+            else workflowScreenRoute(definition, reviewing, directChatCapture)
+        if (directChatCapture && pendingChatNavigation != null && screenRoute == WorkflowScreenRoute.ADB) {
+            packageName = "com.tencent.mm"
+        }
         collection?.chatTarget = WechatCaptureTarget(pendingChatNavigation)
     }
     internal suspend fun routingModel(): ChatModel? {
@@ -127,8 +134,8 @@ class MikaWorkflowSession(
 
     internal val collection = modelAccess?.let { VirtualWorkflowCollection(activity, it, if (autoSave) DailyReview.at(
         runName.removePrefix("android-").substringBefore('-').toLongOrNull() ?: System.currentTimeMillis(), reviewTask) else null, directChatCapture) }
-    internal suspend fun runPublic(definition: com.clawmate.app.task.model.WorkflowDefinition) =
-        GuiControlEntry.runWorkflow(activity, definition, requireNotNull(modelAccess), destination, requireNotNull(collection))
+    internal suspend fun runPublic(definition: WorkflowDefinition, nodes: PublicWorkflowNodes) =
+        GuiControlEntry.runWorkflow(activity, definition, requireNotNull(modelAccess), destination, requireNotNull(collection), nodes)
 
     internal val previewState = MikaPreviewState(zoomed = true, hidden = false)
     internal var packageName = ""
@@ -217,36 +224,40 @@ class MikaWorkflowSession(
     }
 
     private suspend fun runLocalStep(step: WorkflowStep, open: Boolean): MikaPhoneResult {
-        if (!visualWechat) return MikaPhoneEntry.runLocal(activity, this, step, open)
+        if (screenRoute != WorkflowScreenRoute.ADB) return MikaPhoneEntry.runLocal(activity, this, step, open)
         return withContext(Dispatchers.Main.immediate) {
-            if (Build.VERSION.SDK_INT < 34) return@withContext MikaPhoneResult("blocked", "虚拟屏采集需要 Android 14 及以上")
+            if (Build.VERSION.SDK_INT < 34) return@withContext MikaPhoneResult("blocked", "虚拟屏任务需要 Android 14 及以上")
             visualStep = currentCoroutineContext()[Job]
             try {
                 GuiControlEntry.foreground(activity)
                 val result = withTimeoutOrNull(MikaPhoneRun.GUI_BUDGET_MS) {
-                    if (open) openVisualWechat() else {
+                    if (open) openVisualApp(step.taskDescription.orEmpty()) else {
                         val port = checkNotNull(activeVisualPort()) { "工作流原虚拟屏已释放" }
-                        port.checkAppAccess()
+                        // Ordinary visual navigation verifies the authorized viewport in its retry loop.
+                        if (step.type != "gui_task" || step.action in VirtualWorkflowCollection.actions || usesChatNavigation(step))
+                            port.checkAppAccess()
                         MikaPhoneResult("success", "已完成工作流动作", performAction(step, port))
                     }
                 }
-                result ?: MikaPhoneResult("cancelled", "虚拟屏采集已超时")
+                result ?: MikaPhoneResult("cancelled", "虚拟屏任务超时")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: CollectionDeclined) {
                 MikaPhoneResult("cancelled", "已取消本次采集")
+            } catch (diagnostic: WorkflowStepDiagnosticException) {
+                throw diagnostic
             } catch (failure: Exception) {
-                MikaPhoneResult("failed", failure.message ?: "虚拟屏采集动作失败")
+                MikaPhoneResult("failed", failure.message ?: "虚拟屏动作失败")
             } finally {
                 visualStep = null
             }
         }
     }
 
-    private suspend fun openVisualWechat(): MikaPhoneResult {
-        val target = "com.tencent.mm"
-        if (activeVisualPort() != null) {
-            checkNotNull(activeVisualPort()).checkAppAccess()
+    private suspend fun openVisualApp(goal: String): MikaPhoneResult {
+        val existing = activeVisualPort()
+        if (existing != null) {
+            existing.checkAppAccess()
             return MikaPhoneResult("success", "已在虚拟屏打开 $appName")
         }
         if (!BackgroundDisplay.available) {
@@ -256,8 +267,12 @@ class MikaWorkflowSession(
             }
         }
         GuiControlEntry.foreground(activity)
-        val app = GuiControlEntry.launchers(activity, target).firstOrNull()
-            ?: return MikaPhoneResult("blocked", "工作流的目标应用已不可用")
+        val app = if (packageName.isNotEmpty()) {
+            GuiControlEntry.launchers(activity, packageName).firstOrNull()
+                ?: return MikaPhoneResult("blocked", "工作流的目标应用已不可用")
+        } else MikaPhoneEntry.chooseWorkflowApp(activity, goal, this)
+            ?: return MikaPhoneResult("cancelled", "未选择应用")
+        val target = app.activityInfo.packageName
         val label = app.loadLabel(activity.packageManager).toString().take(40)
         val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(ComponentName(target, app.activityInfo.name))
@@ -295,26 +310,43 @@ class MikaWorkflowSession(
         if (packageName.isEmpty() || displayId <= 0) return StepOutcome.Failure("独立动作需要已打开的工作流虚拟屏")
         val result = if (collection != null) runLocalStep(step, false)
             else MikaPhoneEntry.runCloud(activity, "工作流 " + step.action, url, model, key, workflow = this, workflowAction = step)
-        return result.workflowOutput?.let(StepOutcome::Success) ?: when (result.status) {
+        result.diagnosticFailure()?.let { return it }
+        return result.workflowOutput?.let { output ->
+            StepOutcome.Success(JsonObject(output - GUI_DIAGNOSTICS), result.guiDiagnostics)
+        } ?: when (result.status) {
             "cancelled" -> StepOutcome.Cancelled(result.message)
             else -> StepOutcome.Failure(result.message)
         }
     }
 
+    private val MikaPhoneResult.guiDiagnostics: JsonObject?
+        get() = workflowOutput?.get(GUI_DIAGNOSTICS) as? JsonObject
+
+    private fun MikaPhoneResult.diagnosticFailure(): StepOutcome? {
+        if (status == "success") return null
+        val diagnostics = guiDiagnostics ?: return null
+        return if (status == "needs_user") StepOutcome.NeedsUser(message, diagnostics)
+        else StepOutcome.Failure(message, guiDiagnostics = diagnostics)
+    }
+
     private fun localOutcome(result: MikaPhoneResult, before: Int): StepOutcome {
         val count = requireNotNull(collection).requests.get() - before
+        result.diagnosticFailure()?.let { return it }
         return when (result.status) {
             "success" -> StepOutcome.Success(buildJsonObject {
-                result.workflowOutput?.forEach { (key, value) -> put(key, value) }
+                result.workflowOutput?.forEach { (key, value) -> if (key != GUI_DIAGNOSTICS) put(key, value) }
                 put("display_id", displayId)
                 put("package_name", packageName)
                 put("model_requests", count)
                 put("executor", if (count == 0) "workflow" else "mika")
-            })
+            }, result.guiDiagnostics)
             "cancelled" -> StepOutcome.Cancelled(result.message)
             else -> StepOutcome.Failure(result.message)
         }
     }
+
+    private fun usesChatNavigation(step: WorkflowStep): Boolean =
+        pendingChatNavigation != null && step.id == "2" && step.action == null
 
     internal suspend fun performAction(step: WorkflowStep, port: CollectionScreenPort) = when (step.action) {
         "screenshot" -> {
@@ -334,7 +366,7 @@ class MikaWorkflowSession(
                     chatContext?.let { put("chat_frame_context", it) }
                     put("file_name", name); put("width", screen.width); put("height", screen.height)
                     put("image_path", path); put("image_b64", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
-                    put("reused_screenshot", false); put("source_screenshot", if (visualWechat) "adb_display" else "mika_window")
+                    put("reused_screenshot", false); put("source_screenshot", if (port is AdbWorkflowScreenPort) "adb_display" else "mika_window")
                     put("result_screenshot_path", path); put("result_screenshot_paths", buildJsonArray { add(JsonPrimitive(path)) })
                 }
             }
@@ -363,7 +395,7 @@ class MikaWorkflowSession(
                     .begin(runId, step.taskDescription.orEmpty(), "Decider", origin = "workflow")
                 try {
                     val contact = pendingChatNavigation
-                    val output = if (contact != null && step.id == "2" && step.action == null) {
+                    val output = if (contact != null && usesChatNavigation(step)) {
                         pendingChatNavigation = null
                         runner.openWechatConversation(port, packageName, appName, step, recorder, contact).also {
                             if (directChatCapture) port.positionCollection(last = true)
@@ -371,6 +403,9 @@ class MikaWorkflowSession(
                     } else WorkflowDeciderStep.run(runner, port, packageName, appName, step, recorder)
                     recorder.close("success", "已将 GUI 步骤交回工作流")
                     output
+                } catch (diagnostic: WorkflowStepDiagnosticException) {
+                    recorder.close(if (diagnostic.needsUser) "needs_user" else "failed", diagnostic.message)
+                    throw diagnostic
                 } catch (failure: Exception) {
                     val cancelled = failure is kotlinx.coroutines.CancellationException || failure is CollectionDeclined
                     recorder.close(if (cancelled) "cancelled" else "failed", if (cancelled) "工作流已停止" else "GUI 步骤未完成")
@@ -400,6 +435,7 @@ class MikaWorkflowSession(
             MikaPhoneEntry.runCloud(activity, goal, url, model, key,
                 visionConfig = vision, workflow = this, openOnly = openOnly, maxSteps = step.maxSteps?.toInt())
         }
+        result.diagnosticFailure()?.let { return it }
         var extractionError = ""
         val paths = if (result.status == "success" && extract) {
             try { withContext(Dispatchers.IO) { images.publish() } }
@@ -429,7 +465,7 @@ class MikaWorkflowSession(
                         put("result_extraction_error", extractionError.ifEmpty { "当前目标窗口无法提供可核验的结果截图" })
                     }
                 }
-            })
+            }, result.guiDiagnostics)
             "cancelled" -> StepOutcome.Cancelled(result.message)
             "unverified" -> StepOutcome.Failure("尚未核实采集结果。\n" + result.message)
             "blocked", "needs_user" -> StepOutcome.Unsupported(result.message)

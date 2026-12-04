@@ -390,6 +390,9 @@ class PlatformBridge(private val activity: StageActivity) :
     fun workflowDeciderHttpAllowed(url: String): Boolean = com.clawmate.platform.mika.MikaVisionConfig.run {
         permitsWorkflowHttp(url, workflowHttpOrigin(activity))
     }
+    fun workflowRequiresAccessibility(raw: String, autoSave: Boolean, directChatCapture: Boolean): Boolean =
+        com.clawmate.platform.gui.workflowRequiresAccessibility(raw, autoSave, directChatCapture)
+
     fun workflowStartCollection(raw: String, runName: String, autoSave: Boolean, destination: String, directChatCapture: Boolean = false): String {
         require(destination.length <= 240 && destination.none(Char::isISOControl))
         return startWorkflow(raw, interactive = true, collectionRun = runName, autoSave = autoSave, destination = destination, directChatCapture = directChatCapture)
@@ -445,6 +448,7 @@ class PlatformBridge(private val activity: StageActivity) :
                 JSONObject().put("id", step.stepId).put("type", step.type).put("status", step.status.name.lowercase())
                     .put("message", step.note).put("detail", step.detail)
                     .put("output", step.output?.let { JSONObject(it.toString()) })
+                    .put("gui_diagnostics", step.guiDiagnostics?.let { JSONObject(it.toString()) })
             })).toString()
         val mailbox = workflowModels[id]
         val tools = mailbox?.requests().orEmpty()

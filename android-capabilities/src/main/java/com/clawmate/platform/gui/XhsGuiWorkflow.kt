@@ -183,7 +183,7 @@ internal data class XhsPublicSearch(val open: WorkflowStep?, val collect: Workfl
 
 internal class XhsGuiRun(
     val search: XhsPublicSearch, val model: WorkflowModelTool,
-    val collection: VirtualWorkflowCollection,
+    val collection: VirtualWorkflowCollection, val nodes: PublicWorkflowNodes,
 ) {
     val result = CompletableDeferred<WorkflowRunResult>()
     val keyword = search.keyword
@@ -191,9 +191,21 @@ internal class XhsGuiRun(
     val targetTab = search.category ?: XhsGuiWorkflow.DEFAULT_TAB
     val localPolicy = prompt == XhsGuiWorkflow.DEFAULT_PROMPT
     var displayId: Int? = null
+        private set
     var selectedTab: String? = null
     var linkRetried = false
     private var modelRequests = 0
+
+    fun observeDisplay(id: Int): Boolean {
+        if (displayId == null) {
+            displayId = id
+            search.open?.let { nodes.record(openReceipt(it)) }
+        }
+        return nodes.isAdmitted(search.collect)
+    }
+
+    private fun openReceipt(open: WorkflowStep) = StepResult(open.id, open.type, RunStatus.SUCCESS, "已打开小红书",
+        output = buildJsonObject { put("display_id", displayId); put("package", XhsGuiWorkflow.PACKAGE) })
 
     suspend fun decide(request: WorkflowModelRequest): String {
         modelRequests++
@@ -220,9 +232,7 @@ internal class XhsGuiRun(
                     add(StepResult(open.id, open.type, status, message))
                     return@buildList
                 }
-                add(StepResult(open.id, open.type, RunStatus.SUCCESS, "已打开小红书", output = buildJsonObject {
-                    put("display_id", displayId); put("package", XhsGuiWorkflow.PACKAGE)
-                }))
+                add(openReceipt(open))
             }
             add(StepResult(search.collect.id, search.collect.type, status, message, output = output))
         }

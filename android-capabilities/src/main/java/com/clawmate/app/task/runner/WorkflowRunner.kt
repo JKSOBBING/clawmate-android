@@ -72,6 +72,7 @@ class FileWorkflowDailyLogSink(private val baseDir: File) : WorkflowDailyLogSink
 }
 
 fun interface WorkflowGuiTask {
+    suspend fun executeSpecialStep(step: WorkflowStep): StepOutcome? = null
     fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {}
     fun isStandaloneLaunch(goal: String): Boolean = false
     suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean = false
@@ -305,10 +306,16 @@ class WorkflowRunnerImpl(
             return
         }
         if (!ensureBudget(session, step, "top-level step")) return
-        val outcome = try { execute(session, step, deadlineNanos) }
-            catch (e: IllegalArgumentException) { StepOutcome.Failure(e.message ?: "工作流参数无效") }
+        val started = nowNanos()
+        val outcome = try {
+            execute(session, step, deadlineNanos)
+        } catch (diagnostic: WorkflowStepDiagnosticException) {
+            diagnostic.outcome()
+        } catch (invalid: IllegalArgumentException) {
+            StepOutcome.Failure(invalid.message ?: "工作流参数无效")
+        }
         if (session.blocked == null) {
-            applyOutcome(session, step, outcome)
+            applyOutcome(session, step, outcome, (nowNanos() - started) / 1_000_000L)
         } else if (step.type == "if" || step.type == "loop") {
             session.results += StepResult(session.prefix + step.id, step.type, requireNotNull(session.blocked), step.escapedName, session.blockedMessage)
         }
@@ -320,6 +327,16 @@ class WorkflowRunnerImpl(
     }
 
     private suspend fun execute(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
+        if (guiTask != null) {
+            val outcome = try {
+                withTimeout(((deadlineNanos - nowNanos()) / 1_000_000L).coerceAtLeast(1)) {
+                    guiTask.executeSpecialStep(step)
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                return StepOutcome.Failure("GUI 工作流已超时")
+            }
+            if (outcome != null) return outcome
+        }
         if (step.type in setOf("gui_action", "gui_task", "android_accessibility") && step.action in
             setOf("collection_open_app", "collection_navigate", "collection_read_pages", "collection_model_read", "collection_preview")) {
             val raw = step.raw.mapValues { (_, value) ->
@@ -352,11 +369,22 @@ class WorkflowRunnerImpl(
         }.trim()
         if (goal.length !in 1..1000 || goal.contains("\${")) return StepOutcome.Failure("GUI 任务描述为空、过长或含未解析变量")
         if (step.maxSteps != null && step.maxSteps !in 1..Int.MAX_VALUE.toLong()) return StepOutcome.Failure("max_steps 必须为正整数")
-        val openOnly = step === session.openingStep && (session.hasFollowingGui ||
+        val verification = step.raw.filterKeys { it == "arrival" || it == "search_result" }
+        fun resolveRule(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> JsonObject(value.mapValues { resolveRule(it.value) })
+            is JsonArray -> JsonArray(value.map(::resolveRule))
+            is JsonPrimitive -> if (value.isString) JsonPrimitive(WorkflowVariableResolver.resolve(value.content) { expression ->
+                session.lookup(expression)
+            }) else value
+        }
+        val resolved = if (verification.isEmpty()) step else step.copy(raw = JsonObject(step.raw + verification.mapValues {
+            resolveRule(it.value)
+        }))
+        val openOnly = verification.isEmpty() && step === session.openingStep && (session.hasFollowingGui ||
             boolOf(step.raw["extract_result"]) != true && port.isStandaloneLaunch(goal))
         val captureDay = runDateProvider()
         val result = try {
-            withTimeout(((deadline - nowNanos()) / 1_000_000L).coerceAtLeast(1)) { port.execute(step, goal, openOnly) }
+            withTimeout(((deadline - nowNanos()) / 1_000_000L).coerceAtLeast(1)) { port.execute(resolved, goal, openOnly) }
         } catch (timeout: TimeoutCancellationException) { return StepOutcome.Failure("GUI 工作流已超时") }
         if (!openOnly && result is StepOutcome.Success && boolOf(step.raw["extract_result"]) == true) {
             val output = result.output
@@ -371,14 +399,14 @@ class WorkflowRunnerImpl(
                 if (error.isEmpty() && extraction["outcome"] != JsonPrimitive("uncertain")) {
                     appendSummary(session, captureDay, summary)
                 }
-                return StepOutcome.Success(buildJsonObject {
+                return result.copy(output = buildJsonObject {
                     output.forEach { (key, value) -> put(key, value) }
                     put("result", extraction)
                     if (error.isNotEmpty()) put("result_extraction_error", error)
                     put("response", if (error.isEmpty()) summary else answer.ifEmpty { summary })
                 })
             }
-            if (answer.isEmpty()) return StepOutcome.Failure("未收到采集结果")
+            if (answer.isEmpty()) return StepOutcome.Failure("未收到采集结果", guiDiagnostics = result.guiDiagnostics)
             replaceSummary(session, answer, captureDay)
         }
         return result
@@ -771,7 +799,10 @@ class WorkflowRunnerImpl(
         return effective == millis && nowNanos() < deadlineNanos
     }
 
-    private fun applyOutcome(session: Session, step: WorkflowStep, outcome: StepOutcome) {
+    private fun applyOutcome(session: Session, step: WorkflowStep, outcome: StepOutcome, elapsedMs: Long) {
+        fun timed(diagnostics: JsonObject?): JsonObject? = diagnostics?.let {
+            JsonObject(it + ("elapsed_ms" to JsonPrimitive(elapsedMs)))
+        }
         when (outcome) {
             is StepOutcome.Success -> {
                 session.stepOutputs[step.id] = outcome.output
@@ -780,7 +811,12 @@ class WorkflowRunnerImpl(
                         step.action in setOf("screenshot", "swipe", "swipe_with_coords") || outcome.output.containsKey("model_requests") ->
                         JsonObject(outcome.output - "image_b64" - "saved_summary" - "chat_frame_context")
                     else -> null
-                })
+                }, guiDiagnostics = timed(outcome.guiDiagnostics))
+            }
+            is StepOutcome.NeedsUser -> {
+                block(session, RunStatus.BLOCKED, "第 ${step.id} 步需要处理：${outcome.reason}")
+                session.results += StepResult(session.prefix + step.id, step.type, RunStatus.BLOCKED, "needs_user",
+                    outcome.reason, guiDiagnostics = timed(outcome.guiDiagnostics))
             }
             is StepOutcome.Unsupported -> {
                 block(session, RunStatus.BLOCKED, "第 ${step.id} 步不受支持：${outcome.reason}")
@@ -796,7 +832,8 @@ class WorkflowRunnerImpl(
             }
             is StepOutcome.Failure -> {
                 block(session, RunStatus.FAILED, "第 ${step.id} 步失败：${outcome.message}")
-                session.results += StepResult(session.prefix + step.id, step.type, RunStatus.FAILED, "failed", outcome.message, outcome.output)
+                session.results += StepResult(session.prefix + step.id, step.type, RunStatus.FAILED, "failed",
+                    outcome.message, outcome.output, guiDiagnostics = timed(outcome.guiDiagnostics))
             }
         }
     }

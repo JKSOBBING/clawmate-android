@@ -370,7 +370,11 @@ await check('all task cards use the same interactive workflow entry in phone mod
   assert.deepEqual(calls, ['pc']);
 });
 
-await check('all eleven common task graphs and their offline fallbacks match the pinned Harmony workflows', () => {
+const verificationFields = {
+  default_bilibili_history: ['arrival'], default_ele_order: ['arrival'],
+  default_weixin_chat: ['arrival', 'search_result'], default_weixin_today_chat: ['arrival', 'search_result']
+};
+await check('common task graphs preserve the pinned Harmony steps and package Android verification fields', () => {
   const resources = generated.replace(/ets\/$/, 'resources/rawfile/workflows/configs/');
   const locked = '.arkui-x-validation/reference/entry/src/main/resources/rawfile/workflows/configs/';
   const {WorkflowStorage} = module(generated + 'utils/WorkflowStorage.ets','WorkflowStorage');
@@ -382,8 +386,78 @@ await check('all eleven common task graphs and their offline fallbacks match the
     if (id.startsWith('default_weixin_')) reference.context.contact_name = '';
     if (id === 'default_weixin_chat') reference.metadata.description = '收集指定微信用户近5页的聊天记录';
     const stock = JSON.parse(fs.readFileSync(resources + file, 'utf8'));
-    assert.deepEqual(stock, reference, id);
+    const sharedGraph = structuredClone(stock);
+    for (const field of verificationFields[id] || []) {
+      assert.equal(typeof stock.steps[1][field], 'object', `${id} ${field}`);
+      assert.ok(stock.steps[1][field], `${id} ${field}`);
+      delete sharedGraph.steps[1][field];
+    }
+    assert.deepEqual(sharedGraph, reference, id);
     assert.deepEqual(JSON.parse(WorkflowStorage.androidWorkflowFallback(id)), stock, id);
+  }
+});
+
+await check('verification-rule upgrade is additive, repeatable, and preserves stored workflow edits', () => {
+  const {WorkflowSwipeConfig} = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
+  const {WorkflowStorage} = module(generated + 'utils/WorkflowStorage.ets', 'WorkflowStorage', {
+    WorkflowSwipeConfig, parseJsonCompat: JSON.parse, stringifyJsonCompat: JSON.stringify
+  });
+  for (const [id, fields] of Object.entries(verificationFields)) {
+    const stock = JSON.parse(WorkflowStorage.androidWorkflowFallback(id));
+    const saved = structuredClone(stock);
+    saved.context = { ...saved.context, preservedValue: 'original', contact_name: '已有联系人' };
+    saved.defaults = { ...saved.defaults, output_dir: 'original-output' };
+    saved.metadata.description = '自定义名称';
+    saved.unknownRoot = { keep: true };
+    for (const field of fields) delete saved.steps[1][field];
+    const expected = structuredClone(saved);
+    for (const field of fields) expected.steps[1][field] = stock.steps[1][field];
+    const upgraded = WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(saved));
+    assert.deepEqual(JSON.parse(upgraded), expected, id);
+    assert.equal(WorkflowStorage.migrateBundledWorkflow(id, upgraded), '', id);
+
+    const alteredGoal = structuredClone(saved);
+    alteredGoal.steps[1].task_description += ' 自定义位置';
+    assert.equal(WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(alteredGoal)), '', id);
+    const alteredAction = structuredClone(saved);
+    alteredAction.steps[0].package_name = 'example.other';
+    assert.equal(WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(alteredAction)), '', id);
+    const customizedRule = structuredClone(saved);
+    customizedRule.steps[1].arrival = { all: [{ text: '用户选定的页面' }] };
+    if (fields.includes('search_result')) {
+      const withSearch = JSON.parse(WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(customizedRule)));
+      assert.deepEqual(withSearch.steps[1].arrival, customizedRule.steps[1].arrival);
+      assert.deepEqual(withSearch.steps[1].search_result, stock.steps[1].search_result);
+    } else {
+      assert.equal(WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(customizedRule)), '', id);
+    }
+  }
+});
+
+await check('only unchanged stock arrival rules gain missing nested OCR defaults', () => {
+  const {WorkflowSwipeConfig} = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
+  const {WorkflowStorage} = module(generated + 'utils/WorkflowStorage.ets', 'WorkflowStorage', {
+    WorkflowSwipeConfig, parseJsonCompat: JSON.parse, stringifyJsonCompat: JSON.stringify
+  });
+  for (const id of Object.keys(verificationFields)) {
+    const stock = JSON.parse(WorkflowStorage.androidWorkflowFallback(id));
+    const saved = structuredClone(stock);
+    saved.context = { ...saved.context, contact_name: '已有联系人', preservedValue: 'keep' };
+    delete saved.steps[1].arrival.ocr_fallback;
+    const expected = structuredClone(saved);
+    expected.steps[1].arrival.ocr_fallback = stock.steps[1].arrival.ocr_fallback;
+    const migrated = WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(saved));
+    assert.deepEqual(JSON.parse(migrated), expected, id);
+    assert.equal(WorkflowStorage.migrateBundledWorkflow(id, migrated), '', id);
+    const customRule = structuredClone(saved);
+    customRule.steps[1].arrival.all.push({text: '额外确认条件'});
+    const customField = structuredClone(saved);
+    customField.steps[1].arrival.customMetadata = {keep: true};
+    const explicitNoFallback = structuredClone(saved);
+    explicitNoFallback.steps[1].arrival.ocr_fallback = [];
+    for (const custom of [customRule, customField, explicitNoFallback]) {
+      assert.equal(WorkflowStorage.migrateBundledWorkflow(id, JSON.stringify(custom)), '', id);
+    }
   }
 });
 
@@ -498,7 +572,7 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   graph.context.contact_name = '已有联系人';
   const migrated = JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(graph)));
   assert.equal(migrated.context.contact_name, '已有联系人');
-  const reference = sourceConfig(id);
+  const reference = JSON.parse(fs.readFileSync(generated.replace(/ets\/$/, 'resources/rawfile/workflows/configs/') + id + '.json', 'utf8'));
   const current = JSON.parse(Storage.androidWorkflowFallback(id));
   assert.equal(current.context.contact_name, '');
   assert.deepEqual(current.steps, reference.steps);
@@ -742,11 +816,21 @@ await check('older Weibo tasks retain the editable board limit', () => {
 await check('ordinary nested gui_task uses the authorized Mika host and preserves its failure', async () => {
   const raw = JSON.stringify({ steps: [{ type: 'if', then_steps: [{ type: 'gui_task', task_description: '从屏幕读取文字' }] }] });
   const calls = [];
+  const saved = new Map();
+  const steps = [
+    { id: '1', type: 'gui_task', status: 'success', gui_diagnostics: { elapsed_ms: 320, attempts: 2 } },
+    { id: '2', type: 'gui_task', status: 'blocked', gui_diagnostics: {
+      code: 'needs_user', elapsed_ms: 810, attempts: 3, reasons: ['protected_modal']
+    } }
+  ];
   const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
     AppStorage: { get() { return ''; } },
-    DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic() {} }; ensureReady() {} },
+    DataManagerFacade: class {
+      storage = { ensureDir() {}, writeJsonAtomic(path, value) { saved.set(path, JSON.stringify(value)); } };
+      ensureReady() {}
+    },
     Bridge: { createBridge: () => ({ async callMethod(name, ...args) {
       calls.push(name);
       if (name === 'workflowStartCollection') {
@@ -757,13 +841,18 @@ await check('ordinary nested gui_task uses the authorized Mika host and preserve
       }
       assert.equal(name, 'workflowPoll');
       return JSON.stringify({ v: 1, status: 'done', result: JSON.stringify({
-        status: 'blocked', message: '虚拟屏助手未连接', resultSummary: '', steps: [{ id: '2', type: 'gui_task', status: 'blocked' }]
+        status: 'blocked', message: '需要手动关闭弹窗', resultSummary: '', steps
       }) });
     } }) }
   });
   await assert.rejects(AndroidWorkflow.run('/fixture', { id: 'ordinary' },
-    { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} }, async () => { calls.push('authorize'); }, true), /虚拟屏助手未连接/);
+    { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} }, async () => { calls.push('authorize'); }, true), /需要手动关闭弹窗/);
   assert.deepEqual(calls, ['workflowStartCollection', 'workflowPoll']);
+  const [[path, payload]] = saved;
+  assert.match(path, /\/run_summary\.json$/);
+  const record = JSON.parse(payload);
+  assert.equal(record.status, 'blocked');
+  assert.deepEqual(record.steps, steps);
 });
 
 await check('virtual collection in a nested branch needs no model configuration and records the native request count', async () => {
@@ -803,13 +892,22 @@ await check('stock recent and today WeChat tasks save directly while customized 
     assert.equal(today ? loop.max_times : loop.times, 5);
     assert.equal(loop.steps[1].inputs.time_context, 'capture_only');
     assert.equal(!!loop.steps[1].inputs.json_schema?.contains_today_chat, today);
-    for (const [manual, edited, contact, expected, copied] of [[true,false,'联系人甲',true],[true,true,'联系人甲',false],[false,false,'联系人甲',true],
+    for (const [manual, edited, contact, expected, copied, rules] of [[true,false,'联系人甲',true],[true,true,'联系人甲',false],[false,false,'联系人甲',true],
       [true,false,'',null],[true,false,'  ',null],[true,false,'${context.missing}',null],[true,false,42,null],[true,true,'',false],
-      [true,false,'联系人甲',false,true]]) {
+      [true,false,'联系人甲',false,true], [true,false,'联系人甲',true,false,'legacy'],
+      [true,false,'联系人甲',true,false,'legacy-ocr'], [true,false,'联系人甲',false,false,'custom-ocr'],
+      [true,false,'联系人甲',false,false,'custom']]) {
       const raw = structuredClone(stock);
       raw.context.contact_name = contact;
       assert.equal(WorkflowSwipeConfig.prepare(raw), false);
       if (edited) raw.steps[0].route = ['自定义入口'];
+      if (rules === 'legacy') {
+        delete raw.steps[1].arrival;
+        delete raw.steps[1].search_result;
+      }
+      if (rules === 'legacy-ocr') delete raw.steps[1].arrival.ocr_fallback;
+      if (rules === 'custom-ocr') raw.steps[1].arrival.ocr_fallback = [];
+      if (rules === 'custom') raw.steps[1].arrival = { all: [{ text: '另一个目标页' }] };
       let direct;
       const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow',{
         WorkflowSwipeConfig,

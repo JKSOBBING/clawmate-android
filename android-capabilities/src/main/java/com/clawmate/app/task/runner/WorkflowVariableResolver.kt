@@ -20,6 +20,7 @@ sealed class StepOutcome {
     /** Step ran deterministically and produced [output]. */
     data class Success(
         val output: JsonObject = JsonObject(emptyMap()),
+        val guiDiagnostics: JsonObject? = null,
     ) : StepOutcome()
 
     /** Step requires GUI/HDC/device-control the Android slice cannot perform. */
@@ -28,7 +29,13 @@ sealed class StepOutcome {
     /** Step needs a cloud model / tool that is not configured on this device. */
     data class NotConfigured(val reason: String) : StepOutcome()
 
-    data class Failure(val message: String, val output: JsonObject? = null) : StepOutcome()
+    data class Failure(
+        val message: String,
+        val output: JsonObject? = null,
+        val guiDiagnostics: JsonObject? = null,
+    ) : StepOutcome()
+
+    data class NeedsUser(val reason: String, val guiDiagnostics: JsonObject) : StepOutcome()
 
     data class Cancelled(val reason: String) : StepOutcome()
 
@@ -44,6 +51,7 @@ data class StepResult(
     val note: String,           // short description / reason
     val detail: String = "",    // longer reason text for blocked steps
     val output: JsonObject? = null,
+    val guiDiagnostics: JsonObject? = null,
 )
 
 data class WorkflowSummaryEntry(val day: String, val text: String)

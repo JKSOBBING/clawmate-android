@@ -289,56 +289,24 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
     }
 
     internal suspend fun namedConversationRow(port: ScreenPort, target: String, contact: String,
-        searchResults: Boolean = false, proposedBox: List<Int>? = null): List<Int>? {
+        searchResults: Boolean = false, proposedBox: List<Int>? = null,
+        rule: WorkflowSearchRule? = null, onOcr: (JsonObject) -> Unit = {}): WorkflowSearchRow {
         val screen = safeScreen(port, target)
-        // Full-window OCR can join a row with its timestamp or merge several tab labels.
-        // Re-read the label columns at higher resolution before declaring that the row is missing.
-        val known = screen.elements.filter { !it.secret && !it.editable && it.bounds.size == 4 }.map { it.name.trim() to it.bounds }
-        fun textRows(lines: List<VisibleTextLine>) =
-            lines.filter { it.bounds.size == 4 }.map { it.text.trim() to it.bounds }
-        val whole = known + textRows(port.readVisibleText().orEmpty())
-        val chineseGap = Regex("(?<=[\u3400-\u9fff])\\s+(?=[\u3400-\u9fff])")
-        fun sameText(label: String, expected: String) = label == expected || label.replace(chineseGap, "") == expected
-        fun isListTab(item: Pair<String, List<Int>>): Boolean {
+        if (searchResults) return (rule ?: WorkflowSearchRule.legacyWechat(contact)).find(port, screen, proposedBox, onOcr = onOcr)
+        val ocr = port.readVisibleText().orEmpty()
+        fun isListTab(item: VisibleTextLine): Boolean {
             val (label, bounds) = item
+            if (bounds.size != 4) return false
             val x = (bounds[0] + bounds[2]) / 2
-            return bounds[1] >= 865 && (x in 260..485 && sameText(label, "通讯录") || x in 515..740 && sameText(label, "发现"))
+            return bounds[1] >= 865 && (x in 260..485 && sameWorkflowSearchText(label, "通讯录") ||
+                x in 515..740 && sameWorkflowSearchText(label, "发现"))
         }
         val native = port as? CollectionScreenPort
-        val hasTab = whole.any(::isListTab) || !searchResults && native != null &&
-            (textRows(native.readTextRegion(255, 865, 490, 998, false)).any(::isListTab) ||
-                textRows(native.readTextRegion(510, 865, 740, 998, false)).any(::isListTab))
-        if (!searchResults && !hasTab) {
-            if (native != null) android.util.Log.i("ClawMateWechat", "row footer=false")
-            return null
-        }
-        val sections = if (searchResults) whole.filter { (text, b) -> b[0] <= 145 && b[1] >= 75 &&
-            text.filterNot(Char::isWhitespace) in setOf("联系人", "群聊", "最常使用", "聊天记录", "搜一搜", "小程序", "公众号", "服务") }
-            else emptyList()
-        fun matching(items: List<Pair<String, List<Int>>>) = items.filter { (label, b) ->
-            sameText(label, contact) && b[1] >= 42 && b[3] < 923 &&
-                (!searchResults || sections.filter { it.second[3] <= b[1] }.maxByOrNull { it.second[3] }
-                    ?.first?.filterNot(Char::isWhitespace) in setOf("联系人", "群聊", "最常使用"))
-        }.map { it.second }
-        val bounds = matching(whole).ifEmpty {
-            if (native == null) emptyList() else matching(textRows(native.readTextRegion(145, 76, 800, 918, true)))
-                .filter { it[0] in 152..340 && it[2] < 795 }
-        }.ifEmpty {
-            if (native == null || proposedBox == null || proposedBox[0] !in 145..350 ||
-                proposedBox[2] !in 180..800 || proposedBox[1] < 76 || proposedBox[3] > 918) return@ifEmpty emptyList()
-            val midY = (proposedBox[1] + proposedBox[3]) / 2
-            // Read the full primary-label column, not a box clipped to a possible prefix of another name.
-            val local = matching(textRows(native.readTextRegion(145, midY - 17, 800, midY + 17, false)))
-                .filter { it[0] in 152..340 && it[2] < 795 }
-            android.util.Log.i("ClawMateWechat", "row proposedMidY=$midY localMatches=${local.size}")
-            local
-        }
-        val rows = bounds.map { (it[1] + it[3]) / 2 }
-        if (native != null) android.util.Log.i("ClawMateWechat", "row footer=$hasTab search=$searchResults " +
-            "matches=${bounds.size} minY=${rows.minOrNull()} maxY=${rows.maxOrNull()}")
-        if (bounds.isEmpty()) return null
-        check(rows.maxOrNull()!! - rows.minOrNull()!! < 20) { "有多个同名会话，无法唯一确定联系人" }
-        return bounds.minBy { (it[2] - it[0]) * (it[3] - it[1]) }
+        val hasTab = searchVisibleText(screen, ocr).any(::isListTab) || native != null &&
+            (native.readTextRegion(255, 865, 490, 998, false).any(::isListTab) ||
+                native.readTextRegion(510, 865, 740, 998, false).any(::isListTab))
+        if (!hasTab) return WorkflowSearchRow.Missing("conversation_list_unverified")
+        return WorkflowSearchRule.legacyWechatList(contact).find(port, screen, proposedBox, ocr, onOcr = onOcr)
     }
 
     internal suspend fun chatFrameContext(port: CollectionScreenPort, jpeg: ByteArray, allowLookahead: Boolean = false): JsonObject? {
@@ -408,10 +376,15 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
             return
         }
         accountPage?.let { page ->
-            page.open(port, { safeScreen(port, target) }) { entry, choices, observed ->
-                chooseOnPort(port, target, label, entry, page.heading, choices, observed)
+            if (port is AdbWorkflowScreenPort && page == AccountCollectionPage.BILI) {
+                check(review == null) { "当前历史任务需要日期核验" }
+                BiliHistoryScreen.open(port) { safeScreen(port, target) }
+            } else {
+                page.open(port, { safeScreen(port, target) }) { entry, choices, observed ->
+                    chooseOnPort(port, target, label, entry, page.heading, choices, observed)
+                }
             }
-            accountWindow = (port as? MikaScreenPort)?.lastObservedWindow
+            accountWindow = (port as? CollectionScreenPort)?.lastObservedWindow
             return
         }
         for ((index, entry) in route.withIndex()) {
@@ -444,6 +417,11 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         val accumulator = GuiCollectionAccumulator()
         var limited = false
         val first = GuiCollection(target, label, System.currentTimeMillis(), emptyList(), false, reviewDay = review?.day?.toString().orEmpty())
+        if (port is AdbWorkflowScreenPort && accountPage == AccountCollectionPage.BILI) {
+            check(!visual && review == null) { "当前历史任务需要独立的模型或日期核验" }
+            return BiliHistoryScreen.collect(port, { safeScreen(port, target) }, first, limit, direction != "up",
+                checkNotNull(accountWindow) { "无法核实历史任务原窗口" })
+        }
         for (page in 1..limit) {
             port.waitStable(1400)
             var screen = try { safeScreen(port, target) } catch (failure: IllegalStateException) {
@@ -462,7 +440,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
                     val text = if (account == AccountCollectionPage.ELE) port.readVisibleText().orEmpty() else emptyList()
                     visibleOrders = orderReader?.cards(text).orEmpty()
                     val lines = account.records(screen, text)
-                    val window = (port as? MikaScreenPort)?.lastObservedWindow
+                    val window = (port as? CollectionScreenPort)?.lastObservedWindow
                     // The custom-drawn order list can collapse its tab strip while scrolling.
                     // Require a continuously verified window and a card with a price and item count.
                     val continuedOrders = account == AccountCollectionPage.ELE && window != null && window == accountWindow &&
@@ -484,7 +462,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
             if (evidence != null) {
                 val body = screen.elements.filter { !it.secret && !it.hint && !it.editable }.map { it.name }
                 val inputs = screen.elements.filter { it.editable }.map { it.name }
-                val window = (port as? MikaScreenPort)?.lastObservedWindow
+                val window = (port as? CollectionScreenPort)?.lastObservedWindow
                 val ocr = if (screen.elements.none { it.editable }) port.readVisibleText().orEmpty().map { it.text } else emptyList()
                 val verified = try { safeScreen(port, target) } catch (failure: IllegalStateException) {
                     if (failure is kotlinx.coroutines.CancellationException || !evidence.hasQuotes) throw failure
@@ -492,7 +470,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
                     break
                 }
                 if (verified.width != screen.width || verified.height != screen.height ||
-                    window != (port as? MikaScreenPort)?.lastObservedWindow) {
+                    window != (port as? CollectionScreenPort)?.lastObservedWindow) {
                     if (evidence.hasQuotes) { limited = true; break }
                     error("读取期间目标页发生变化")
                 }

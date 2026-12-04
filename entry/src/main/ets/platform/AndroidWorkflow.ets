@@ -1,6 +1,6 @@
 import { dailyLogEntryBlocks, dailyLogMaxEntryId } from '../utils/DailyLogEntryIdentity';
 import Bridge from '@arkui-x.bridge';
-import { WorkflowTask, WorkflowDefinition, WorkflowStep } from '../utils/WorkflowTypes';
+import { WorkflowTask, WorkflowDefinition, WorkflowJsonMap, WorkflowStep } from '../utils/WorkflowTypes';
 import { WorkflowStorage } from '../utils/WorkflowStorage';
 import { WorkflowCancellation } from '../utils/WorkflowCancellation';
 import { DataManagerFacade } from '../datamanager/DataManagerFacade';
@@ -17,7 +17,9 @@ interface GuiOutput {
   result_screenshot_path?: string; result_screenshot_paths?: string[];
   result?: GuiResult; result_extraction_error?: string;
 }
-interface ExecutionStep { id: string; type?: string; status: string; output?: GuiOutput; }
+interface ExecutionStep {
+  id: string; type?: string; status: string; output?: GuiOutput; gui_diagnostics?: Object;
+}
 interface WorkflowSummaryEntry { day: string; text: string; }
 interface ExecutionResult {
   collectionModelRequests?: number; summaryEntries?: WorkflowSummaryEntry[]; hasSummaryReadFailure?: boolean;
@@ -38,6 +40,37 @@ export class AndroidWorkflow {
       (step.type === 'gui_task' && step.action !== 'collection_open_app' && step.action !== 'collection_model_read') ||
       AndroidWorkflow.needsMika(step.steps || []) || AndroidWorkflow.needsMika(step.then_steps || []) ||
       AndroidWorkflow.needsMika(step.else_steps || []));
+  }
+
+  private static matchesChatTemplate(steps: WorkflowStep[], template: string): boolean {
+    const saved = JSON.parse(WorkflowSwipeConfig.templateSteps(steps)) as WorkflowStep[];
+    const stock = (JSON.parse(template) as WorkflowDefinition).steps;
+    const savedNavigation = saved[1];
+    const stockNavigation = stock[1];
+    if (savedNavigation?.type !== 'gui_task' || stockNavigation?.type !== 'gui_task') { return false; }
+    if (!AndroidWorkflow.matchesArrivalTemplate(savedNavigation.arrival, stockNavigation.arrival) ||
+      (savedNavigation.search_result !== undefined &&
+        JSON.stringify(savedNavigation.search_result) !== JSON.stringify(stockNavigation.search_result))) { return false; }
+    // A saved stock graph may omit the rules or order them differently on the navigation step.
+    savedNavigation.arrival = undefined;
+    savedNavigation.search_result = undefined;
+    stockNavigation.arrival = undefined;
+    stockNavigation.search_result = undefined;
+    return JSON.stringify(saved) === JSON.stringify(stock);
+  }
+
+  private static matchesArrivalTemplate(saved?: Object, stock?: Object): boolean {
+    if (saved === undefined || JSON.stringify(saved) === JSON.stringify(stock)) { return true; }
+    if (saved === null || stock === undefined || stock === null || Array.isArray(saved) || Array.isArray(stock) ||
+      typeof saved !== 'object' || typeof stock !== 'object') { return false; }
+    const savedFields = saved as WorkflowJsonMap;
+    const stockFields = stock as WorkflowJsonMap;
+    if (savedFields['ocr_fallback'] !== undefined || stockFields['ocr_fallback'] === undefined) { return false; }
+    const oldStock: WorkflowJsonMap = {};
+    for (const key of Object.keys(stockFields)) {
+      if (key !== 'ocr_fallback') { oldStock[key] = stockFields[key]; }
+    }
+    return JSON.stringify(savedFields) === JSON.stringify(oldStock);
   }
 
   static async run(filesDir: string, task: WorkflowTask, cancellation: WorkflowCancellation,
@@ -65,7 +98,7 @@ export class AndroidWorkflow {
       const template = task.id === 'default_weixin_today_chat' ? WorkflowStorage.defaultWeixinTodayWorkflow :
         task.id === 'default_weixin_chat' ? WorkflowStorage.defaultWeixinWorkflow : undefined;
       const directChatCapture = wechatCapture && template !== undefined &&
-        WorkflowSwipeConfig.templateSteps(steps) === JSON.stringify((JSON.parse(template()) as WorkflowDefinition).steps);
+        AndroidWorkflow.matchesChatTemplate(steps, template());
       if (directChatCapture) {
         const contact = definition.context?.['contact_name'];
         if (typeof contact !== 'string' || contact.trim().length === 0 || contact.trim().length > 120 ||
@@ -74,7 +107,8 @@ export class AndroidWorkflow {
       let localCollection = AndroidWorkflow.needsMika(steps) ||
         /"type"\s*:\s*"android_accessibility"|"action"\s*:\s*"collection_(open_app|navigate|read_pages|model_read|preview)"/.test(raw);
       if (localCollection) {
-        await ensureCollectionAccess(cancellation, true, !directChatCapture);
+        await ensureCollectionAccess(cancellation, true, async (): Promise<boolean> =>
+          await bridge.callMethod('workflowRequiresAccessibility', raw, autoSave, directChatCapture) as boolean);
         let destination = '';
         const legacyPublicNotes = steps[0]?.action === 'xhs_public_notes';
         const publicNotes = !definition.defaults && steps[0]?.task_description === '打开小红书' && isPublicNotesGraph(steps);
@@ -152,7 +186,7 @@ export class AndroidWorkflow {
           }
           let source = usedModel ? 'android_workflow_model' : 'android_workflow';
           let gui = result.steps.find((step: ExecutionStep): boolean =>
-            !localCollection && step.status === 'blocked' && step.type === 'gui_action');
+            !localCollection && step.status === 'blocked' && step.type === 'gui_action' && step.gui_diagnostics === undefined);
           let message = result.message;
           if (result.status !== 'success' && gui !== undefined) {
             message = '第 ' + gui.id + ' 步需要自动 GUI。请核对设备控制方式。';

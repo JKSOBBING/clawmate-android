@@ -39,9 +39,10 @@ internal class DisplayCollectionTasks(context: Context, private val pkg: String,
         } while (SystemClock.elapsedRealtime() < deadline)
     }
 
-    internal data class Observation(val identity: String, val bounds: Rect) {
+    internal data class Observation(val identity: String, val bounds: Rect, val dimsBehind: Boolean) {
         val token: String get() = identity + "|" +
-            intArrayOf(bounds.left, bounds.top, bounds.right, bounds.bottom).joinToString(",")
+            intArrayOf(bounds.left, bounds.top, bounds.right, bounds.bottom).joinToString(",") +
+            if (dimsBehind) "|dim" else ""
     }
 
     /** Match the task created by our launch to WindowManager's focused window on this display. */
@@ -54,7 +55,7 @@ internal class DisplayCollectionTasks(context: Context, private val pkg: String,
         val uid = packageManager.getPackageUid(pkg, 0)
         val window = focusedWindow(task.taskId, uid) ?: return@runCatching null
         val bounds = window.bounds ?: return@runCatching null
-        Observation(task.taskId.toString() + "." + window.id + ":" + activity.flattenToString(), bounds)
+        Observation(task.taskId.toString() + "." + window.id + ":" + activity.flattenToString(), bounds, window.dimsBehind())
     }.getOrNull()
 
     private fun focusedWindow(taskId: Int, uid: Int): WindowState? {
@@ -122,6 +123,14 @@ private class WindowState(val id: String) {
         val bits = hex.removePrefix("0x").takeWhile { it.isDigit() || it.lowercaseChar() in 'a'..'f' }.toLongOrNull(16)
         return bits != null && bits and 0x2000L == 0L
     }
+
+    fun dimsBehind(): Boolean {
+        val value = flags?.trimStart() ?: return false
+        if (DIM_BEHIND.containsMatchIn(value)) return true
+        val bits = value.takeIf { it.startsWith("0x") }?.removePrefix("0x")
+            ?.takeWhile { it.isDigit() || it.lowercaseChar() in 'a'..'f' }?.toLongOrNull(16) ?: return false
+        return bits and 0x2L != 0L
+    }
 }
 
 private fun integerField(line: String, name: String): Int? =
@@ -132,6 +141,7 @@ private val FOCUSED_WINDOW = Regex("""^mCurrentFocus=Window\{([a-fA-F0-9]+)\s"""
 private val WINDOW_HEADER = Regex("""^Window #\d+\s+Window\{([a-fA-F0-9]+)\s""")
 private val WINDOW_BOUNDS = Regex("""\bframe=\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]""")
 private val SECURE_FLAG = Regex("""\b(?:FLAG_)?SECURE\b""")
+private val DIM_BEHIND = Regex("""\b(?:FLAG_)?DIM_BEHIND\b""")
 
 private fun verifiedWindow(lines: Sequence<String>, displayId: Int, taskId: Int, uid: Int, pkg: String): WindowState? {
     var displaySection = false

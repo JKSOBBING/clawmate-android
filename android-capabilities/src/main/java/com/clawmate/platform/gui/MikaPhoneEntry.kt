@@ -580,11 +580,7 @@ object MikaPhoneEntry {
                 val explicit = if (previous == null) explicitApp(activity, run.goal, apps)
                     else apps.firstOrNull { it.activityInfo.packageName == previous }
                         ?: return@withContext MikaPhoneResult("blocked", "工作流的目标应用已不可用")
-                val app = explicit ?: run.selectPackage(apps.asSequence().take(200).associate {
-                    it.activityInfo.packageName to it.loadLabel(pm).toString().take(60)
-                })?.let { selected ->
-                    apps.firstOrNull { it.activityInfo.packageName == selected }
-                } ?: chooseApp(activity, apps, run)
+                val app = explicit ?: selectUnspecifiedApp(activity, apps, run)
                     ?: return@withContext MikaPhoneResult("cancelled", "未选择应用")
                 val packageName = app.activityInfo.packageName
                 val label = app.loadLabel(pm).toString().take(40)
@@ -671,6 +667,19 @@ object MikaPhoneEntry {
                 }
             }
         }
+
+    internal suspend fun chooseWorkflowApp(activity: Activity, goal: String, session: MikaWorkflowSession): ResolveInfo? {
+        val apps = GuiControlEntry.launchers(activity).distinctBy { it.activityInfo.packageName }
+            .sortedBy { it.loadLabel(activity.packageManager).toString() }
+        if (apps.isEmpty()) return null
+        return explicitApp(activity, goal, apps) ?: selectUnspecifiedApp(activity, apps,
+            MikaPhoneRun(goal, null, workflow = session, budgetMs = MikaPhoneRun.GUI_BUDGET_MS))
+    }
+
+    private suspend fun selectUnspecifiedApp(activity: Activity, apps: List<ResolveInfo>, run: MikaPhoneRun): ResolveInfo? =
+        run.selectPackage(apps.take(200).associate {
+            it.activityInfo.packageName to it.loadLabel(activity.packageManager).toString().take(60)
+        })?.let { selected -> apps.firstOrNull { it.activityInfo.packageName == selected } } ?: chooseApp(activity, apps, run)
 
     private suspend fun chooseApp(activity: Activity, apps: List<ResolveInfo>, run: MikaPhoneRun): ResolveInfo? {
         val selected = CompletableDeferred<Int?>()

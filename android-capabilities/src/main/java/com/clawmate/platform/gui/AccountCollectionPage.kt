@@ -15,6 +15,8 @@ internal enum class AccountCollectionPage(val pkg: String, val accountTab: Strin
     ELE("me.ele", "我的", "全部", "全部订单");
 
     companion object {
+        const val DEFAULT_ELE_NAVIGATION_GOAL = "点击“我的”图标，点击全部全部订单，结束任务"
+
         fun forRoute(pkg: String, route: List<String>): AccountCollectionPage? = entries.firstOrNull {
             pkg == it.pkg && (route == listOf(it.accountTab, it.entry) ||
                 it == ELE && route == listOf("我的", "全部订单") || it == XHS && route == listOf("菜单", "浏览记录"))
@@ -38,14 +40,23 @@ internal enum class AccountCollectionPage(val pkg: String, val accountTab: Strin
         .map { VisibleTextLine(it.name, it.bounds) }
 
     fun onList(screen: ScreenSnapshot, ocr: List<VisibleTextLine>): Boolean {
+        if (this == ELE) return orderListEvidence(lines(screen) + ocr) != null
         val tokens = (lines(screen) + ocr).filter { it.bounds.top() < 235 }.map { it.text.nav() }
-        if (this == ELE) return tokens.any { "全部订单" in it } && tokens.any { "待评价" in it || "待收货" in it || "退款" in it }
         val toolbar = tokens.toSet()
         return heading in toolbar && when (this) {
             BILI -> "全部" in toolbar && "视频" in toolbar
             XHS -> "笔记" in toolbar && "直播" in toolbar
             ELE -> false // Handled above because the client paints several tab labels on one OCR line.
         }
+    }
+
+    fun orderListEvidence(ocr: List<VisibleTextLine>): String? {
+        val toolbar = ocr.filter { it.bounds.size == 4 && it.bounds.top() < 235 }
+        val tabs = toolbar.filter { row -> row.text.nav().let { "待评价" in it || "待收货" in it || "退款" in it } }
+        val orders = toolbar.any { title ->
+            "全部订单" in title.text.nav() && tabs.any { kotlin.math.abs(it.bounds.midY() - title.bounds.midY()) <= 30 }
+        }
+        return "全部订单".takeIf { orders }
     }
 
     private fun orderEntry(ocr: List<VisibleTextLine>): VisibleTextLine? {

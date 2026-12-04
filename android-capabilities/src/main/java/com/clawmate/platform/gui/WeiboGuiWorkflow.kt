@@ -143,7 +143,7 @@ internal object WeiboGuiWorkflow {
     }
 }
 
-internal class WeiboGuiRun(val steps: List<WorkflowStep>, val limit: Int, val collection: VirtualWorkflowCollection) {
+internal class WeiboGuiRun(val steps: List<WorkflowStep>, val limit: Int, val collection: VirtualWorkflowCollection, val nodes: PublicWorkflowNodes) {
     val result = CompletableDeferred<WorkflowRunResult>()
     private val finished = mutableListOf<StepResult>()
     private var current: WorkflowStep? = null
@@ -170,12 +170,14 @@ internal class WeiboGuiRun(val steps: List<WorkflowStep>, val limit: Int, val co
     fun record(status: RunStatus, note: String) {
         val step = current ?: return
         val calls = collection.requests.get() - requestsAtStart
-        finished += StepResult(step.id, step.type, status, note, output = buildJsonObject {
+        val receipt = StepResult(step.id, step.type, status, note, output = buildJsonObject {
             put("action", step.action)
             put("display_id", stepDisplayId)
             put("model_requests", calls)
             put("executor", if (calls == 0) "workflow" else "mika")
         })
+        finished += receipt
+        nodes.record(receipt)
         current = null
     }
 
