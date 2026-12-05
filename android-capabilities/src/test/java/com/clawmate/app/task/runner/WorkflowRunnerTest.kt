@@ -61,6 +61,23 @@ class WorkflowRunnerTest {
         assertEquals("", result.resultSummary)
     }
 
+    @Test
+    fun `first explicit GUI operation executes its full instruction before the next GUI task`() = runBlocking {
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val port = WorkflowGuiTask { _, goal, openOnly ->
+            calls += goal to openOnly
+            StepOutcome.Success(kotlinx.serialization.json.JsonObject(emptyMap()))
+        }
+        val definition = parse("""{"steps":[
+            {"id":1,"type":"gui_task","action":"gui_operation","task_description":"打开设置并进入通知页面"},
+            {"id":2,"type":"gui_task","task_description":"查看通知设置"}]}""")
+
+        val result = WorkflowRunnerImpl(guiTask = port).run(definition)
+
+        assertEquals(RunStatus.SUCCESS, result.status)
+        assertEquals(listOf("打开设置并进入通知页面" to false, "查看通知设置" to false), calls)
+    }
+
     @Test fun navigationGetsOnlyItsOwnGoalAndTheActualNextSibling() = runBlocking {
         val definition = parse("""{"metadata":{"description":"Read event details"},"defaults":{"use_experience":false},"steps":[
             {"id":1,"type":"gui_task","task_description":"Open events"},

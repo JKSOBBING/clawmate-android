@@ -1,12 +1,19 @@
 package com.clawmate.shared
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.graphics.Rect
 import android.os.Build
 import android.os.Looper
+import android.util.AtomicFile
 import android.view.inputmethod.InputMethodManager
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -37,11 +44,46 @@ import com.clawmate.app.task.runner.WorkflowModelRequest
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.Closeable
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.runBlocking
+
+private val taskPackagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
 /** Android APIs only; no account, service endpoint or vendor-specific dependency. */
 class PlatformBridge(private val activity: StageActivity) :
     BridgePlugin(activity, "ClawMatePlatform", activity.bridgeManager), Closeable {
+    private var taskAppReceiverRegistered = false
+    private val taskAppReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_PACKAGE_REMOVED &&
+                intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            notifyTaskAppsChanged()
+        }
+    }
+
+    internal fun registerTaskAppReceiver() {
+        if (taskAppReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // The filter contains only broadcasts protected by Android.
+            activity.registerReceiver(taskAppReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            activity.registerReceiver(taskAppReceiver, filter)
+        }
+        taskAppReceiverRegistered = true
+    }
+
+    internal fun notifyTaskAppsChanged() {
+        if (taskAppReceiverRegistered) callMethod("taskAppsChanged")
+    }
+
     internal val memorySync = com.clawmate.platform.memory.MemorySyncService.session(activity) {
         callMethod("memorySyncWindowChanged")
     }
@@ -704,6 +746,62 @@ class PlatformBridge(private val activity: StageActivity) :
     fun guiControlOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity);true }
     fun guiCollectionOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity, collectOnly = true);true }
     fun guiCollectionApps(): String = onUi { com.clawmate.platform.gui.GuiControlEntry.collectionApps(activity) }
+
+    @Suppress("DEPRECATION")
+    fun taskUnavailableApps(packageNamesJson: String): String {
+        val requested = JSONArray(packageNamesJson)
+        val packages = (0 until requested.length()).mapNotNull { requested.opt(it) as? String }
+            .filter { it.length <= 255 && taskPackagePattern.matches(it) }.distinct()
+        val manager = activity.packageManager
+        val missing = packages.filter { packageName ->
+            try {
+                manager.getPackageInfo(packageName, 0)
+                false
+            } catch (_: PackageManager.NameNotFoundException) {
+                true
+            }
+        }
+        return JSONArray(missing).toString()
+    }
+
+    @Synchronized
+    fun taskAppIcon(packageName: String): String {
+        if (packageName.length > 255 || !taskPackagePattern.matches(packageName)) {
+            return ""
+        }
+        val manager = activity.packageManager
+        return try {
+            @Suppress("DEPRECATION")
+            val lastUpdated = manager.getPackageInfo(packageName, 0).lastUpdateTime
+            val path = File(activity.cacheDir, "task-app-icons/$packageName-$lastUpdated.png")
+            if (!path.isFile) {
+                val icon = manager.getApplicationIcon(packageName)
+                val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                try {
+                    icon.setBounds(0, 0, bitmap.width, bitmap.height)
+                    icon.draw(Canvas(bitmap))
+                    val file = AtomicFile(path)
+                    val output = file.startWrite()
+                    try {
+                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                            throw IOException("Could not encode application icon")
+                        }
+                        file.finishWrite(output)
+                    } catch (error: IOException) {
+                        file.failWrite(output)
+                        throw error
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            Uri.fromFile(path).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            ""
+        } catch (_: IOException) {
+            ""
+        }
+    }
     fun guiCollectionHistory(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.showCollections(activity) { callMethod("floatingArchiveChanged") };true }
     fun guiFloatingGroups(): String = com.clawmate.platform.gui.GuiControlEntry.floatingGroups(activity)
     fun guiFloatingGroup(scene: Int, pkg: String): Boolean = onUi {
@@ -885,6 +983,10 @@ class PlatformBridge(private val activity: StageActivity) :
     }
 
     override fun close() {
+        if (taskAppReceiverRegistered) {
+            taskAppReceiverRegistered = false
+            activity.unregisterReceiver(taskAppReceiver)
+        }
         memorySync.close()
         localInference.close(); ggufPicker.close()
         if (codexBridge.isInitialized()) codex.close()

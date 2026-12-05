@@ -6,6 +6,10 @@ import { buildAndroidGallerySource } from './gallery-source.mjs';
 import { buildMimoProtocol } from './voice-source.mjs';
 import { localChatControls, localModelSettings } from './local-inference-source.mjs';
 import { androidPageTemplates, patchCollectionTaskPage } from './collection-workflow-source.mjs';
+import { applyTaskHomeLayout } from './task-home-source.mjs';
+import { applyTaskEditorShell } from './task-editor-source.mjs';
+import { applyTaskEditorNodes } from './task-editor-nodes-source.mjs';
+import { applyTaskEditorFields } from './task-editor-fields-source.mjs';
 import { verifySources, toolchainPaths, checkedPath, checkedPaths } from './bootstrap.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -935,9 +939,15 @@ let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
   ["showToastSafely('任务执行中断：' + err.message, 2500);\n          }\n          break;", "showToastSafely('任务未完成：' + err.message, 2500);\n          }\n          if (stoppedByCancel) { break; }"],
   ['  private async runSelectedWorkflow(', `  private async syncSavedCollections(): Promise<void> {
     if (this.batchSyncing) { return; }
+    this.batchSyncFailed = false;
     this.batchSyncing = true;
-    try { await this.onSyncCollectedTasks(); this.androidCollectedResultsReady = false; }
-    catch (error) { this.androidCollectedResultsReady = true; showToastSafely((error as Error).message, 2500); }
+    try {
+      if (await this.onSyncCollectedTasks()) { this.androidCollectedResultsReady = false; }
+    } catch (error) {
+      this.androidCollectedResultsReady = true;
+      this.batchSyncFailed = true;
+      showToastSafely((error as Error).message, 2500);
+    }
     finally { this.batchSyncing = false; SettingsStore.save(); }
   }
   private async runSelectedWorkflow(`],
@@ -948,7 +958,11 @@ let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
       let detail = finished && terminal ? terminal.lastMessage : (e as Error).message;
       showToastSafely(detail || '任务无法启动，请查看任务卡的运行结果', 2500);`],
   ["import { AppTheme }", "import Bridge from '@arkui-x.bridge';\nimport { SettingsStore } from '../../platform/SettingsStore';\nimport { taskServiceLabel, taskStatusLabel } from '../../platform/TaskServices';\nimport { WorkflowVlm } from '../../platform/WorkflowVlm';\nimport { AppTheme }"],
-  ['  @State private batchSyncing: boolean = false;', '  @State private batchSyncing: boolean = false;\n  @StorageLink(\'androidCollectedResultsReady\') private androidCollectedResultsReady: boolean = false;'],
+  ['  @State private batchSyncing: boolean = false;', `  @State private batchSyncing: boolean = false;
+  @State private batchSyncFailed: boolean = false;
+  @StorageLink('androidCollectedResultsReady') private androidCollectedResultsReady: boolean = false;`],
+  ['onSyncCollectedTasks: () => Promise<void> = async (): Promise<void> => {',
+    'onSyncCollectedTasks: () => Promise<boolean> = async (): Promise<boolean> => {'],
   [/  onRunWorkflow: [^]*?(?=  onRunPhoneWorkflow:)/,
     '  onRunWorkflow: (task: WorkflowTask, cancellation: WorkflowCancellation) => Promise<boolean> = async (): Promise<boolean> => false;\n'],
   [/  onRunPhoneWorkflow: [^]*?\n  \};/,
@@ -1062,7 +1076,8 @@ let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
   ['  private closeConfigView(): void {', '  private closeConfigView(): void {\n    if (this.editorOpen) { this.requestCloseEditor(); return; }'],
   ['.onClick(() => { this.editorOpen = false; })', '.onClick(() => { this.requestCloseEditor(); })']
 ]);
-overlay('pages/task/TaskPage.ets', patchCollectionTaskPage(taskPage));
+taskPage = applyTaskHomeLayout(patchCollectionTaskPage(taskPage));
+overlay('pages/task/TaskPage.ets', applyTaskEditorFields(applyTaskEditorNodes(applyTaskEditorShell(taskPage))));
 writeJson('entry/src/main/resources/base/profile/main_pages.json', { src: [
   'pages/Index', 'pages/gallery/GalleryPage', 'pages/collection/CollectionGroupDetailPage',
   'pages/collection/PeopleInfoPage', 'pages/collection/PersonInfoPage',

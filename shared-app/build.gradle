@@ -4,8 +4,6 @@ plugins {
 }
 
 def experience = providers.gradleProperty('clawmateExperience').map { it.toBoolean() }.getOrElse(false)
-// Increment this number for each published experience beta. The first public sequence follows versionCode 9.
-def betaSequence = providers.gradleProperty('clawmateExperienceBetaSequence').map { it.toInteger() }.getOrElse(3)
 def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl').getOrElse('').trim()
 if (updateUrl) {
     def endpoint = new URI(updateUrl)
@@ -21,7 +19,7 @@ android {
     testBuildType = providers.gradleProperty('clawmateTestBuildType').getOrElse('debug')
     buildFeatures { buildConfig true }
     defaultConfig {
-        applicationId 'com.clawmate.shared'
+        applicationId 'com.clawmate.shared.uitest'
         minSdk 26
         targetSdk 34
         versionCode 2
@@ -32,7 +30,7 @@ android {
     }
     buildTypes {
         release {
-            manifestPlaceholders = [clawmateReleaseLabel: 'ClawMate ADB 测试版']
+            manifestPlaceholders = [clawmateReleaseLabel: '新版ui测试']
         }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -99,10 +97,9 @@ def addDeciderResources = { variant, endpoint ->
 }
 def debugDecider = providers.gradleProperty('clawmateDebugDeciderOrigin')
 androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
-    variant.applicationId.set('com.clawmate.adbtrial')
     variant.outputs.each {
-        it.versionCode.set(experience ? 9 + betaSequence : 3)
-        it.versionName.set("ADB-test.1")
+        it.versionCode.set(16)
+        it.versionName.set('ADB-test.5')
     }
     if (experience) {
         // Pin the upstream Decider (including scheme and port). Private deployment inputs stay out of Git.

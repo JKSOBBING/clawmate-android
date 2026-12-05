@@ -1,7 +1,8 @@
 import { applyPatches } from './source-patches.mjs';
 
 const actions = [
-  ['collection_open_app', '打开采集应用', '在虚拟屏打开应用并按入口路径定位页面'],
+  ['collection_open_app', '打开应用', '在虚拟屏打开应用并按入口路径定位页面'],
+  ['collection_navigate', '定位页面', '在当前应用内进入指定页面'],
   ['collection_read_pages', '读取页面', '从当前页面读取可见文字'],
   ['collection_preview', '保存采集', '将采集结果写入本机记录'],
   ['weibo_open_board', '打开微博榜单', '打开微博客户端的榜单页面'],
@@ -82,7 +83,7 @@ export function androidPageTemplates(readLockedWorkflow) {
 
 export function patchCollectionTaskPage(page) {
   const actionLabels = actions.map(([key, label]) => `      if (step.action === '${key}') { return '${label}'; }`).join('\n');
-  const summaries = actions.filter(([key]) => !['weibo_read_hot', 'collection_open_app', 'collection_read_pages'].includes(key)).map(([key, , summary]) =>
+  const summaries = actions.filter(([key]) => !['weibo_read_hot', 'collection_open_app', 'collection_read_pages', 'collection_navigate'].includes(key)).map(([key, , summary]) =>
     `      if (step.action === '${key}') { return '${summary}'; }`).join('\n');
   const option = (label, active, update) => `          Text('${label}').fontSize(11)
             .fontWeight(${active} ? FontWeight.Bold : FontWeight.Regular)
@@ -102,7 +103,6 @@ export function patchCollectionTaskPage(page) {
       "          if (value !== undefined) { this.clearTaskContextSaveTimer(task.id); this.persistTaskContextDraft(task.id, value); }\n" +
       "        })\n        .onChange((val: string) => { this.syncTaskContextDraft(task, val); })"],
     ["      step.task_description = value;", "      step.task_description = value;\n    } else if (field === 'ready_text') {\n      step.ready_text = value;\n    } else if (field === 'target_text') {\n      step.target_text = value.trim() || undefined;"],
-    ["label: 'GUI 任务', shortLabel: '操作'", "label: 'GUI 任务', shortLabel: '模型读屏'"],
     ["      Scroll() {\n        Row() {\n          ForEach(NODE_TEMPLATES", "      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {\n          ForEach(NODE_TEMPLATES"],
     ["            .width(82)\n            .height(58)", "            .width('31%')\n            .height(58)"],
     ["            .margin({ right: 10 })\n            .onClick(() => { this.insertTemplateAfterSelection(item.key); })", "            .margin({ bottom: 8 })\n            .onClick(() => { this.insertTemplateAfterSelection(item.key); })"],
@@ -121,24 +121,25 @@ interface WorkflowNodeTemplate {`],
     ["return { id: id, type: 'gui_task', task_description: '打开目标应用', on_error: 'stop' };",
       "return { id: id, type: 'gui_task', action: 'collection_open_app', on_error: 'stop' };"],
     ["return { id: id, type: 'gui_task', task_description: '描述需要智能体完成的界面操作', on_error: 'stop' };",
-      "return { id: id, type: 'gui_task', action: 'collection_model_read', task_description: '', page_limit: 3, on_error: 'stop' };"],
+      "return { id: id, type: 'gui_task', action: 'gui_operation', task_description: '', on_error: 'stop' };"],
     ["    if (step.type === 'gui_task') {\n      if (this.isOpenAppStep(step, path)) {\n        let appName",
       "    if (step.type === 'gui_task' && !this.isModelCollectionStep(step)) {\n      if (this.isOpenAppStep(step, path)) {\n        let appName"],
     ["  private nodeLabel(step: WorkflowStep, path: string): string {", `  private nodeLabel(step: WorkflowStep, path: string): string {
     if (step.type === 'gui_task' && step.action === 'collection_open_app') { return '打开应用'; }
-    if (step.type === 'gui_task' && step.action === 'collection_model_read') { return 'GUI 任务 · 模型读屏'; }
+    if (step.action === 'collection_model_read') { return '模型读屏'; }
     if (step.type === 'android_accessibility') {
 ${actionLabels}
       return '无障碍采集';
     }`],
     ["  private nodeSummary(step: WorkflowStep, path: string): string {", `  private nodeSummary(step: WorkflowStep, path: string): string {
     if (step.type === 'gui_task' && step.action === 'collection_open_app') { return step.package_name || '选择目标应用'; }
-    if (step.type === 'gui_task' && step.action === 'collection_model_read') { return step.task_description || '填写采集提示词'; }
+    if (step.action === 'collection_model_read') { return step.task_description || '填写采集提示词'; }
     if (step.type === 'android_accessibility') {
 ${summaries}
       if (step.action === 'weibo_read_hot') { return step.item_limit ? '最多 ' + String(step.item_limit) + ' 条' : '逐页读取公开热搜主榜'; }
       if (step.action === 'collection_open_app') { return step.package_name || '选择目标应用'; }
       if (step.action === 'collection_read_pages') { return '最多 ' + String(step.page_limit ?? 1) + ' 页'; }
+      if (step.action === 'collection_navigate') { return step.target_text || '填写目标入口'; }
       return '检查无障碍节点';
     }`],
     ["          if (this.selectedStepType() === 'gui_task') {\n            this.GuiTaskEditor()\n          }", `          if (this.selectedStepType() === 'gui_task' && !this.isModelCollectionStep(this.selectedStep())) {
@@ -163,16 +164,19 @@ ${summaries}
     }
   }
 
-  private async chooseCollectionApp(): Promise<void> {
+  private async chooseCollectionApp(reportErrors: boolean = true): Promise<void> {
     let node = this.selectedStep();
     try {
       let raw = await Bridge.createBridge('ClawMatePlatform').callMethod('guiCollectionApps') as string;
       let apps = ArkJSON.parse(raw) as CollectionAppChoice[];
-      if (!this.editorOpen || this.selectedStep() !== node) { return; }
-      if (apps.length === 0) { showToastSafely('找不到可选择的应用', 2000); return; }
+      if (!this.editorOpen || (reportErrors && this.selectedStep() !== node)) { return; }
+      if (apps.length === 0) {
+        if (reportErrors) { showToastSafely('找不到可选择的应用', 2000); }
+        return;
+      }
       this.collectionApps = apps;
     } catch (error) {
-      showToastSafely('无法读取已安装应用，请返回任务页重试', 2200);
+      if (reportErrors) { showToastSafely('无法读取已安装应用，请返回任务页重试', 2200); }
     }
   }
 

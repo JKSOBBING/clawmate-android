@@ -205,7 +205,9 @@ class WorkflowRunnerImpl(
                 purpose = definition.metadata?.description.orEmpty().trim().take(300),
                 defaults = definition.defaults.toJson(),
                 openingStep = definition.steps.firstOrNull()?.takeIf {
-                    it.id == "1" && it.type == "gui_task" && definition.steps.drop(1).any(::containsGuiTask)
+                    // Existing workflows use their first GUI step to open the app. An explicit operation can also come first.
+                    it.id == "1" && it.type == "gui_task" && it.action != "gui_operation" &&
+                        definition.steps.drop(1).any(::containsGuiTask)
                 },
             )
             executeSteps(session, definition.steps, deadline)

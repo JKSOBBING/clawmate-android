@@ -18,10 +18,15 @@ export class WorkflowSwipeConfig {
     WorkflowSwipeConfig.displays = JSON.parse(raw) as SwipeDisplayProfiles;
   }
 
+  static targetPackage(steps: WorkflowStep[]): string {
+    return steps.find((step: WorkflowStep): boolean => (step.package_name?.trim() || '').length > 0)
+      ?.package_name?.trim() || '';
+  }
+
   static prepare(definition: WorkflowDefinition): boolean {
     const displays = WorkflowSwipeConfig.displays;
     if (displays === undefined) { return false; }
-    const target = definition.steps[0]?.package_name;
+    const target = WorkflowSwipeConfig.targetPackage(definition.steps);
     const viewport = target === 'me.ele' ? displays.detailed : displays.standard;
     return WorkflowSwipeConfig.prepareSteps(definition.steps, viewport, target === 'com.tencent.mm');
   }

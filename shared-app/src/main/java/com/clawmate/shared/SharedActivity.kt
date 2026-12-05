@@ -148,6 +148,7 @@ class SharedActivity : StageActivity() {
         super.onResume(); resumedForReminder = true
         appUpdates.resume()
         platform.memorySync.resume()
+        platform.notifyTaskAppsChanged()
         notifyFloatingHome()
         if (reminderRequest().isNotEmpty()) platform.callMethod("collectionReminderArrived")
     }
@@ -259,6 +260,7 @@ class SharedActivity : StageActivity() {
         platform = PlatformBridge(this)
         setInstanceName("com.clawmate.shared:entry:EntryAbility:")
         super.onCreate(state)
+        platform.registerTaskAppReceiver()
         acceptReminder(intent); acceptJAccountLink(intent)
         updateSystemBars()
     }

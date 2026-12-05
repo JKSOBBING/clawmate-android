@@ -9,6 +9,7 @@ export struct MainNavigation {
   @Link selectedIndex: number;
   @Prop pageBackgroundColor: string = '#FFFFFF';
   @Prop showBar: boolean = true;
+  @Prop navigationLocked: boolean = false;
   @BuilderParam contentBuilder: () => void = this.EmptyContent;
   @State availableWidth: number = 360;
   @Builder EmptyContent() {}
@@ -33,6 +34,7 @@ export struct MainNavigation {
     Stack({ alignContent: Alignment.Bottom }) {
       Tabs({ index: this.selectedIndex, barPosition: BarPosition.End }) { this.contentBuilder() }
         .barHeight(0).barMode(BarMode.Fixed)
+        .scrollable(!this.navigationLocked)
         .onChange((index: number): void => { this.selectedIndex = index; })
         .width('100%').height('100%')
       if (this.showBar) {
