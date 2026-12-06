@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
@@ -31,13 +32,23 @@ internal class AndroidUpdateClient(
         .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val mirrorEndpoint: String = ""
 ) {
     private val manager get() = context.packageManager
     private val signatureFlag = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
         else PackageManager.GET_SIGNATURES
 
-    suspend fun check(): AndroidUpdate? = runInterruptible(Dispatchers.IO) {
+    suspend fun check(): AndroidUpdate? = try {
+        checkEndpoint(endpoint)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        if (mirrorEndpoint.isBlank()) throw failure
+        checkEndpoint(mirrorEndpoint)
+    }
+
+    private suspend fun checkEndpoint(endpoint: String): AndroidUpdate? = runInterruptible(Dispatchers.IO) {
         val installedVersion = installedPackage().versionCodeLong
         val url = endpoint.toHttpUrl().newBuilder()
             .addQueryParameter("packageName", context.packageName)

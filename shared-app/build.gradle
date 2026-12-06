@@ -10,10 +10,12 @@ def experienceVersionCode = providers.gradleProperty('clawmateExperienceVersionC
         .map { it.toInteger() }.getOrElse(27 + betaSequence)
 def releaseVersionCode = providers.gradleProperty('clawmateReleaseVersionCode').map { it.toInteger() }.getOrElse(3)
 def releaseVersionName = providers.gradleProperty('clawmateReleaseVersionName').getOrElse('1.1.0-rc.1')
-def updateFeedRoot = 'https://raw.gitcode.com/januskairos/clawmate-android/raw/main'
+def updateFeedRoot = 'https://api.gitcode.com/api/v5/repos/januskairos/clawmate-android/raw'
+def updateMirrorRoot = 'https://raw.githubusercontent.com/JKSOBBING/clawmate-android/main'
 def updateOverride = providers.gradleProperty('clawmateAndroidUpdateUrl').getOrElse('').trim()
 def releaseUpdatePath = experience ? 'update.json' : 'updates/release.json'
-def releaseUpdateUrl = updateOverride ?: "${updateFeedRoot}/${releaseUpdatePath}"
+def releaseUpdateUrl = updateOverride ?: "${updateFeedRoot}/${releaseUpdatePath}?ref=main"
+def releaseUpdateMirror = updateOverride ? '' : "${updateMirrorRoot}/${releaseUpdatePath}"
 if (updateOverride) {
     def endpoint = new URI(updateOverride)
     if (endpoint.scheme != 'https' || !endpoint.host || endpoint.userInfo != null ||
@@ -35,11 +37,13 @@ android {
         versionName '0.3-integrated'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'String', 'ANDROID_UPDATE_URL', groovy.json.JsonOutput.toJson(updateOverride)
+        buildConfigField 'String', 'ANDROID_UPDATE_MIRROR_URL', '""'
         ndk { abiFilters 'arm64-v8a' }
     }
     buildTypes {
         release {
             buildConfigField 'String', 'ANDROID_UPDATE_URL', groovy.json.JsonOutput.toJson(releaseUpdateUrl)
+            buildConfigField 'String', 'ANDROID_UPDATE_MIRROR_URL', groovy.json.JsonOutput.toJson(releaseUpdateMirror)
         }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }

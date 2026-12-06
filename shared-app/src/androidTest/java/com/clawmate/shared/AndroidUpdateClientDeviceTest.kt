@@ -48,4 +48,34 @@ class AndroidUpdateClientDeviceTest {
         assertTrue(runCatching { client.download(candidate) }.isFailure)
         assertEquals(before, cache.list().orEmpty().toSet())
     }
+
+    @Test
+    fun usesMirrorOnlyWhenPrimaryCheckFails() = runBlocking {
+        val installedVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionCode
+        val requests = mutableListOf<String>()
+        var primaryAvailable = true
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host
+            requests += host
+            val primary = host == "updates.example.com"
+            val code = if (primary && !primaryAvailable) 403 else 200
+            assertEquals(context.packageName, request.url.queryParameter("packageName"))
+            assertEquals(installedVersion.toString(), request.url.queryParameter("versionCode"))
+            val manifest = JSONObject().put("versionCode", if (primary) installedVersion else installedVersion + 1)
+                .put("packageName", context.packageName).put("versionName", "test")
+                .put("downloadUrl", "https://updates.example.com/test.apk").put("size", 100)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("Test response")
+                .body(manifest.toString().toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val client = AndroidUpdateClient(context, endpoint, http, mirrorEndpoint = "https://mirror.example.com/android")
+
+        assertNull(client.check())
+        assertEquals(listOf("updates.example.com"), requests)
+
+        primaryAvailable = false
+        requests.clear()
+        assertEquals(installedVersion.toLong() + 1, requireNotNull(client.check()).versionCode)
+        assertEquals(listOf("updates.example.com", "mirror.example.com"), requests)
+    }
 }

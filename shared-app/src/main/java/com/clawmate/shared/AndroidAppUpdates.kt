@@ -24,7 +24,10 @@ internal class AndroidAppUpdates(
     private val activity: Activity,
     private val endpoint: String = BuildConfig.ANDROID_UPDATE_URL
 ) {
-    private val client by lazy { AndroidUpdateClient(activity.applicationContext, endpoint) }
+    private val client by lazy {
+        val mirror = if (endpoint == BuildConfig.ANDROID_UPDATE_URL) BuildConfig.ANDROID_UPDATE_MIRROR_URL else ""
+        AndroidUpdateClient(activity.applicationContext, endpoint, mirrorEndpoint = mirror)
+    }
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var checking = false
     private var nextCheckAt = 0L
