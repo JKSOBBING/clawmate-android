@@ -113,3 +113,19 @@ const duplicate = structuredClone(changed);
 duplicate.common.push(field('name', '重复'));
 assert.throws(() => workflowFormIndex(duplicate), /Overlapping/);
 console.log('PASS workflow form cache startup, concurrent readers, upgrades, nested fragments, repair and retry');
+
+const currentCatalog = JSON.parse(readFileSync(new URL(
+  '../../android-capabilities/src/main/resources/workflows/node_forms.json', import.meta.url), 'utf8'));
+const oldCatalog = structuredClone(currentCatalog);
+oldCatalog.common.push({ key: 'id', label: '步骤 ID', kind: 'json', advanced: true, readOnly: true,
+  hint: '供其他节点引用。' },
+  { ...field('type', '节点类型'), readOnly: true, advanced: true });
+const upgradeDisk = new Map();
+await processFor(oldCatalog, upgradeDisk).load();
+const newCatalog = processFor(currentCatalog, upgradeDisk);
+for (const form of await newCatalog.load()) {
+  assert.ok(form.fields.some(entry => entry.key === 'name'), form.type);
+  assert.ok(form.fields.every(entry => entry.key !== 'id' && entry.key !== 'type'), form.type);
+}
+assert.deepEqual(newCatalog.reads, ['node_forms.index.json', 'node_forms.json']);
+console.log('PASS upgrading a cached catalog removes internal fields from node forms');

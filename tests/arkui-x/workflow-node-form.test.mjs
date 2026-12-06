@@ -32,7 +32,7 @@ test('the compiled ArkUI release component can render basic and advanced fields 
     // A source-only test executes TypeScript getters that the ArkUI component compiler may omit.
     const source = fs.readFileSync(releaseForm, 'utf8').replace(/^import\s+[^;]+;\s*/gm, '')
       .replace(/^export class /gm, 'class ');
-    const fields = [{ key: 'name' }, { key: 'id', advanced: true }];
+    const fields = [{ key: 'name' }, { key: 'on_error', advanced: true }];
     const instance = runInArkUIContext(stripTypeScriptTypes(values + '\n' + source) +
       '\nObject.create(WorkflowNodeForm.prototype);',
       { ViewPU: class {}, WorkflowFormCatalog: { fieldsFor: type => type === 'gui_task' ? fields : [] } });

@@ -1,9 +1,7 @@
 {
   "format": 1,
   "common": [
-    { "key": "name", "label": "节点名称", "kind": "text" },
-    { "key": "id", "label": "步骤 ID", "kind": "json", "advanced": true, "readOnly": true, "hint": "供其他节点引用。" },
-    { "key": "type", "label": "节点类型", "kind": "text", "advanced": true, "readOnly": true }
+    { "key": "name", "label": "节点名称", "kind": "text" }
   ],
   "fragments": {
     "markerText": [

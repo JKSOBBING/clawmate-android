@@ -419,9 +419,10 @@ export struct WorkflowNodeForm {
     return Math.min(field.max ?? initial, Math.max(field.min ?? initial, typeof value === 'number' ? value : initial));
   }
 
-  @Builder SmallButton(label: string | (() => string), tap: () => void, destructive: boolean = false) {
+  @Builder SmallButton(label: string | (() => string), tap: () => void, destructive: boolean = false,
+    height: number = 36) {
     Button(typeof label === 'string' ? label : label(), { type: ButtonType.Normal })
-      .height(36).fontSize(12).padding({ left: 6, right: 6 }).borderRadius(8)
+      .height(height).fontSize(12).padding({ left: 6, right: 6 }).borderRadius(8)
       .fontColor(destructive ? $r('app.color.ui_accent_red') : $r('app.color.ui_accent_blue'))
       .backgroundColor(Color.Transparent).onClick(tap)
   }
@@ -609,7 +610,7 @@ export struct WorkflowNodeForm {
     }.width('100%')
   }
 
-  @Builder ArrayFields(field: WorkflowFormField, path: string) {
+  @Builder ArrayFields(field: WorkflowFormField, path: string, compact: boolean) {
     if (field.item) {
       ForEach(this.indices(path), (i: number) => {
         Column({ space: 8 }) {
@@ -620,7 +621,7 @@ export struct WorkflowNodeForm {
               this.SmallButton('移除', () => { this.removeItem(path, i); }, true)
             }
           }.width('100%')
-          this.Field(field.item as WorkflowFormField, path + '.' + i, true)
+          this.Field(field.item as WorkflowFormField, path + '.' + i, true, compact)
         }.width('100%').padding(10).backgroundColor($r('app.color.ui_surface'))
           .border({ width: 1, color: $r('app.color.ui_border') }).borderRadius(12)
       }, (i: number) => path + '.' + i)
@@ -632,21 +633,26 @@ export struct WorkflowNodeForm {
     }
   }
 
-  @Builder Field(field: WorkflowFormField, path: string, arrayItem: boolean) {
-    Column({ space: 6 }) {
+  @Builder private FieldHint(hint: string) {
+    Text(hint).fontSize(12).lineHeight(18).fontColor($r('app.color.ui_text_secondary')).width('100%')
+  }
+
+  @Builder Field(field: WorkflowFormField, path: string, arrayItem: boolean, compact: boolean) {
+    Column({ space: compact ? 4 : 6 }) {
       Row({ space: 6 }) {
         Text(field.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
           .layoutWeight(1)
         if (this.foldable(field, arrayItem) && this.has(path) && !formNeedsJson(field, this.value(path))) {
           this.SmallButton(() => this.openGroups.includes(path) ? '收起' : '展开' +
-            (field.kind === 'array' ? '（' + this.arraySize(path) + '）' : ''), () => { this.toggleGroup(path); })
+            (field.kind === 'array' ? '（' + this.arraySize(path) + '）' : ''),
+            () => { this.toggleGroup(path); }, false, compact ? 30 : 36)
         }
         if ((this.has(path) || this.errors[path]) && !arrayItem && !field.required && !field.readOnly) {
-          this.SmallButton('恢复默认', () => { this.reset(path, undefined); })
+          this.SmallButton('恢复默认', () => { this.reset(path, undefined); }, false, compact ? 30 : 36)
         }
         if (field.kind === 'boolean' && !field.readOnly) {
           if (!this.has(path)) {
-            this.SmallButton('设置', () => { this.configure(field, path); })
+            this.SmallButton('设置', () => { this.configure(field, path); }, false, compact ? 30 : 36)
           } else if (typeof this.value(path) === 'boolean') {
             Toggle({ type: ToggleType.Switch, isOn: this.value(path) === true })
               .selectedColor($r('app.color.ui_accent_blue')).width(44).height(28).flexShrink(0)
@@ -654,9 +660,7 @@ export struct WorkflowNodeForm {
           }
         }
       }.width('100%')
-      if (field.hint) {
-        Text(field.hint).fontSize(12).lineHeight(18).fontColor($r('app.color.ui_text_secondary')).width('100%')
-      }
+      if (!compact && field.hint) { this.FieldHint(field.hint) }
       if (!field.readOnly && this.conditionChoices.length > 0 && (path === 'condition.left' || path === 'break_if.left')) {
         this.ConditionOutputPicker(path)
       }
@@ -672,14 +676,14 @@ export struct WorkflowNodeForm {
           Column({ space: 12 }) {
             ForEach(field.fields ?? [], (child: WorkflowFormField) => {
               if (formFieldVisible(child, this.values) && (!child.advanced || this.advanced)) {
-                this.Field(child, path + '.' + child.key, false)
+                this.Field(child, path + '.' + child.key, false, compact || child.advanced === true)
               }
             }, (child: WorkflowFormField) => this.fieldKey(child))
           }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .border({ width: 1, color: $r('app.color.ui_border') }).borderRadius(12)
         }
       } else if (field.kind === 'array') {
-        if (!this.foldable(field, arrayItem) || this.openGroups.includes(path)) { this.ArrayFields(field, path) }
+        if (!this.foldable(field, arrayItem) || this.openGroups.includes(path)) { this.ArrayFields(field, path, compact) }
       } else if (field.kind === 'region' || field.kind === 'interval') {
         this.Coordinates(field, path)
       } else if (field.kind === 'select' && (field.key === 'operation_mode' ||
@@ -703,6 +707,7 @@ export struct WorkflowNodeForm {
         this.TextEditor(field, path)
       }
       if (this.errors[path]) { Text(this.errors[path]).fontSize(12).fontColor($r('app.color.ui_accent_red')) }
+      if (compact && field.hint) { this.FieldHint(field.hint) }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -721,11 +726,14 @@ export struct WorkflowNodeForm {
       .backgroundColor(Color.Transparent).accessibilityText(this.advanced ? '收起高级配置' : '展开高级配置')
       .onClick((): void => { this.advanced = !this.advanced; })
       if (this.advanced) {
-        Column({ space: 12 }) {
+        Column({ space: 8 }) {
           ForEach(this.visibleFields(true), (field: WorkflowFormField) => {
-            this.Field(field, field.key, false)
+            Column() {
+              this.Field(field, field.key, false, true)
+            }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 10 })
+              .backgroundColor($r('app.color.ui_surface')).borderRadius(10)
           }, (field: WorkflowFormField) => this.bindingKey + '.' + this.fieldKey(field))
-        }.width('100%').padding(10).backgroundColor($r('app.color.ui_surface_soft')).borderRadius(12)
+        }.width('100%').padding(8).backgroundColor($r('app.color.ui_surface_soft')).borderRadius(12)
       }
     }.width('100%')
   }
@@ -738,7 +746,7 @@ export struct WorkflowNodeForm {
       }
       if (this.schemaType === 'loop') { this.LoopModeChoices() }
       ForEach(this.visibleFields(false), (field: WorkflowFormField) => {
-        this.Field(field, field.key, false)
+        this.Field(field, field.key, false, false)
       }, (field: WorkflowFormField) => this.bindingKey + '.' + this.fieldKey(field))
       if (this.visibleFields(true).length > 0) {
         this.AdvancedSection()
