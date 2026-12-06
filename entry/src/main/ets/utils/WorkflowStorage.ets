@@ -1390,32 +1390,60 @@ export class WorkflowStorage {
     const legacy = WorkflowStorage.migrateBundledWorkflow(taskId, raw) || raw;
     const weibo = DEFAULT_WORKFLOW_JSON_CACHE['default_weibo_hot_search'] || '';
     const xhs = DEFAULT_WORKFLOW_JSON_CACHE['default_xhs_public_notes'] || '';
-    const upgraded = migrateCollectionWorkflow(legacy, weibo, xhs);
     const stock = DEFAULT_WORKFLOW_JSON_CACHE[taskId];
+    const savedEle = taskId === 'default_ele_order' && stock ? WorkflowStorage.migrateEleOrderPages(legacy, stock) : '';
+    const upgraded = migrateCollectionWorkflow(savedEle || legacy, weibo, xhs);
     if (!stock || taskId === 'default_xhs_public_notes' || !upgraded.includes('"gui_task"')) { return upgraded; }
     try {
       const saved = WorkflowStorage.validateWorkflowJson(upgraded, false);
-      if (saved.steps[0]?.action === 'collection_open_app') { return upgraded; }
+      const before = WorkflowStorage.validateWorkflowJson(legacy, false);
+      if (before.steps[0]?.action === 'collection_open_app') { return upgraded; }
       const previous = WorkflowStorage.validateWorkflowJson(
         migrateCollectionWorkflow(WorkflowStorage.androidWorkflowFallback(taskId), weibo, xhs), false);
       const steps = parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(saved.steps));
       const oldSteps = parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(previous.steps));
-      const pageCount = taskId === 'default_weixin_chat' && steps[2]?.type === 'loop' ? steps[2].times : undefined;
-      if (typeof pageCount === 'number' && Number.isInteger(pageCount) && pageCount > 0 && oldSteps[2]?.type === 'loop') {
-        steps[2].times = oldSteps[2].times;
+      const loop = steps.find((step: WorkflowStep): boolean => step.type === 'loop');
+      const oldLoop = oldSteps.find((step: WorkflowStep): boolean => step.type === 'loop');
+      const pageCount = taskId === 'default_weixin_chat' ? loop?.times : undefined;
+      if (loop && oldLoop && typeof pageCount === 'number' && Number.isInteger(pageCount) && pageCount > 0) {
+        loop.times = oldLoop.times;
       }
       if (WorkflowStorage.sameJsonValue(steps as Object, oldSteps as Object)) {
-        const before = WorkflowStorage.validateWorkflowJson(legacy, false);
+        const beforeLoop = before.steps.find((step: WorkflowStep): boolean => step.type === 'loop');
         if (taskId.startsWith('default_weixin_') &&
-          WorkflowSwipeConfig.hasEditedChatSwipe(before.steps[2]?.steps?.[2]?.then_steps?.[0])) { return upgraded; }
+          WorkflowSwipeConfig.hasEditedChatSwipe(beforeLoop?.steps?.[2]?.then_steps?.[0])) { return upgraded; }
         saved.steps = WorkflowStorage.validateWorkflowJson(stock, false).steps;
-        if (typeof pageCount === 'number' && Number.isInteger(pageCount) && pageCount > 0) {
-          saved.steps[1].times = pageCount;
+        const newLoop = saved.steps.find((step: WorkflowStep): boolean => step.type === 'loop');
+        if (newLoop && typeof pageCount === 'number' && Number.isInteger(pageCount) && pageCount > 0) {
+          newLoop.times = pageCount;
         }
         return stringifyJsonCompat(saved as Object, 2);
       }
     } catch (error) { }
     return upgraded;
+  }
+
+  private static migrateEleOrderPages(raw: string, stock: string): string {
+    try {
+      const saved = WorkflowStorage.validateWorkflowJson(raw, false);
+      const open = saved.steps[0];
+      const read = saved.steps[1];
+      const save = saved.steps[2];
+      if (saved.steps.length !== 3 || open?.id !== 1 || read?.id !== 2 || save?.id !== 3 || open.package_name !== 'me.ele' ||
+        open.action !== 'collection_open_app' || open.task_description !== '请打开「我的 → 全部」。' || open.route?.length ||
+        open.ready_text || read.action !== 'collection_read_pages' || read.task_description || read.collection_fields ||
+        (read.direction && read.direction !== 'down') || save.action !== 'collection_preview') { return ''; }
+      const steps = WorkflowStorage.validateWorkflowJson(stock, false).steps;
+      const loop = steps.find((step: WorkflowStep): boolean => step.type === 'loop');
+      if (!loop) { return ''; }
+      loop.max_times = read.page_limit ?? loop.max_times;
+      steps[0].name = open.name ?? steps[0].name;
+      steps[0].on_error = open.on_error ?? steps[0].on_error;
+      steps[steps.length - 1].name = save.name ?? steps[steps.length - 1].name;
+      steps[steps.length - 1].on_error = save.on_error ?? steps[steps.length - 1].on_error;
+      saved.steps = steps;
+      return stringifyJsonCompat(saved as Object, 2);
+    } catch (error) { return ''; }
   }
 
   private static addBundledVerificationRules(taskId: string, raw: string): string {
@@ -1522,8 +1550,9 @@ export class WorkflowStorage {
         if (new DataManagerStorage().sha256Text(steps) !== digest) { return ''; }
       }
       stored.steps = current.steps;
-      if (!today && typeof savedTimes === 'number' && Number.isInteger(savedTimes) && savedTimes > 0) {
-        stored.steps[2].times = savedTimes;
+      const currentLoop = stored.steps.find((step: WorkflowStep): boolean => step.type === 'loop');
+      if (!today && currentLoop && typeof savedTimes === 'number' && Number.isInteger(savedTimes) && savedTimes > 0) {
+        currentLoop.times = savedTimes;
       }
       if (stored.metadata?.description === '收集指定微信用户近3页的聊天记录') {
         stored.metadata.description = current.metadata?.description;

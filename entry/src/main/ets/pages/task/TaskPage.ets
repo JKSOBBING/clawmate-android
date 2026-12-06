@@ -1890,12 +1890,7 @@ export struct TaskPage {
 
   private taskEditorNodeType(item: FlowRenderItem): string {
     if (item.isPair) { return '截图并总结'; }
-    const step = this.taskEditorDisplayStep(item);
-    if (step.action === 'gui_operation') {
-      if (step.operation_mode === 'swipe') { return '滑动'; }
-      if (step.operation_mode === 'wait') { return '等待'; }
-    }
-    return this.nodeLabel(step, item.path);
+    return this.nodeLabel(this.taskEditorDisplayStep(item));
   }
 
   private taskEditorNodeSummary(item: FlowRenderItem): string {
@@ -1919,15 +1914,7 @@ export struct TaskPage {
     }
     if (step.action === 'collection_open_app') {
       const packageName = step.package_name || '';
-      const label = this.taskEditorAppLabels[packageName] || packageName;
-      const description = (step.task_description || '').trim();
-      const path = description.match(/^请打开「([^」]+)」。?$/);
-      const entry = path ? path[1] : description;
-      if (label && entry) { return label + ' · ' + entry; }
-      return label || entry || '选择目标应用';
-    }
-    if (step.action === 'collection_model_read' && step.page_limit !== undefined) {
-      return '最多 ' + String(step.page_limit) + ' 页 · ' + this.nodeSummary(step, item.path);
+      return this.taskEditorAppLabels[packageName] || packageName || step.app_name || '选择目标应用';
     }
     if (step.action === 'collection_read_pages') {
       const pages = step.page_limit ?? 1;
@@ -1939,7 +1926,7 @@ export struct TaskPage {
       }
       return count;
     }
-    return this.nodeSummary(step, item.path);
+    return this.nodeSummary(step);
   }
 
   private taskEditorNodeIcon(item: FlowRenderItem): Resource {
@@ -1950,30 +1937,18 @@ export struct TaskPage {
     if (step.type === 'tool') { return $r('sys.symbol.doc_text'); }
     switch (step.action) {
       case 'collection_open_app':
-      case 'weibo_open_board':
-      case 'app_start':
         return $r('sys.symbol.arrow_right_and_square');
       case 'gui_operation':
         if (step.operation_mode === 'swipe') { return $r('sys.symbol.arrow_up_and_down_square_portrait'); }
         if (step.operation_mode === 'wait') { return $r('sys.symbol.clock'); }
+        if (step.operation_mode === 'position') { return $r('sys.symbol.arrow_bounce_right'); }
         return $r('sys.symbol.hand_tap');
       case 'click':
         return $r('sys.symbol.hand_tap');
-      case 'collection_navigate':
-        return $r('sys.symbol.arrow_bounce_right');
       case 'collection_read_pages':
         return $r('sys.symbol.doc_plaintext');
-      case 'collection_model_read':
-        return $r('sys.symbol.eye');
       case 'collection_preview':
-      case 'weibo_preview':
         return $r('sys.symbol.archivebox');
-      case 'weibo_select_hot':
-        return $r('sys.symbol.square_grid_2x2');
-      case 'weibo_read_hot':
-        return $r('sys.symbol.list_bullet');
-      case 'xhs_public_notes':
-        return $r('sys.symbol.magnifyingglass');
       case 'screenshot':
         return $r('sys.symbol.camera');
       case 'input':
@@ -1988,7 +1963,7 @@ export struct TaskPage {
         return $r('sys.symbol.stop_circle');
     }
     if (step.type === 'gui_task') {
-      return this.isOpenAppStep(step, item.path) ? $r('sys.symbol.arrow_right_and_square') : $r('sys.symbol.hand_tap');
+      return $r('sys.symbol.hand_tap');
     }
     return $r('sys.symbol.square_dashed');
   }
@@ -2171,22 +2146,6 @@ export struct TaskPage {
     return this.stepByPath(this.selectedPath);
   }
 
-  private isOpenAppStep(step: WorkflowStep, path: string): boolean {
-    if (step.type !== 'gui_task') {
-      return false;
-    }
-    if (step.action !== undefined) { return step.action === 'collection_open_app'; }
-    let description = step.task_description || '';
-    return description.startsWith('打开');
-  }
-
-  private openAppNameFromDescription(description: string): string {
-    if (description.startsWith('打开')) {
-      return description.substring(2);
-    }
-    return description;
-  }
-
   private workflowNameText(): string {
     if (this.editorWorkflow.metadata && this.editorWorkflow.metadata.name) {
       return this.editorWorkflow.metadata.name;
@@ -2263,28 +2222,21 @@ export struct TaskPage {
     return ArkJSON.stringify(value);
   }
 
-  private nodeLabel(step: WorkflowStep, path: string): string {
-    if (step.type === 'gui_task' && step.action === 'collection_open_app') { return '打开应用'; }
+  private nodeLabel(step: WorkflowStep): string {
+    if (step.action === 'collection_open_app') { return '打开应用'; }
+    if (step.action === 'collection_read_pages') { return '读取页面文字'; }
+    if (step.action === 'collection_preview') { return '保存采集'; }
     if (step.type === 'gui_task' && step.action === 'gui_operation') {
       if (step.operation_mode === 'swipe') { return '滑动'; }
       if (step.operation_mode === 'wait') { return '等待'; }
+      if (step.operation_mode === 'position') { return '定位页面'; }
       return '操作界面';
     }
-    if (step.action === 'collection_model_read') { return '模型读屏'; }
     if (step.type === 'android_accessibility') {
-      if (step.action === 'collection_open_app') { return '打开应用'; }
-      if (step.action === 'collection_navigate') { return '定位页面'; }
-      if (step.action === 'collection_read_pages') { return '读取页面文字'; }
-      if (step.action === 'collection_preview') { return '保存采集'; }
-      if (step.action === 'weibo_open_board') { return '打开微博榜单'; }
-      if (step.action === 'weibo_select_hot') { return '切换热搜标签'; }
-      if (step.action === 'weibo_read_hot') { return '读取热搜'; }
-      if (step.action === 'weibo_preview') { return '保存榜单'; }
-      if (step.action === 'xhs_public_notes') { return '小红书 AI 采集'; }
       return '采集节点';
     }
     if (step.type === 'gui_task') {
-      return this.isOpenAppStep(step, path) ? '打开应用' : '操作界面';
+      return '操作界面';
     }
     if (step.type === 'gui_action') {
       if (step.action === 'screenshot') {
@@ -2319,30 +2271,25 @@ export struct TaskPage {
     return step.type;
   }
 
-  private nodeSummary(step: WorkflowStep, path: string): string {
-    if (step.action === 'collection_open_app') { return step.package_name || '选择应用'; }
+  private nodeSummary(step: WorkflowStep): string {
+    if (step.action === 'collection_open_app') { return step.package_name || step.app_name || '选择应用'; }
     if (step.action === 'gui_operation' && step.operation_mode === 'wait') { return String(step.seconds ?? 1) + ' 秒'; }
     if (step.action === 'gui_operation' && step.operation_mode === 'swipe') {
       return '方向 ' + (step.direction || 'down') + (step.duration_ms === undefined ? '' : ' · ' + String(step.duration_ms) + ' 毫秒');
     }
-    if (step.type === 'gui_task' && step.action === 'collection_model_read') { return step.task_description || '填写采集提示词'; }
+    if (step.action === 'gui_operation' && step.operation_mode === 'position') {
+      return step.position_at === 'last' ? '移到页面末尾' : '移到页面开头';
+    }
+    if (step.action === 'collection_preview') {
+      return step.result_source === 'summaries' ? '将截图总结写入本机记录' : '将采集结果写入本机记录';
+    }
+    if (step.action === 'collection_read_pages') {
+      return '最多 ' + String(step.page_limit ?? 1) + ' 页' + (step.item_limit ? ' · ' + String(step.item_limit) + ' 条' : '');
+    }
     if (step.type === 'android_accessibility') {
-      if (step.action === 'collection_preview') { return '将采集结果写入本机记录'; }
-      if (step.action === 'weibo_open_board') { return '打开微博客户端的榜单页面'; }
-      if (step.action === 'weibo_select_hot') { return '进入公开榜单'; }
-      if (step.action === 'weibo_preview') { return '将榜单写入本机记录'; }
-      if (step.action === 'xhs_public_notes') { return '模型选择读取、翻页或结束'; }
-      if (step.action === 'weibo_read_hot') { return step.item_limit ? '最多 ' + String(step.item_limit) + ' 条' : '逐页读取公开热搜主榜'; }
-      if (step.action === 'collection_navigate') { return step.target_text || step.target_id || '选择入口'; }
-      if (step.action === 'collection_read_pages') {
-        return '最多 ' + String(step.page_limit ?? 1) + ' 页' + (step.item_limit ? ' · ' + String(step.item_limit) + ' 条' : '');
-      }
-      return '检查无障碍节点';
+      return '检查采集节点';
     }
     if (step.type === 'gui_task') {
-      if (this.isOpenAppStep(step, path)) {
-        return this.openAppNameFromDescription(step.task_description || '目标应用');
-      }
       return step.task_description || '智能 GUI 操作';
     }
     if (step.type === 'gui_action') {
@@ -2728,7 +2675,7 @@ export struct TaskPage {
               schemaType: this.selectedStep()!.type,
               nodeJson: this.nodeDraft,
               conditionChoices: workflowConditionChoices(this.editorWorkflow.steps, this.selectedPath,
-                (step: WorkflowStep, path: string): string => this.nodeLabel(step, path)),
+                (step: WorkflowStep): string => this.nodeLabel(step)),
               onNodeChange: (json: string): void => { this.nodeDraft = json; },
               onValidityChange: (message: string): void => { this.nodeFormError = message; }
             })

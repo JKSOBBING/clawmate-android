@@ -23,7 +23,7 @@ internal object WeiboChatSearch {
     private fun folded(text: String) = text.replace(whitespace, "").lowercase()
 
     fun verified(screen: ScreenSnapshot, query: String): Boolean {
-        if (screen.protected || screen.packageName != WeiboGuiWorkflow.PACKAGE) return false
+        if (screen.protected || screen.packageName != WEIBO_PACKAGE) return false
         val header = screen.elements.filter { it.bounds.size == 4 && it.bounds[1] < 240 }
         val title = header.any {
             it.resourceId?.substringAfterLast('/') == "tv_search_result_title_text" && folded(it.name) == folded(query)

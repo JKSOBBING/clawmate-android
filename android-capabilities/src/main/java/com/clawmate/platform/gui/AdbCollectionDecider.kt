@@ -42,7 +42,7 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
         """.trimIndent() + if (chatTitle.isEmpty()) "" else "\n只进入标题精确等于「$chatTitle」的会话；搜索框或结果列表不算到达。"
         val history = mutableListOf<String>()
         val arrivalFrames = if (!allowTextInput && arrivalMarker.isNotEmpty()) CollectionArrivalFrames() else null
-        val chatPage = "当前是会话标题精确为「$chatTitle」的微信聊天页，且画面有聊天正文或消息输入栏。"
+        val chatPage = "当前是会话标题精确为「$chatTitle」的聊天页，且画面有聊天正文或消息输入栏。"
         val confirmationTarget = if (chatTitle.isEmpty()) arrivalMarker else "$arrivalMarker\n$chatPage"
         var staleRetries = 0
         var invalidReplies = 0
@@ -149,7 +149,7 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
                     check(completed) { reasoning.ifBlank { "Decider 未确认已到达目标页面" } }
                     check(chatTitle.isEmpty() || inspect(port, label, chatPage,
                         "只判断页面是否匹配，不转录内容，items 返回空数组。", before).matches) {
-                        "截图未核实指定微信会话"
+                        "截图未核实指定会话"
                     }
                     port.captureFinalWorkflowImage()
                     return params.text("result").ifBlank { reasoning }.ifBlank { "已核实到达目标页面" }
@@ -317,8 +317,8 @@ internal fun parseCollectionObservation(response: String, requested: CollectionF
                 structured.values.joinToString(" · ") { (it as JsonPrimitive).content }.take(500)
             }.takeIf(String::isNotBlank) ?: return@mapNotNull null
         val rank = sequenceOf("rank", "position", "number").mapNotNull { (row[it] as? JsonPrimitive)?.intOrNull }
-            .firstOrNull { it in 1..WEIBO_BOARD_SIZE }
-            ?: (structured["rank"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..WEIBO_BOARD_SIZE }
+            .firstOrNull { it in 1..MAX_RANKED_COLLECTION_ENTRIES }
+            ?: (structured["rank"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..MAX_RANKED_COLLECTION_ENTRIES }
         val date = row.text("date").ifEmpty { row.text("time_label") }.ifEmpty { structured.text("date") }.take(60)
         val heat = row.text("heat").ifEmpty { (row["heat"] as? JsonPrimitive)?.takeUnless { it == JsonNull }?.content.orEmpty() }
             .ifEmpty { structured.text("heat") }.take(40)

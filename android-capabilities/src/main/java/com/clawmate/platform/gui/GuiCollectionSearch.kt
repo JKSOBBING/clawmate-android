@@ -49,7 +49,7 @@ object GuiCollectionSearch {
         var newestWeiboSeen = false
         val matches = mutableListOf<JsonObject>()
         for (record in records.sortedByDescending(GuiCollection::capturedAt)) {
-            val isWeibo = record.sourcePackage == WeiboGuiWorkflow.PACKAGE
+            val isWeibo = record.sourcePackage == WEIBO_PACKAGE
             if (source == "weibo" && !isWeibo || source == "gui" && isWeibo) continue
             val captured = Instant.ofEpochMilli(record.capturedAt)
             val day = record.weibo?.date ?: captured.atZone(ZoneId.systemDefault()).toLocalDate().toString()

@@ -538,7 +538,7 @@ class WorkflowVisualStepTest {
         })
     }
 
-    @Test fun biliRequiresTheHistoryTabsAndFeedsWaitsBackIntoTheNextDecision() = runTest {
+    @Test fun navigationRequiresConfiguredArrivalEvidenceAndFeedsWaitsIntoTheNextDecision() = runTest {
         val shortcut = VisibleTextLine("历史记录", listOf(350, 90, 650, 125))
         val header = shortcut.copy(bounds = listOf(350, 40, 650, 75))
         val tabs = listOf(
@@ -550,8 +550,9 @@ class WorkflowVisualStepTest {
             val observation = native.observation()
             if (native.taps.isEmpty()) observation.copy(rows = listOf(shortcut))
             else observation.copy(rows = listOf(header) + tabs)
-        }, WorkflowVisualStep(BiliHistoryScreen.DEFAULT_NAVIGATION_GOAL, "历史记录"), RunSink.NONE,
-            arrivalEvidence = BiliHistoryScreen::arrivalEvidence)
+        }, WorkflowVisualStep("打开历史记录", "历史记录"), RunSink.NONE, arrivalEvidence = { rows ->
+            "历史记录".takeIf { rows.containsAll(listOf(header) + tabs) }
+        })
         var requests = 0
         val output = navigation.run(4, false, {}) { _, history ->
             val action = when (++requests) {

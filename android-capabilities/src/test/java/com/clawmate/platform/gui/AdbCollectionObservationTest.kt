@@ -74,7 +74,7 @@ class AdbCollectionObservationTest {
         val fields = CollectionFields.parse(Json.parseToJsonElement("""{
             "rank":{"type":"integer"},"title":{"type":"string"},"heat":{"type":"string"}
         }"""))
-        val board = requireNotNull(WeiboCollectionRows.forPage("com.sina.weibo", "微博实时热搜主榜", fields, 2))
+        val board = RankedCollectionRows(50, 2)
         val page = parseCollectionObservation("""{
             "matches":true,"items":[{"text":"置顶条目"},{"text":"第 2 名：第二个标题"},
             {"text":"第一个条目","fields":{"rank":1,"title":"第一个标题","heat":"100万"}}]

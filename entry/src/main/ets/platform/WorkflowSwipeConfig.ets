@@ -8,7 +8,6 @@ interface SwipeViewport {
 
 interface SwipeDisplayProfiles {
   standard: SwipeViewport;
-  detailed: SwipeViewport;
 }
 
 export class WorkflowSwipeConfig {
@@ -18,34 +17,29 @@ export class WorkflowSwipeConfig {
     WorkflowSwipeConfig.displays = JSON.parse(raw) as SwipeDisplayProfiles;
   }
 
-  static targetPackage(steps: WorkflowStep[]): string {
-    return steps.find((step: WorkflowStep): boolean => (step.package_name?.trim() || '').length > 0)
-      ?.package_name?.trim() || '';
-  }
-
   static prepare(definition: WorkflowDefinition): boolean {
     const displays = WorkflowSwipeConfig.displays;
     if (displays === undefined) { return false; }
-    const target = WorkflowSwipeConfig.targetPackage(definition.steps);
-    const viewport = target === 'me.ele' ? displays.detailed : displays.standard;
-    return WorkflowSwipeConfig.prepareSteps(definition.steps, viewport, target === 'com.tencent.mm');
+    return WorkflowSwipeConfig.prepareSteps(definition.steps, displays.standard);
   }
 
-  private static prepareSteps(steps: WorkflowStep[], viewport: SwipeViewport, wechat: boolean): boolean {
+  private static prepareSteps(steps: WorkflowStep[], viewport: SwipeViewport): boolean {
     let changed = false;
     for (const step of steps) {
       const operation = step.type === 'gui_task' && step.action === 'gui_operation' && step.operation_mode === 'swipe';
       if (operation || step.type === 'gui_action' && step.action === 'swipe') {
-        changed = WorkflowSwipeConfig.prepareStep(step, viewport, wechat, operation) || changed;
+        const content = step.swipe_area === 'content' ||
+          (step.swipe_area === undefined && step.swipe_basis?.includes(':chat:') === true);
+        changed = WorkflowSwipeConfig.prepareStep(step, viewport, content, operation) || changed;
       }
-      if (step.steps) { changed = WorkflowSwipeConfig.prepareSteps(step.steps, viewport, wechat) || changed; }
-      if (step.then_steps) { changed = WorkflowSwipeConfig.prepareSteps(step.then_steps, viewport, wechat) || changed; }
-      if (step.else_steps) { changed = WorkflowSwipeConfig.prepareSteps(step.else_steps, viewport, wechat) || changed; }
+      if (step.steps) { changed = WorkflowSwipeConfig.prepareSteps(step.steps, viewport) || changed; }
+      if (step.then_steps) { changed = WorkflowSwipeConfig.prepareSteps(step.then_steps, viewport) || changed; }
+      if (step.else_steps) { changed = WorkflowSwipeConfig.prepareSteps(step.else_steps, viewport) || changed; }
     }
     return changed;
   }
 
-  private static prepareStep(step: WorkflowStep, viewport: SwipeViewport, wechat: boolean, operation: boolean): boolean {
+  private static prepareStep(step: WorkflowStep, viewport: SwipeViewport, content: boolean, operation: boolean): boolean {
     const direction = (step.direction ?? (operation ? 'down' : '')).trim().toLowerCase();
     const vertical = direction === 'up' || direction === 'down';
     if (!vertical && direction !== 'left' && direction !== 'right') { return false; }
@@ -57,7 +51,7 @@ export class WorkflowSwipeConfig {
     const manualDuration = operation && (!generated || step.swipe_basis?.endsWith(':duration')) ?
       step.duration_ms : undefined;
     if (manualDuration !== undefined && !WorkflowSwipeConfig.inRange(manualDuration, 80, 5000)) { return false; }
-    const chatBounds = wechat && vertical;
+    const chatBounds = content && vertical;
     const width = viewport.width;
     const height = viewport.height;
     const densityDpi = viewport.densityDpi;

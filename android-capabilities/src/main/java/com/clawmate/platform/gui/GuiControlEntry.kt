@@ -6,19 +6,8 @@ import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ResolveInfo
-import android.content.res.Configuration
 import android.os.Build
 import android.provider.Settings
-import com.clawmate.app.task.model.WorkflowDefinition
-import com.clawmate.app.task.model.WorkflowStep
-import com.clawmate.app.task.runner.RunStatus
-import com.clawmate.app.task.runner.WorkflowModelTool
-import com.clawmate.app.task.runner.WorkflowRunResult
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -26,19 +15,6 @@ import org.json.JSONObject
 object GuiControlEntry {
     private fun controlDialog(activity: Activity): AlertDialog.Builder {
         return AlertDialog.Builder(activity, com.clawmate.platform.R.style.ClawMateDialog)
-    }
-
-    internal suspend fun runWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
-        destination: String, collection: VirtualWorkflowCollection, nodes: PublicWorkflowNodes,
-    ): WorkflowRunResult {
-        val steps = definition.steps
-        if (XhsGuiWorkflow.matches(definition) || steps.any { it.action == XhsGuiWorkflow.ACTION }) {
-            return runXhsWorkflow(activity, definition, model, destination, collection, nodes)
-        }
-        if (steps.any { it.type == WeiboGuiWorkflow.TYPE && it.action?.startsWith("weibo_") == true }) {
-            return runWeiboWorkflow(activity, steps, collection, nodes)
-        }
-        return WorkflowRunResult(RunStatus.BLOCKED, "无法识别公开采集节点")
     }
 
     internal fun launchers(activity: Activity, target: String? = null): List<ResolveInfo> {
@@ -88,32 +64,6 @@ object GuiControlEntry {
             val task = if (collectOnly) GuiControlTask.ManualCollection else GuiControlTask.ManualControl
             beginAfterConfirmation(activity, GuiControlRequest(label, launch, task))
         }.setNegativeButton("取消",null).show()
-    }
-
-    private suspend fun runWeiboWorkflow(activity: Activity, steps: List<WorkflowStep>, collection: VirtualWorkflowCollection, nodes: PublicWorkflowNodes): WorkflowRunResult {
-        val limit = try {
-            WeiboGuiWorkflow.validate(steps)
-        } catch (failure: IllegalArgumentException) {
-            return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "微博采集图配置有误")
-        }
-        val run = WeiboGuiRun(steps, limit, collection, nodes)
-        return MikaPhoneEntry.runPublicAction(activity, "采集微博热搜榜", PublicWorkflowAction.Board(run))
-    }
-
-    private suspend fun runXhsWorkflow(activity: Activity, definition: WorkflowDefinition, model: WorkflowModelTool,
-        destination: String, collection: VirtualWorkflowCollection, nodes: PublicWorkflowNodes,
-    ): WorkflowRunResult {
-        val search = try { XhsGuiWorkflow.plan(definition) }
-        catch (failure: IllegalArgumentException) {
-            return WorkflowRunResult(RunStatus.BLOCKED, failure.message ?: "小红书 AI 采集配置有误")
-        }
-        val local = search.prompt == XhsGuiWorkflow.DEFAULT_PROMPT
-        if (!local && destination.isBlank()) return WorkflowRunResult(RunStatus.BLOCKED, "自定义笔记采集需要配置 Decider，请从任务卡运行")
-        val run = XhsGuiRun(search, model, collection, nodes)
-        val result = MikaPhoneEntry.runPublicAction(activity, "在小红书搜索「${search.keyword}」。${search.prompt}",
-            PublicWorkflowAction.Notes(run, search.keyword))
-        run.finish(result.status, result.message)
-        return run.result.await()
     }
 
     private fun beginAfterConfirmation(activity: Activity, request: GuiControlRequest) {

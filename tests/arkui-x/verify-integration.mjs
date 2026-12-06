@@ -5,6 +5,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInArkUIContext as runInNewContext } from './arkui-vm.mjs';
 
 const generated = '.arkui-x-validation/application/project/entry/src/main/ets/';
+const workflowSources = 'entry/src/main/ets/';
+const bundledConfigs = 'entry/src/main/resources/rawfile/workflows/configs/';
 function module(file, names, ports = {}) {
   if (names.split(',').includes('AndroidWorkflow')) {
     ports = { ...module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'), ...ports };
@@ -354,7 +356,11 @@ await check('contact drafts survive pauses and read back the last saved contact 
 });
 
 await check('all task cards use the same interactive workflow entry in phone mode', async () => {
-  const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
+  const page = fs.readFileSync(workflowSources + 'pages/task/TaskPage.ets', 'utf8');
+  const target = fs.readFileSync(workflowSources + 'platform/TaskTargetApp.ets', 'utf8');
+  const native = fs.readFileSync('android-capabilities/src/main/java/com/clawmate/platform/SharedNativeWork.kt', 'utf8');
+  assert.doesNotMatch(page + target, /weibo_(open_board|select_hot|read_hot|preview)|xhs_public_notes/);
+  assert.doesNotMatch(native, /PublicWorkflow(Nodes|Port)|runPublic\(/);
   const entry = page.match(/^  private (async runTask\(task: WorkflowTask\): Promise<void> \{[\s\S]*?^  \})/m);
   assert.ok(entry);
   const calls = [];
@@ -571,7 +577,7 @@ await check('the task editor opens directly and owns navigation until closed', (
 const { WorkflowSwipeConfig } = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
 
 await check('upgrading a legacy WeChat task keeps its contact and rejects replacing edited steps', () => {
-  const storage = fs.readFileSync(generated + 'utils/WorkflowStorage.ets', 'utf8');
+  const storage = fs.readFileSync(workflowSources + 'utils/WorkflowStorage.ets', 'utf8');
   const methods = ['legacyChatSteps', 'previousChatPageLimitSteps', 'androidWorkflowFallback', 'migrateLegacyChatWorkflow'].map(name => {
     const match = storage.match(new RegExp('^  private (static ' + name + '\\([^]*?^  \\})', 'm'));
     assert.ok(match, name);
@@ -586,7 +592,8 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   const withFixedSwipe = (workflow, id) => {
     const previous = structuredClone(workflow);
     previous.steps = JSON.parse(Storage.previousChatPageLimitSteps(id));
-    previous.steps[1].steps[2].then_steps[0] = sourceConfig(id).steps[2].steps[2].then_steps[0];
+    previous.steps.find(step => step.type === 'loop').steps[2].then_steps[0] =
+      sourceConfig(id).steps.find(step => step.type === 'loop').steps[2].then_steps[0];
     return previous;
   };
   const id = 'default_weixin_today_chat';
@@ -633,7 +640,7 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
     recent.steps[1].times = count;
     const converted = JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(recent)));
     const expected = structuredClone(recentStock.steps);
-    expected[2].times = count;
+    expected.find(step => step.type === 'loop').times = count;
     assert.deepEqual(converted.steps, expected);
     assert.equal(converted.context.contact_name, recent.context.contact_name);
   }
@@ -653,21 +660,20 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
 });
 
 await check('legacy task migration persists parameters, generated gestures, and task history', () => {
-  const rawRoot = generated.replace(/ets\/$/, 'resources/rawfile/workflows/configs/');
   const files = new Map();
   const viewport = (width, height, densityDpi) => {
     const view = { width, height, densityDpi };
     WorkflowSwipeConfig.initialize(JSON.stringify({ standard: view, detailed: view }));
   };
   const newStorage = () => {
-    const { WorkflowStorage, DEFAULT_WORKFLOW_JSON_CACHE } = module(generated + 'utils/WorkflowStorage.ets',
+    const { WorkflowStorage, DEFAULT_WORKFLOW_JSON_CACHE } = module(workflowSources + 'utils/WorkflowStorage.ets',
       'WorkflowStorage,DEFAULT_WORKFLOW_JSON_CACHE', {
         WorkflowSwipeConfig, parseJsonCompat: JSON.parse, stringifyJsonCompat: JSON.stringify,
         ...module('entry/src/main/ets/platform/CollectionWorkflowMigration.ets', 'migrateCollectionWorkflow'),
         fs: { accessSync: path => files.has(path) }
       });
-    for (const name of fs.readdirSync(rawRoot)) {
-      if (name.startsWith('default_')) DEFAULT_WORKFLOW_JSON_CACHE[name.slice(0,-5)] = fs.readFileSync(rawRoot + name, 'utf8');
+    for (const name of fs.readdirSync(bundledConfigs)) {
+      if (name.startsWith('default_')) DEFAULT_WORKFLOW_JSON_CACHE[name.slice(0,-5)] = fs.readFileSync(bundledConfigs + name, 'utf8');
     }
     WorkflowStorage.ensureWorkspace = () => {};
     WorkflowStorage.recoverTasksFromConfigFiles = () => [];
@@ -699,7 +705,7 @@ await check('legacy task migration persists parameters, generated gestures, and 
   const converted = readTask(newStorage());
   const graph = JSON.parse(converted.workflowJson);
   assert.equal(graph.steps[0].type, 'gui_task');
-  assert.equal(graph.steps[1].times, 4);
+  assert.equal(graph.steps.find(step => step.type === 'loop').times, 4);
   assert.equal(graph.context.contact_name, '已有联系人');
   assert.deepEqual([converted.enabled,converted.lastRun,converted.lastStatus,converted.lastMessage],
     [false,'之前的时间','成功','之前的结果']);
@@ -712,7 +718,7 @@ await check('legacy task migration persists parameters, generated gestures, and 
   Object.assign(oldSwipe, { swipe_basis:'custom',start_x:170,start_y:100,end_x:170,end_y:800,duration_ms:820 });
   seed(legacy, customized);
   const restored = readTask(newStorage());
-  const swipe = JSON.parse(restored.workflowJson).steps[1].steps[2].then_steps[0];
+  const swipe = JSON.parse(restored.workflowJson).steps.find(step => step.type === 'loop').steps[2].then_steps[0];
   assert.equal(swipe.action, 'gui_operation');
   assert.equal(swipe.operation_mode, 'swipe');
   assert.deepEqual([swipe.start_x,swipe.start_y,swipe.end_x,swipe.end_y,swipe.duration_ms], [170,100,170,800,820]);
@@ -737,7 +743,10 @@ await check('the reading form makes the migrated Weibo board limit editable', ()
 });
 
 await check('ordinary nested gui_task uses the ADB collection host and preserves its failure', async () => {
-  const raw = JSON.stringify({ steps: [{ type: 'if', then_steps: [{ type: 'gui_task', task_description: '从屏幕读取文字' }] }] });
+  const raw = JSON.stringify({ steps: [{ type: 'if', then_steps: [
+    { type: 'gui_task', action: 'collection_open_app', package_name: 'test.workflow.app' },
+    { type: 'gui_task', action: 'gui_operation', task_description: '从屏幕读取文字' }
+  ] }] });
   const calls = [];
   const saved = new Map();
   const steps = [
@@ -804,49 +813,72 @@ await check('virtual collection in a nested branch needs no model configuration 
   assert.equal(record.source_kind, 'android_workflow');
 });
 
-await check('stock recent and today WeChat tasks save directly while customized workflows retain their own result handling', async () => {
+await check('stock and copied chat tasks save from an explicit node independently of their IDs and edits', async () => {
+  const captureDay = '2026-11-23';
+  const batch = new Date(2026, 10, 23, 15).getTime();
   for (const id of ['default_weixin_chat', 'default_weixin_today_chat']) {
-    const stock = JSON.parse(fs.readFileSync('.arkui-x-validation/application/project/entry/src/main/resources/rawfile/workflows/configs/' + id + '.json','utf8'));
-    for (const [manual, edited, contact, expected] of [[true,false,'联系人甲',true],[true,true,'联系人甲',false],[false,false,'联系人甲',true],[true,false,'',undefined]]) {
+    const stock = JSON.parse(fs.readFileSync(bundledConfigs + id + '.json','utf8'));
+    const cases = [
+      [id, true, true, '联系人甲'],
+      [id + '_copy', false, true, '联系人甲'],
+      [id + '_no_save', true, false, '联系人甲'],
+      [id, true, true, '']
+    ];
+    for (const [taskId, manual, save, contact] of cases) {
       const raw = structuredClone(stock);
       raw.context.contact_name = contact;
       assert.equal(WorkflowSwipeConfig.prepare(raw), true);
-      if (edited) raw.steps[0].route = ['自定义入口'];
+      raw.steps.find(step => step.conversation_title).task_description += ' 用户确认过的导航说明。';
+      if (!save) raw.steps = raw.steps.filter(step => step.action !== 'collection_preview');
+      const receipts = save ? [{id:'6',type:'android_accessibility',status:'success',
+        output:{action:'collection_preview',saved:true}}] : [];
+      const files = new Map();
       let direct;
       const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow',{
+        ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
         WorkflowSwipeConfig,
-        WorkflowStorage:{updateTaskRun(){}, readTaskWorkflowJson:()=>JSON.stringify(raw), defaultWeixinTodayWorkflow:()=>JSON.stringify(stock), defaultWeixinWorkflow:()=>JSON.stringify(stock), runsDir:()=>'/fixture'},
-        DataManagerFacade:class {storage={ensureDir(){},writeJsonAtomic(){}}; ensureReady(){}},
+        WorkflowStorage:{updateTaskRun(){}, readTaskWorkflowJson:()=>JSON.stringify(raw), runsDir:()=>'/fixture'},
+        CollectionReminderService: {async recordSuccessfulCollection(){}},
+        DataManagerFacade: class { paths={dailyLogRoot:'/days'}; storage={ensureDir(){},exists:path=>files.has(path),
+          readText:path=>files.get(path),writeJsonAtomic(){},writeTextAtomic:(path,value)=>files.set(path,value)}; ensureReady(){} },
         Bridge:{createBridge:()=>({async callMethod(method,...args){
           if(method==='workflowStartCollection'){direct=args[4]; return 'run';}
-          return JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'',steps:[],resultSummary:''})});
+          assert.equal(method,'workflowPoll');
+          const text = '可核实的消息';
+          return JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'',steps:receipts,
+            resultSummary:text,summaryEntries:[{day:captureDay,text}]})});
         }})}
       });
-      const run = () => AndroidWorkflow.run('/fixture',{id},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},undefined,manual,!manual);
-      if (!contact && !edited) await assert.rejects(run, /请先填写本次采集的微信联系人/);
-      else await run();
-      assert.equal(direct,expected);
+      const run = () => AndroidWorkflow.run('/fixture',{id:taskId},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},
+        undefined,manual,!manual,batch);
+      if (!contact) {
+        await assert.rejects(run, /请先填写本次采集的会话名称/);
+        assert.equal(direct,undefined);
+      } else {
+        assert.equal(await run(),save);
+        assert.equal(direct,true);
+      }
+      assert.equal(files.size, contact && save ? 1 : 0);
     }
   }
 });
 
 await check('all installed collection templates use the same phone entry and daily-review save mode', async () => {
-  const configs = '.arkui-x-validation/application/project/entry/src/main/resources/rawfile/workflows/configs/';
+  const configs = bundledConfigs;
   const templates = fs.readdirSync(configs).filter(name => name.endsWith('.json'));
   assert.ok(templates.length >= 12);
   for (const name of templates) {
     const stock = fs.readFileSync(configs + name, 'utf8');
     const graph = JSON.parse(stock);
     const id = name.slice(0, -5);
-    const wechat = ['default_weixin_chat', 'default_weixin_today_chat'].includes(id);
+    const wechat = graph.steps.some(step => Boolean(step.conversation_title));
     if (wechat) graph.context.contact_name = '测试会话';
     const raw = JSON.stringify(graph);
     for (const autoSave of [true, false]) {
       const calls = [];
       const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
         WorkflowSwipeConfig,
-        WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture',
-          defaultWeixinWorkflow: () => stock, defaultWeixinTodayWorkflow: () => stock },
+        WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
         DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic() {} }; ensureReady() {} },
         Bridge: { createBridge: () => ({ async callMethod(method, ...args) {
           calls.push(method);
@@ -874,13 +906,18 @@ await check('daily review replays a verified receipt without duplicating its day
   let marks = 0;
   const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
-    WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => '{"steps":[{"type":"android_accessibility","action":"collection_read_pages"}]}', runsDir: () => '/runs' },
+    WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => JSON.stringify({steps:[
+      {id:1,type:'gui_task',action:'collection_open_app',package_name:'test.workflow.app'},
+      {id:2,type:'android_accessibility',action:'collection_read_pages'},
+      {id:3,type:'android_accessibility',action:'collection_preview'}
+    ]}), runsDir: () => '/runs' },
     CollectionReminderService: { async recordSuccessfulCollection() { marks++; } },
     DataManagerFacade: class { paths = { dailyLogRoot: '/days' }; storage = { ensureDir() {}, exists: p => files.has(p),
       readText: p => files.get(p), writeJsonAtomic() {}, writeTextAtomic: (p,s) => files.set(p,s) }; ensureReady() {} },
     Bridge: { createBridge: () => ({ async callMethod(method, ...args) {
       if (method === 'workflowStartCollection') { assert.ok(args[1].startsWith('android-' + batch + '-')); return 'run'; }
-      return JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'ok',steps:[],
+      return JSON.stringify({v:1,status:'done',result:JSON.stringify({status:'success',message:'ok',
+        steps:[{id:'3',type:'android_accessibility',status:'success',output:{action:'collection_preview',saved:true}}],
         resultSummary:rows.join('\n'), summaryEntries:[{day:sourceDay,text:rows.join('\n')}]})});
     } }) }
   });

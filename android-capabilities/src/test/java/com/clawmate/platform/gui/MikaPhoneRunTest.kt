@@ -76,13 +76,6 @@ class MikaPhoneRunTest {
         org.junit.Assert.assertTrue(replies.isEmpty())
     }
 
-    @org.junit.Test fun checksNavigationOnlyForExplicitTapSequences() {
-        org.junit.Assert.assertEquals(2, navigationTapCount("点击列表，点击全部活动即可"))
-        org.junit.Assert.assertEquals(2, navigationTapCount("Tap sections then click all events."))
-        org.junit.Assert.assertNull(navigationTapCount("点击列表，然后读取第一项并汇总"))
-        org.junit.Assert.assertNull(navigationTapCount("读取最新活动"))
-    }
-
     private fun evidenceReviewer(quote: String, verdict: String = "pass") = object : ChatModel {
         override val capabilities = Capabilities(false, false, 16_000, false)
         override suspend fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): ModelReply {

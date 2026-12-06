@@ -19,15 +19,5 @@ internal class GuiControlRequest(
 internal sealed interface GuiControlTask {
     data object ManualControl : GuiControlTask
     data object ManualCollection : GuiControlTask
-    data class Pages(val run: PageGuiRun) : GuiControlTask
     data class Mika(val run: MikaPhoneRun) : GuiControlTask
-}
-
-/** Explicit workflow nodes keep their result contracts inside the common phone session. */
-internal sealed class PublicWorkflowAction(
-    val launch: Intent,
-    val result: kotlinx.coroutines.Deferred<com.clawmate.app.task.runner.WorkflowRunResult>,
-) {
-    class Board(val run: WeiboGuiRun) : PublicWorkflowAction(WeiboGuiWorkflow.launchIntent(), run.result)
-    class Notes(val run: XhsGuiRun, keyword: String) : PublicWorkflowAction(XhsGuiWorkflow.launch(keyword), run.result)
 }

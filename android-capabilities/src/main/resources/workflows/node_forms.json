@@ -115,87 +115,12 @@
         "required": true
       },
       {
-        "key": "task_description",
-        "label": "页面入口说明",
-        "kind": "text",
-        "when": {
-          "key": "action",
-          "values": ["collection_open_app"]
-        },
-        "max": 180,
-        "hint": "可以用箭头依次写出要经过的入口，如“我的 → 订单”。"
-      },
-      {
-        "key": "route",
-        "label": "入口路径",
-        "kind": "array",
-        "advanced": true,
-        "when": {
-          "key": "action",
-          "values": ["collection_open_app"]
-        },
-        "max": 12,
-        "initial": [],
-        "hint": "按顺序填写入口文字。填写后以这份路径为准。",
-        "item": { "key": "item", "label": "入口文字", "kind": "text", "min": 1, "max": 120, "initial": "入口" }
-      },
-      {
-        "key": "start_position",
-        "label": "采集起始位置",
-        "kind": "select",
-        "advanced": true,
-        "when": {
-          "key": "action",
-          "values": ["collection_open_app"]
-        },
-        "options": [
-          { "value": "current", "label": "当前位置" },
-          { "value": "first", "label": "最前面" },
-          { "value": "last", "label": "最后面" }
-        ],
-        "initial": "current"
-      },
-      {
-        "key": "target_id",
-        "label": "入口控件 ID",
+        "key": "app_name",
+        "label": "应用名称",
         "kind": "text",
         "advanced": true,
-        "when": {
-          "key": "action",
-          "values": ["collection_navigate"]
-        }
-      },
-      {
-        "key": "ready_id",
-        "label": "到达控件 ID",
-        "kind": "text",
-        "advanced": true,
-        "when": {
-          "key": "action",
-          "values": ["collection_open_app", "collection_navigate"]
-        }
-      },
-      {
-        "key": "ready_text",
-        "label": "到达标志文字",
-        "kind": "text",
-        "advanced": true,
-        "when": {
-          "key": "action",
-          "values": ["collection_open_app", "collection_navigate"]
-        }
-      },
-      {
-        "key": "task_description",
-        "label": "采集提示词",
-        "kind": "multiline",
-        "required": true,
-        "when": {
-          "key": "action",
-          "values": ["collection_model_read"]
-        },
-        "min": 1,
-        "max": 1000
+        "when": { "key": "action", "values": ["collection_open_app"] },
+        "hint": "未选择应用时，用名称匹配已安装的应用。"
       },
       {
         "key": "task_description",
@@ -214,6 +139,32 @@
         "max": 80,
         "initial": 0,
         "hint": "0 表示按页数和可见内容采集。"
+      },
+      {
+        "key": "result_mode", "label": "读取结果", "kind": "select", "advanced": true,
+        "when": { "key": "action", "values": ["collection_read_pages"] }, "initial": "replace",
+        "options": [
+          { "value": "replace", "label": "替换待保存内容" },
+          { "value": "append", "label": "追加待保存内容" },
+          { "value": "inspect", "label": "仅供后续节点引用" }
+        ]
+      },
+      {
+        "key": "rank_max", "label": "榜单末位", "kind": "number", "advanced": true,
+        "when": { "key": "action", "values": ["collection_read_pages"] }, "min": 1, "max": 50, "initial": 50,
+        "hint": "配合 rank、title、heat 结构化字段，按可核实名次整理结果。"
+      },
+      {
+        "key": "result_source", "label": "保存内容", "kind": "select",
+        "when": { "key": "action", "values": ["collection_preview"] }, "initial": "pages",
+        "options": [
+          { "value": "pages", "label": "读取页面文字的结果" },
+          { "value": "summaries", "label": "截图并总结的结果" }
+        ]
+      },
+      {
+        "key": "allow_empty", "label": "允许无结果时结束", "kind": "boolean", "advanced": true,
+        "when": { "key": "action", "values": ["collection_preview"] }, "initial": false
       },
       {
         "key": "collection_fields",
@@ -458,9 +409,20 @@
           "options": [
             { "value": "model", "label": "按说明操作" },
             { "value": "swipe", "label": "固定滑动" },
-            { "value": "wait", "label": "等待" }
+            { "value": "wait", "label": "等待" },
+            { "value": "position", "label": "定位首尾" }
           ],
           "initial": "model"
+        },
+        {
+          "key": "position_at", "label": "定位到", "kind": "select",
+          "when": { "key": "operation_mode", "values": ["position"] }, "initial": "first",
+          "options": [ { "value": "first", "label": "开头" }, { "value": "last", "label": "末尾" } ]
+        },
+        {
+          "key": "conversation_title", "label": "精确会话标题", "kind": "text", "advanced": true,
+          "when": { "key": "action", "values": ["gui_operation"] }, "max": 120,
+          "hint": "可引用任务参数。后续截图会核对当前会话仍是这个标题。"
         },
         {
           "key": "task_description",
@@ -493,6 +455,11 @@
           "initial": "down"
         },
         { "key": "start_x", "label": "起点 X", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
+        {
+          "key": "swipe_area", "label": "自动滑动区域", "kind": "select", "advanced": true,
+          "when": { "key": "operation_mode", "values": ["swipe"] }, "initial": "window",
+          "options": [ { "value": "window", "label": "目标窗口" }, { "value": "content", "label": "避开顶部和底部控件" } ]
+        },
         { "key": "start_y", "label": "起点 Y", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
         { "key": "end_x", "label": "终点 X", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
         { "key": "end_y", "label": "终点 Y", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
@@ -1048,54 +1015,6 @@
             "key": "action",
             "values": ["collection_navigate"]
           }
-        },
-        {
-          "key": "target_text",
-          "label": "目标标签",
-          "kind": "text",
-          "when": {
-            "key": "action",
-            "values": ["weibo_select_hot", "xhs_public_notes"]
-          },
-          "min": 1,
-          "max": 40
-        },
-        {
-          "key": "item_limit",
-          "label": "热搜条数",
-          "kind": "number",
-          "when": {
-            "key": "action",
-            "values": ["weibo_read_hot"]
-          },
-          "min": 0,
-          "max": 5,
-          "initial": 0,
-          "hint": "0 读取整榜，1 至 5 只读取前几条。"
-        },
-        {
-          "key": "text",
-          "label": "搜索关键词",
-          "kind": "text",
-          "required": true,
-          "when": {
-            "key": "action",
-            "values": ["xhs_public_notes"]
-          },
-          "min": 1,
-          "max": 40
-        },
-        {
-          "key": "task_description",
-          "label": "采集提示词",
-          "kind": "multiline",
-          "required": true,
-          "when": {
-            "key": "action",
-            "values": ["xhs_public_notes"]
-          },
-          "min": 1,
-          "max": 300
         },
         {
           "key": "on_error",

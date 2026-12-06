@@ -43,7 +43,7 @@ internal class PhoneGuiDecider(
     private var pendingWindow: Int? = null
     private var pendingScreen: ScreenSnapshot? = null
     private var earlyCompletions = 0
-    private val sendTarget = if (target == "com.tencent.mm" && run.workflow == null && run.publicAction == null)
+    private val sendTarget = if (target == "com.tencent.mm")
         WechatSendTarget.from(run.goal) else null
     private var checkingSendDraft = false
     private var beforeSendDraft: WechatSendEvidence? = null

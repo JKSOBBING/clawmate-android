@@ -72,13 +72,14 @@ class FileWorkflowDailyLogSink(private val baseDir: File) : WorkflowDailyLogSink
 }
 
 fun interface WorkflowGuiTask {
-    suspend fun executeSpecialStep(step: WorkflowStep): StepOutcome? = null
     fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {}
     fun isStandaloneLaunch(goal: String): Boolean = false
     suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean = false
     suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome
     fun handlesAction(action: String): Boolean = action in setOf("screenshot", "swipe", "swipe_with_coords")
     suspend fun action(step: WorkflowStep): StepOutcome = StepOutcome.Unsupported("当前 GUI 端口未实现独立动作")
+    suspend fun saveSummaries(step: WorkflowStep, result: WorkflowRunResult): StepOutcome =
+        StepOutcome.Unsupported("当前 GUI 端口未实现摘要保存")
 }
 
 class WorkflowRunnerImpl(
@@ -110,7 +111,6 @@ class WorkflowRunnerImpl(
     private val runDateProvider: () -> String = { LazyIsoDate.now() },
     private val modelTool: WorkflowModelTool? = null,
     private val guiTask: WorkflowGuiTask? = null,
-    private val parallelWechatHistory: Boolean = false,
 ) : WorkflowRunner {
 
     /** Injectable time source so tests avoid real delays. */
@@ -137,11 +137,6 @@ class WorkflowRunnerImpl(
         var loopIndex: Int = 0,
         var loopCount: Int = 0,
         val pending: MutableList<PendingSummary> = mutableListOf(),
-        val historyReads: ArrayDeque<PendingSummary> = ArrayDeque(),
-        var historyBodyKey: String = "",
-        var historyDay: String = "",
-        var historyStalls: Int = 0,
-        var historyEnd: String? = null,
         val summaryEntries: java.util.SortedMap<Int, WorkflowSummaryEntry> = sortedMapOf(),
         var limitExceeded: Boolean = false,
     )
@@ -215,22 +210,7 @@ class WorkflowRunnerImpl(
                 hasFollowingGui = definition.steps.drop(1).any(::containsGuiTask),
             )
             executeSteps(session, definition.steps, deadline)
-            finishHistoryReads(session, 0)
-            for (job in session.pending) {
-                if (session.blocked == RunStatus.CANCELLED) { job.result.cancel(); continue }
-                val outcome = job.result.await()
-                val index = session.results.indexOfFirst { it.stepId == job.id }
-                if (outcome is StepOutcome.Success) {
-                    val summary = stringOf(outcome.output["response"]).orEmpty()
-                    appendSummary(session, job.day, summary, job.order)
-                    if (index >= 0) session.results[index] = session.results[index].copy(output = outcome.output)
-                } else {
-                    val reason = (outcome as? StepOutcome.Failure)?.message ?: "视觉摘要未完成"
-                    val evidence = (outcome as? StepOutcome.Failure)?.output
-                    if (index >= 0) session.results[index] = session.results[index].copy(status = RunStatus.FAILED, detail = reason, output = evidence)
-                    block(session, RunStatus.FAILED, "第 ${job.id} 步摘要失败：$reason")
-                }
-            }
+            finishPendingSummaries(session, blockOnFailure = true)
             val status = session.blocked ?: RunStatus.SUCCESS
             val message = when (status) {
                 RunStatus.SUCCESS -> {
@@ -279,7 +259,7 @@ class WorkflowRunnerImpl(
         return session.summaryEntries.values.mapNotNull { entry -> sink.append(entry.day, fileName, entry.text, metadata) }.lastOrNull()
     }
 
-    private suspend fun executeSteps(session: Session, steps: List<WorkflowStep>, deadline: Long, stopOnRepeatedPage: Boolean = false): Boolean {
+    private suspend fun executeSteps(session: Session, steps: List<WorkflowStep>, deadline: Long) {
         for ((index, step) in steps.withIndex()) {
             if (session.blocked != null) break
             if (step.type == "gui_task") {
@@ -287,13 +267,7 @@ class WorkflowRunnerImpl(
                 guiTask?.prepareStep(session.purpose, steps.getOrNull(index + 1), useExperience)
             }
             executeStep(session, step, deadline)
-            if (stopOnRepeatedPage && step.toolName == "vlm_qa" && session.blocked == null) {
-                val output = session.stepOutputs[step.id]
-                if (output?.get("capture_only") == JsonPrimitive(true) &&
-                    (output["structured_output"] as? JsonObject)?.let { it["unchanged_page"] == JsonPrimitive(true) && it["continue_history"] != JsonPrimitive(true) } == true) return true
-            }
         }
-        return false
     }
 
     private suspend fun executeStep(
@@ -330,25 +304,25 @@ class WorkflowRunnerImpl(
     }
 
     private suspend fun execute(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
-        if (guiTask != null) {
-            val outcome = try {
-                withTimeout(((deadlineNanos - nowNanos()) / 1_000_000L).coerceAtLeast(1)) {
-                    guiTask.executeSpecialStep(step)
-                }
-            } catch (timeout: TimeoutCancellationException) {
-                return StepOutcome.Failure("GUI 工作流已超时")
-            }
-            if (outcome != null) return outcome
-        }
         if (step.type in setOf("gui_action", "gui_task", "android_accessibility") && step.action in
-            setOf("collection_open_app", "collection_navigate", "collection_read_pages", "collection_model_read", "collection_preview")) {
+            setOf("collection_open_app", "collection_read_pages", "collection_preview")) {
             val raw = step.raw.mapValues { (_, value) ->
                 if (value is JsonPrimitive && value.isString) JsonPrimitive(WorkflowVariableResolver.resolve(value.content) { session.lookup(it) }) else value
             }.toMutableMap()
-            session.context["contact_name"]?.let { raw["contact_name"] = it }
             raw.remove("_verified_collection_summary")
-            if (step.action == "collection_preview") collectionSummary(session)?.let {
-                raw["_verified_collection_summary"] = it
+            if (step.action == "collection_preview") {
+                val source = stringOf(raw["result_source"]).orEmpty().ifEmpty { "pages" }
+                require(source in setOf("pages", "summaries")) { "采集保存来源无效" }
+                if (source == "summaries") {
+                    val port = guiTask ?: return StepOutcome.Unsupported("此采集需要虚拟屏")
+                    finishPendingSummaries(session, blockOnFailure = false)
+                    if (session.limitExceeded) return StepOutcome.Failure(session.blockedMessage)
+                    return port.saveSummaries(step.copy(raw = JsonObject(raw)), WorkflowRunResult(
+                        RunStatus.SUCCESS, "", steps = session.results.toList(), resultSummary = session.resultSummary.trim(),
+                        summaryEntries = session.summaryEntries.values.toList(),
+                    ))
+                }
+                collectionSummary(session)?.let { raw["_verified_collection_summary"] = it }
             }
             val result = guiTask?.action(step.copy(raw = JsonObject(raw))) ?: StepOutcome.Unsupported("此采集需要虚拟屏")
             if (result is StepOutcome.Success) {
@@ -388,6 +362,7 @@ class WorkflowRunnerImpl(
                 require(seconds in 0..600) { "等待时长须为 0 至 600 秒" }
                 executeGuiAction(session, step.copy(type = "gui_action", action = "sleep", seconds = seconds), deadlineNanos)
             }
+            "position" -> guiTask?.action(step.copy(action = "position")) ?: StepOutcome.Unsupported("此操作需要虚拟屏")
             else -> StepOutcome.Failure("不支持的操作界面模式")
         }
 
@@ -416,6 +391,13 @@ class WorkflowRunnerImpl(
             val resolvedReady = resolveRule(ready)
             if (stringOf(resolvedReady)?.contains("\${") == true) return StepOutcome.Failure("GUI 到达标志含未解析变量")
             resolvedRules["ready_text"] = resolvedReady
+        }
+        step.raw["conversation_title"]?.let { title ->
+            val resolvedTitle = resolveRule(title)
+            if (stringOf(resolvedTitle).isNullOrBlank() || stringOf(resolvedTitle)?.contains("\${") == true) {
+                return StepOutcome.Failure("请填写操作节点要核实的会话标题")
+            }
+            resolvedRules["conversation_title"] = resolvedTitle
         }
         val resolved = if (resolvedRules.isEmpty()) step else step.copy(raw = JsonObject(step.raw + resolvedRules))
         val openOnly = verification.isEmpty() && step === session.openingStep && (session.hasFollowingGui ||
@@ -616,10 +598,6 @@ class WorkflowRunnerImpl(
             require(timeContext.isEmpty() || timeContext == "capture_only" && mode == "summary") { "不支持的摘要时间上下文" }
             val request = WorkflowModelRequest("", mode, question, image, schema, day, timeContext == "capture_only",
                 screenshot?.get("chat_frame_context") as? JsonObject)
-            if (parallelWechatHistory && session.loopIndex > 0 && request.captureOnly &&
-                schema?.containsKey("continue_history") == true && request.chatPage?.get("body_key") is JsonPrimitive) {
-                return readWechatHistory(session, step, port, request.copy(orderedHistory = true), deadline)
-            }
             if (mode == "summary" && schema == null && boolOf(inputs["blocking"]) != true) {
                 val deferred = session.scope.async(start = CoroutineStart.UNDISPATCHED) { evaluateModel(port, request, deadline) }
                 session.pending += PendingSummary(session.prefix + step.id, day, session.stepCount, deferred)
@@ -640,85 +618,29 @@ class WorkflowRunnerImpl(
           catch (error: Exception) { StepOutcome.Failure(error.message ?: "视觉模型参数无效") }
     }
 
-    // Captures and swipes stay ordered. A later screenshot can start a second
-    // network read only when the phone has an explicit same-day separator.
-    private suspend fun readWechatHistory(session: Session, step: WorkflowStep, port: WorkflowModelTool,
-        request: WorkflowModelRequest, deadline: Long,
-    ): StepOutcome {
-        val page = requireNotNull(request.chatPage)
-        val key = stringOf(page["body_key"]).orEmpty()
-        val repeated = key.isNotEmpty() && key == session.historyBodyKey && request.captureDay == session.historyDay
-        val sameDay = request.captureDay == session.historyDay
-        val parallel = !repeated && sameDay && page["verified_today"] == JsonPrimitive(true)
-        finishHistoryReads(session, if (parallel) 1 else 0)
-        session.historyEnd?.let { return historyPageControl(false, true, it) }
-        if (session.blocked != null) return historyPageControl(false, true)
-        if (repeated) {
-            val retry = ++session.historyStalls < 2
-            return historyPageControl(retry, true, if (retry) "" else "no_movement")
-        }
-        session.historyBodyKey = key
-        session.historyDay = request.captureDay
-        session.historyStalls = 0
-        if (page["dated_separator"] == JsonPrimitive(true)) {
-            val outcome = evaluateModel(port, request, deadline)
-            appendHistorySummary(session, request.captureDay, session.stepCount, outcome)
-            return outcome
-        }
-        val read = session.scope.async(start = CoroutineStart.UNDISPATCHED) { evaluateModel(port, request, deadline) }
-        session.historyReads.addLast(PendingSummary(session.prefix + step.id, request.captureDay, session.stepCount, read))
-        return historyPageControl(true, false)
-    }
-
-    private fun historyPageControl(advance: Boolean, unchanged: Boolean, end: String = "") =
-        StepOutcome.Success(buildJsonObject {
-            put("tool_name", "vlm_qa")
-            put("mode", "summary")
-            put("capture_only", true)
-            put("structured_output", buildJsonObject {
-                put("continue_history", advance)
-                if (unchanged) put("unchanged_page", true)
-                if (end.isNotEmpty()) put("history_end", end)
-            })
-        })
-
-    private fun appendHistorySummary(session: Session, day: String, order: Int, outcome: StepOutcome): JsonObject? {
-        val output = (outcome as? StepOutcome.Success)?.output ?: return null
-        val fields = output["structured_output"] as? JsonObject
-        if (fields?.get("contains_today_chat") != JsonPrimitive(false) && fields?.get("unchanged_page") != JsonPrimitive(true)) {
-            appendSummary(session, day, stringOf(output["response"]).orEmpty(), order)
-        }
-        return fields
-    }
-
-    private suspend fun finishHistoryReads(session: Session, keep: Int) {
-        while (session.historyReads.size > keep || session.historyReads.firstOrNull()?.result?.isCompleted == true) {
-            val pending = session.historyReads.removeFirst()
-            if (session.blocked == RunStatus.CANCELLED || session.historyEnd != null) {
-                pending.result.cancel()
-                val index = session.results.indexOfFirst { it.stepId == pending.id }
-                if (index >= 0) session.results[index] = session.results[index].copy(output = null)
+    private suspend fun finishPendingSummaries(session: Session, blockOnFailure: Boolean) {
+        val pending = session.pending.toList()
+        session.pending.clear()
+        for (job in pending) {
+            if (session.blocked == RunStatus.CANCELLED) {
+                job.result.cancel()
                 continue
             }
-            val outcome = pending.result.await()
-            val index = session.results.indexOfFirst { it.stepId == pending.id }
+            val outcome = job.result.await()
+            val index = session.results.indexOfFirst { it.stepId == job.id }
             if (outcome is StepOutcome.Success) {
-                val fields = appendHistorySummary(session, pending.day, pending.order, outcome)
+                appendSummary(session, job.day, stringOf(outcome.output["response"]).orEmpty(), job.order)
                 if (index >= 0) session.results[index] = session.results[index].copy(output = outcome.output)
-                if (fields?.get("continue_history") == JsonPrimitive(false)) {
-                    session.historyEnd = stringOf(fields["history_end"]).orEmpty()
-                }
             } else {
                 val failure = outcome as? StepOutcome.Failure
-                val message = failure?.message ?: "视觉摘要未完成"
+                val reason = failure?.message ?: "视觉摘要未完成"
                 if (index >= 0) session.results[index] = session.results[index].copy(
-                    status = RunStatus.FAILED, detail = message, output = failure?.output)
-                block(session, RunStatus.FAILED, "第 ${pending.id} 步摘要失败：$message")
-                session.historyEnd = ""
+                    status = RunStatus.FAILED, detail = reason, output = failure?.output,
+                )
+                if (blockOnFailure) block(session, RunStatus.FAILED, "第 ${job.id} 步摘要失败：$reason")
             }
         }
     }
-
     private suspend fun evaluateModel(port: WorkflowModelTool, request: WorkflowModelRequest, deadline: Long): StepOutcome {
         return try {
             val remaining = ((deadline - nowNanos()) / 1_000_000L).coerceAtMost(60_000)
@@ -802,8 +724,8 @@ class WorkflowRunnerImpl(
         for (i in 1..limit) {
             val path = "${session.prefix}${step.id}.iter$i"
             broke = session.scoped("$path.", i, limit) {
-                val repeated = executeSteps(session, step.steps, deadlineNanos, stopOnRepeatedPage = true)
-                session.blocked == null && (repeated || session.condition(step.raw["break_if"]))
+                executeSteps(session, step.steps, deadlineNanos)
+                session.blocked == null && session.condition(step.raw["break_if"])
             }
             if (session.blocked != null) break
             iterations += buildJsonObject { put("iteration", i); put("prefix", path); put("break_triggered", broke) }
@@ -846,7 +768,8 @@ class WorkflowRunnerImpl(
                 session.stepOutputs[step.id] = outcome.output
                 session.results += StepResult(session.prefix + step.id, step.type, RunStatus.SUCCESS, step.escapedName, output = when {
                     step.type in setOf("if", "loop", "gui_task") || step.toolName == "vlm_qa" ||
-                        step.action in setOf("screenshot", "swipe", "swipe_with_coords") || outcome.output.containsKey("model_requests") ->
+                        step.action in setOf("screenshot", "swipe", "swipe_with_coords", "collection_preview") ||
+                        outcome.output.containsKey("model_requests") ->
                         JsonObject(outcome.output - "image_b64" - "saved_summary" - "chat_frame_context")
                     else -> null
                 }, guiDiagnostics = timed(outcome.guiDiagnostics))

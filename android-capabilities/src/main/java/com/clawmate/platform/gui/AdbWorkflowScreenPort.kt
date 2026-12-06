@@ -519,10 +519,14 @@ internal class AdbWorkflowScreenPort(
     }
 
     override suspend fun positionCollection(last: Boolean) {
-        val view = awaitViewport() ?: return
-        if (dispatch(view, advancesFrame = false) { display.seekListBoundaryVerified(it, last) } is ActionResult.Ok) {
-            waitStable(700)
-        }
+        seekCollectionBoundary(last)
+    }
+
+    internal suspend fun seekCollectionBoundary(last: Boolean): ActionResult {
+        val view = awaitViewport() ?: return ActionResult.Failed("target_unavailable")
+        val action = dispatch(view) { display.seekListBoundaryVerified(it, last) }
+        if (action is ActionResult.Ok) waitStable(700)
+        return action
     }
 
     private suspend fun dispatch(view: Viewport, advancesFrame: Boolean = true, command: (String) -> Boolean): ActionResult {

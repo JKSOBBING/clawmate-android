@@ -429,50 +429,28 @@ class PlatformBridge(private val activity: StageActivity) :
     }
     fun imagePrepareCancel(id: String): Boolean { imageJobs.cancel(id); return true }
     fun imageDigest(uri: String): String = LocalImageAccess.digest(uri, listOf(activity.filesDir, activity.cacheDir))
-    fun workflowStart(raw: String): String = startWorkflow(raw, interactive = false)
+    fun workflowStart(raw: String): String = startWorkflow(raw)
     fun workflowDeciderHttpAllowed(url: String): Boolean = com.clawmate.platform.mika.MikaVisionConfig.run {
         permitsWorkflowHttp(url, workflowHttpOrigin(activity))
     }
     fun workflowStartCollection(raw: String, runName: String, autoSave: Boolean, destination: String, directChatCapture: Boolean = false): String {
         require(destination.length <= 240 && destination.none(Char::isISOControl))
-        return startWorkflow(raw, interactive = true, collectionRun = runName, autoSave = autoSave, destination = destination, directChatCapture = directChatCapture)
-    }
-    fun workflowStartInteractive(raw: String): String = startWorkflow(raw, interactive = true)
-    fun workflowStartGui(raw: String, destination: String): String {
-        require(destination.isNotBlank() && destination.length <= 240 && destination.none(Char::isISOControl)) { "Decider 目标无效" }
-        return startWorkflow(raw, interactive = true, destination = destination)
+        return startWorkflow(raw, collectionRun = runName, autoSave = autoSave, directChatCapture = directChatCapture)
     }
 
-    fun workflowStartMika(raw: String, url: String, model: String, key: String, visionJson: String, runName: String): String {
-        val config = JSONObject(visionJson)
-        val vision = com.clawmate.platform.mika.MikaVisionConfig.parse(config.optString("url"), config.optString("model"), config.optString("key"))
-        return startWorkflow(raw, interactive = true, mika = com.clawmate.platform.gui.MikaWorkflowSession(activity, url, model, key, vision, runName))
-    }
-
-    private fun startWorkflow(raw: String, interactive: Boolean, destination: String = "",
-        mika: com.clawmate.platform.gui.MikaWorkflowSession? = null, collectionRun: String? = null, autoSave: Boolean = false, directChatCapture: Boolean = false): String {
+    private fun startWorkflow(raw: String, collectionRun: String? = null, autoSave: Boolean = false, directChatCapture: Boolean = false): String {
         require(raw.length <= 256000) { "工作流配置过长" }
-        val parallelHistory = directChatCapture && !autoSave && Regex("\"continue_history\"\\s*:").containsMatchIn(raw)
-        val recentChat = directChatCapture && !Regex("\"contains_today_chat\"\\s*:").containsMatchIn(raw)
-        val mailbox = WorkflowModelMailbox(when {
-            parallelHistory -> 2
-            recentChat -> 5
-            else -> 1
-        })
+        val mailbox = WorkflowModelMailbox()
         val reviewTask = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
             .joinToString("") { byte -> "%02x".format(byte) }
-        val adb = collectionRun?.let {
-            com.clawmate.platform.gui.AdbCollectionSession(activity, mailbox, it, autoSave, reviewTask, directChatCapture, parallelHistory)
-        }
-        val session: com.clawmate.app.task.runner.WorkflowGuiTask? = mika ?: adb ?: ("android-" + System.currentTimeMillis()).takeIf { interactive }?.let {
-            com.clawmate.platform.gui.MikaWorkflowSession(activity, "", "", "", null, it, mailbox, autoSave, destination,
-                reviewTask, directChatCapture, parallelHistory, readChatDates = directChatCapture && !recentChat)
+        val session = collectionRun?.let {
+            com.clawmate.platform.gui.AdbCollectionSession(activity, mailbox, it, autoSave, reviewTask, directChatCapture)
         }
         return try {
             val id = workflowJobs.start {
                 try {
                     SharedNativeWork.runWorkflow(raw, mailbox, session)
-                } finally { (session as? java.io.Closeable)?.close(); mailbox.close() }
+                } finally { session?.close(); mailbox.close() }
             }
             workflowModels.keys.filter { it != id }.forEach { workflowModels.remove(it)?.close() }
             workflowModels[id] = mailbox
@@ -496,11 +474,9 @@ class PlatformBridge(private val activity: StageActivity) :
             })).toString()
         val mailbox = workflowModels[id]
         val tools = mailbox?.requests().orEmpty()
-        val summaries = if (mailbox != null && mailbox.parallelism > 1) tools.filter { it.mode == "summary" } else emptyList()
         if (operation.state != "running") workflowModels.remove(id)?.close()
         return JSONObject().put("v", 1).put("status", operation.state).put("result", detail)
             .put("tool", tools.firstOrNull()?.let(::workflowModelJson))
-            .put("tools", summaries.takeIf { it.isNotEmpty() }?.let { JSONArray(it.map(::workflowModelJson)) })
             .toString()
     }
     private fun workflowModelJson(request: WorkflowModelRequest): JSONObject = JSONObject()
@@ -508,7 +484,7 @@ class PlatformBridge(private val activity: StageActivity) :
         .put("chatPage", request.chatPage?.let { JSONObject(it.toString()) })
         .put("resultImages", request.resultImages.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
         .put("captureOnly", request.captureOnly).put("captureDay", request.captureDay).put("image", request.image)
-        .put("schema", request.schema?.let { JSONObject(it.toString()) }).put("orderedHistory", request.orderedHistory)
+        .put("schema", request.schema?.let { JSONObject(it.toString()) })
     fun workflowValidateSummary(id: String, request: String, response: String): String =
         checkNotNull(workflowModels[id]) { "摘要所属任务已结束" }.summaryValidationError(request, response)
 
@@ -522,12 +498,7 @@ class PlatformBridge(private val activity: StageActivity) :
         return mailbox.reply(request, reply.optString("response"), reply.optString("error"))
     }
     fun workflowToolPending(id: String, request: String): Boolean = onUi {
-        val pending = workflowModels[id]?.peek(request) ?: return@onUi false
-        if (pending.mode == "xhs_public_choice") {
-            com.clawmate.platform.gui.GuiControlService.connected?.xhsModelWindowReady() == true
-        } else if (pending.mode == "screen_collection") {
-            com.clawmate.platform.gui.GuiControlService.connected?.screenModelWindowReady() == true
-        } else (activity as SharedActivity).reminderWindowReady()
+        workflowModels[id]?.peek(request) != null && (activity as SharedActivity).reminderWindowReady()
     }
     fun workflowCancel(id: String): Boolean { workflowModels.remove(id)?.close(); workflowJobs.cancel(id); return true }
     fun mikaHasExplicitApp(goal: String): Boolean = MikaPhoneEntry.hasExplicitApp(activity, goal)

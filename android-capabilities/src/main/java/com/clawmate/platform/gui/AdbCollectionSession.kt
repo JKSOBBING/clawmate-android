@@ -10,6 +10,7 @@ import com.clawmate.app.task.runner.StepOutcome
 import com.clawmate.app.task.runner.WorkflowGuiTask
 import com.clawmate.app.task.runner.WorkflowModelRequest
 import com.clawmate.app.task.runner.WorkflowModelTool
+import com.clawmate.app.task.runner.WorkflowRunResult
 import com.clawmate.platform.display.BackgroundDisplay
 import com.clawmate.platform.mika.MikaEndpoints
 import com.wangzan101.mika.core.model.Author
@@ -51,7 +52,6 @@ class AdbCollectionSession(
     autoSave: Boolean,
     reviewTask: String,
     private val directChatCapture: Boolean,
-    internal val parallelHistory: Boolean,
 ) : WorkflowGuiTask, Closeable {
     private val review = if (autoSave) DailyReview.at(
         runName.removePrefix("android-").substringBefore('-').toLongOrNull() ?: System.currentTimeMillis(), reviewTask,
@@ -71,63 +71,62 @@ class AdbCollectionSession(
         private set
     private var expectedPage = ""
     private var chatTitle = ""
-    private var configuredContact = ""
     private var workflowGoal = ""
     private var pending: GuiCollection? = null
     private val displayId get() = display?.id ?: 0
 
     internal fun bindWorkflow(definition: WorkflowDefinition) {
-        configuredContact = definition.context.text("contact_name")
         workflowGoal = definition.metadata?.description.orEmpty().trim().take(300)
     }
 
     override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome = runStep {
-        if (display == null || openOnly) openApp(step.raw.text("package_name"), goal)
-        if (openOnly) {
-            buildJsonObject {
-                put("task_description", goal)
-                put("planner_task_description", goal)
-                put("mode", "planner_only")
-            }
-        } else {
-            val extract = (step.raw["extract_result"] as? JsonPrimitive)?.booleanOrNull == true
-            val count = (step.raw["extract_result_screenshot_count"] as? JsonPrimitive)?.intOrNull ?: 2
-            require(!extract || count in 1..WorkflowResultImages.MAX_COUNT) { "每个 GUI 步骤最多保存 8 张结果截图" }
-            images.begin(if (extract) count else 0)
-            val contact = configuredContact.takeIf { packageName == WECHAT && it.isNotEmpty() && it in goal }.orEmpty()
-            val ready = step.raw.text("ready_text")
-            val allowTextInput = (step.raw["allow_text_input"] as? JsonPrimitive)?.booleanOrNull ?: true
-            val arrivalMarker = ready.takeIf { !allowTextInput || step.action == "gui_operation" }.orEmpty()
-            val arrival = step.raw["arrival"] as? JsonObject
-            val search = step.raw["search_result"] as? JsonObject
-            val clues = buildList {
-                add(goal)
-                if (ready.isNotEmpty()) add("可见的到达标志：$ready")
-                if (arrival != null) add("按截图核对该节点的页面到达配置：${arrival.toString().take(1800)}")
-                if (search != null) add("按截图核对该节点的搜索结果配置：${search.toString().take(1800)}")
-            }.joinToString("\n")
-            val answer = navigate(clues, limit = step.maxSteps?.coerceAtMost(40)?.toInt() ?: 20, contact = contact,
-                arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
-            var imageError = ""
-            val paths = if (extract) try { withContext(Dispatchers.IO) { images.publish() } }
-                catch (_: IOException) { imageError = "无法保存本次工作流截图"; emptyList() } else emptyList()
-            buildJsonObject {
-                put("task_description", goal)
-                put("mode", "decider_only")
-                put("response", answer)
-                put("final_decider_reasoning", answer)
-                if (paths.isNotEmpty()) putResultImages(paths)
-                else if (extract) put("result_extraction_error", imageError.ifEmpty { "当前窗口未提供结果截图" })
-            }
+        activePort()
+        val extract = (step.raw["extract_result"] as? JsonPrimitive)?.booleanOrNull == true
+        val count = (step.raw["extract_result_screenshot_count"] as? JsonPrimitive)?.intOrNull ?: 2
+        require(!extract || count in 1..WorkflowResultImages.MAX_COUNT) { "每个 GUI 步骤最多保存 8 张结果截图" }
+        images.begin(if (extract) count else 0)
+        val contact = step.raw.text("conversation_title")
+        require(contact.isEmpty() || contact.length <= 120 && contact.none(Char::isISOControl) && contact in goal) {
+            "会话标题需与操作说明中的目标一致，且不能超过 120 字"
+        }
+        val ready = step.raw.text("ready_text")
+        val allowTextInput = (step.raw["allow_text_input"] as? JsonPrimitive)?.booleanOrNull ?: true
+        val arrivalMarker = ready.takeIf { !allowTextInput || step.action == "gui_operation" }.orEmpty()
+        val arrival = step.raw["arrival"] as? JsonObject
+        val search = step.raw["search_result"] as? JsonObject
+        val clues = buildList {
+            add(goal)
+            if (ready.isNotEmpty()) add("可见的到达标志：$ready")
+            if (arrival != null) add("按截图核对该节点的页面到达配置：${arrival.toString().take(1800)}")
+            if (search != null) add("按截图核对该节点的搜索结果配置：${search.toString().take(1800)}")
+        }.joinToString("\n")
+        val answer = navigate(clues, limit = step.maxSteps?.coerceAtMost(40)?.toInt() ?: 20, contact = contact,
+            arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
+        var imageError = ""
+        val paths = if (extract) try { withContext(Dispatchers.IO) { images.publish() } }
+            catch (_: IOException) { imageError = "无法保存本次工作流截图"; emptyList() } else emptyList()
+        buildJsonObject {
+            put("task_description", goal)
+            put("mode", "decider_only")
+            put("response", answer)
+            put("final_decider_reasoning", answer)
+            if (paths.isNotEmpty()) putResultImages(paths)
+            else if (extract) put("result_extraction_error", imageError.ifEmpty { "当前窗口未提供结果截图" })
         }
     }
 
     override suspend fun action(step: WorkflowStep): StepOutcome = runStep {
         when (step.action) {
             GuiCollectionWorkflow.OPEN -> openCollection(step)
-            "collection_navigate" -> navigateCollection(step)
-            GuiCollectionWorkflow.READ, GuiCollectionWorkflow.MODEL_READ -> readCollection(step)
-            GuiCollectionWorkflow.PREVIEW -> savePending(step.raw["_verified_collection_summary"] as? JsonObject)
+            GuiCollectionWorkflow.READ -> readCollection(step)
+            GuiCollectionWorkflow.PREVIEW -> savePending(step)
+            "position" -> {
+                val position = step.raw.text("position_at").ifEmpty { "first" }
+                require(position in setOf("first", "last")) { "定位位置无效" }
+                check(chatTitle.isEmpty() || collection.chatTarget.reached == chatTitle) { "定位前请先核实指定会话" }
+                requireAccepted(activePort().seekCollectionBoundary(last = position == "last"))
+                actionOutput(step)
+            }
             "screenshot" -> screenshot(step)
             "swipe", "swipe_with_coords" -> swipe(step)
             "app_start" -> {
@@ -147,7 +146,13 @@ class AdbCollectionSession(
     }
 
     override fun handlesAction(action: String): Boolean = super.handlesAction(action) || action in
-        setOf("app_start", "app_stop", "click", "click_input", "input", "press_back", "back", "keyevent")
+        setOf("position", "app_start", "app_stop", "click", "click_input", "input", "press_back", "back", "keyevent")
+
+    override suspend fun saveSummaries(step: WorkflowStep, result: WorkflowRunResult): StepOutcome = runStep {
+        activePort()
+        if (!collection.saveSummary(packageName, appName, result, collection.historyReceipt(result))) throw CollectionDeclined()
+        buildJsonObject { put("action", step.action); put("saved", collection.savedRecord) }
+    }
 
     private suspend fun runStep(block: suspend () -> JsonObject): StepOutcome = withContext(Dispatchers.Main.immediate) {
         if (Build.VERSION.SDK_INT < 34) return@withContext StepOutcome.Unsupported("虚拟屏任务需要 Android 14 及以上")
@@ -199,7 +204,7 @@ class AdbCollectionSession(
         var candidate: BackgroundDisplay? = null
         try {
             val opened = withContext(Dispatchers.IO) {
-                BackgroundDisplay.openForAgent(activity, selected, detailedText = target == AccountCollectionPage.ELE.pkg)
+                BackgroundDisplay.openForAgent(activity, selected)
                     .also { candidate = it }
             }
             val screen = AdbWorkflowScreenPort(activity, opened, target, { images.collecting }, images::observe,
@@ -243,9 +248,14 @@ class AdbCollectionSession(
         allowTextInput: Boolean = true,
         arrivalMarker: String = "",
     ): String {
+        if (contact.isNotEmpty()) {
+            chatTitle = contact
+            expectedPage = "标题精确为「$contact」的会话"
+            collection.chatTarget.reached = ""
+        }
         val answer = decider.navigate(activePort(), appName, goal, limit, contact,
             allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
-        expectedPage = if (contact.isNotEmpty()) "标题精确为「$contact」的微信会话" else arrival
+        expectedPage = if (contact.isNotEmpty()) "标题精确为「$contact」的会话" else arrival
         chatTitle = contact
         collection.chatTarget.reached = contact
         return answer
@@ -253,36 +263,11 @@ class AdbCollectionSession(
 
     private suspend fun openCollection(step: WorkflowStep): JsonObject {
         val target = step.raw.text("package_name")
-        require(target.isNotEmpty()) { "请在打开应用节点选择目标应用" }
-        val ready = step.raw.text("ready_text")
-        openApp(target, step.taskDescription.orEmpty())
+        val appName = step.raw.text("app_name")
+        require(target.isNotEmpty() || appName.isNotEmpty()) { "请在打开应用节点选择目标应用" }
+        require(appName.length <= 1000 && !appName.contains("\${")) { "应用名称过长或含未解析变量" }
+        openApp(target, appName)
         pending = null
-        val contact = step.raw.text("contact_name").ifEmpty { configuredContact }
-        val route = (step.raw["route"] as? JsonArray)?.joinToString(" → ") { (it as? JsonPrimitive)?.content.orEmpty() }.orEmpty()
-        val instructions = step.raw.text("task_description").ifEmpty { step.taskDescription.orEmpty().trim() }
-        val chat = packageName == WECHAT && contact.isNotEmpty() && route.isEmpty()
-        if (packageName == WECHAT && route.isEmpty() && directChatCapture) require(chat) { "请先填写本次采集的微信联系人" }
-        require(step.raw.text("ready_id").isEmpty() || ready.isNotEmpty() || instructions.isNotEmpty() || route.isNotEmpty()) {
-            "页面到达条件只有资源 ID，请补充可见的页面文字或入口描述"
-        }
-        if (chat) navigate("搜索联系人「$contact」，进入标题精确为「$contact」的微信聊天界面。", contact = contact)
-        else if (route.isNotEmpty() || instructions.isNotEmpty() || ready.isNotEmpty()) {
-            val goal = listOf(instructions, route.takeIf(String::isNotEmpty)?.let { "依次进入：$it" }.orEmpty(),
-                ready.takeIf(String::isNotEmpty)?.let { "到达标志：$it" }.orEmpty()).filter(String::isNotEmpty).joinToString("。")
-            navigate(goal, arrival = ready.ifEmpty { goal })
-        }
-        val position = step.raw.text("start_position").ifEmpty { if (chat && directChatCapture) "last" else "current" }
-        require(position in setOf("current", "first", "last")) { "采集起始位置无效" }
-        if (position != "current") activePort().positionCollection(position == "last")
-        return actionOutput(step)
-    }
-
-    private suspend fun navigateCollection(step: WorkflowStep): JsonObject {
-        val target = step.raw.text("target_text").ifEmpty { step.raw.text("task_description") }
-        val ready = step.raw.text("ready_text")
-        require(target.isNotEmpty() && ready.isNotEmpty()) { "请填写可见的入口和到达标志。只配置资源 ID 的节点需补充界面描述" }
-        pending = null
-        navigate("打开入口「$target」，以界面显示「$ready」核实到达。", arrival = ready)
         return actionOutput(step)
     }
 
@@ -332,9 +317,7 @@ class AdbCollectionSession(
                 base.copy(start = base.end, end = base.start, durationMs = duration?.toLong() ?: base.durationMs)
             } else base
         } else savedWorkflowSwipe(step.raw, automatic)
-        val legacyChatSwipe = directChatCapture && packageName == WECHAT &&
-            (!automatic || step.raw.text("operation_mode") == "swipe" && step.raw["swipe_basis"] == null)
-        val result = requireAccepted(screen.workflowSwipe(gesture, stockWechatHistory = legacyChatSwipe))
+        val result = requireAccepted(screen.workflowSwipe(gesture))
         return buildJsonObject {
             put("action", step.action)
             put("result", "ok")
@@ -387,47 +370,55 @@ class AdbCollectionSession(
     }
 
     private suspend fun readCollection(step: WorkflowStep): JsonObject {
-        pending = null
         val prompt = step.raw.text("task_description")
-        val modelRead = step.action == GuiCollectionWorkflow.MODEL_READ
-        val verbatim = prompt.trimEnd('。', '.') in setOf("读取当前页文字", "读取页面", "读取可见文字", "采集当前页的可见文字")
-        val limit = VirtualWorkflowCollection.readPageLimit(step.action,
-            (step.raw["page_limit"] as? JsonPrimitive)?.content.orEmpty(), packageName, modelRead && !verbatim)
+        val limit = (step.raw["page_limit"] as? JsonPrimitive)?.intOrNull ?: 1
+        require(limit in 1..WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT) { "采集页数须为 1 至 $WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT" }
         val direction = step.raw.text("direction").ifEmpty { "down" }
         val itemLimit = step.raw["item_limit"]?.let {
             (it as? JsonPrimitive)?.intOrNull?.takeIf { n -> n in 0..80 } ?: error("采集条数上限须为 0 至 80")
         } ?: 0
         val fields = CollectionFields.parse(step.raw["collection_fields"])
-        val details = packageName == AccountCollectionPage.ELE.pkg && (!modelRead || verbatim) &&
-            (expectedPage.contains("订单") || expectedPage.contains("全部"))
-        val record = readPages(prompt.ifEmpty { "按原文抄录目标内容。列表只读取条目，不抄录导航、输入框或按钮。" },
-            limit, direction, itemLimit.takeIf { it > 0 } ?: 80, orderDetails = details && fields.isEmpty, fields = fields)
-        pending = record
-        return if (modelRead) savePending() else actionOutput(step, record, includeLeadCandidate = itemLimit == 0)
+        val mode = step.raw.text("result_mode").ifEmpty { "replace" }
+        require(mode in setOf("replace", "append", "inspect")) { "采集结果处理方式无效" }
+        val rankMax = step.raw["rank_max"]?.let {
+            (it as? JsonPrimitive)?.intOrNull?.takeIf { max -> max in 1..MAX_RANKED_COLLECTION_ENTRIES }
+                ?: error("榜单末位须为 1 至 $MAX_RANKED_COLLECTION_ENTRIES")
+        }
+        if (rankMax != null) {
+            require(fields.ranked && mode != "append") { "榜单采集需要排名、标题和热度字段，并在同一读取节点配置分页" }
+        }
+        val readLimit = itemLimit.takeIf { it > 0 } ?: 80
+        if (mode == "replace") pending = null
+        val read = readPages(prompt.ifEmpty { "按原文抄录目标内容。列表只读取条目，不抄录导航、输入框或按钮。" },
+            limit, direction, readLimit, fields, review.takeUnless { mode == "inspect" }, rankMax)
+        if (mode == "append") pending = pending?.appending(read.record) ?: read.record
+        if (mode == "replace") pending = read.record
+        return actionOutput(step, read.record, includeLeadCandidate = itemLimit == 0, end = read.end)
     }
 
-    private suspend fun readPages(prompt: String, limit: Int, direction: String, maxEntries: Int = 80,
-        orderDetails: Boolean = false, fields: CollectionFields = CollectionFields.NONE,
-    ): GuiCollection {
+    private data class PageRead(val record: GuiCollection, val end: Boolean)
+
+    private suspend fun readPages(prompt: String, limit: Int, direction: String, maxEntries: Int,
+        fields: CollectionFields, dateFilter: DailyReview?, rankMax: Int?,
+    ): PageRead {
         require(direction in setOf("up", "down")) { "翻页方向无效" }
         val first = record(appName)
-        val ranked = WeiboCollectionRows.forPage(packageName, expectedPage, fields, maxEntries)
+        val ranked = rankMax?.let { RankedCollectionRows(it, maxEntries) }
         val accumulator = GuiCollectionAccumulator()
         val collectedFields = linkedMapOf<String, JsonObject>()
         var partial = false
         var matched = false
         var scanned = 0
+        var end = false
         val screen = activePort()
-        val details = if (orderDetails) AdbCollectionDetails(decider, screen, appName, expectedPage, review) else null
         for (page in 1..limit) {
             screen.waitStable(1_200)
             val frame = awaitCollectionFrame(screen)
-            val observedAt = review?.now()
+            val observedAt = dateFilter?.now()
             val task = if (workflowGoal.isEmpty()) "" else "任务目标：$workflowGoal。"
             val entryCount = ranked?.size ?: accumulator.entryCount
             val remaining = (ranked?.limit ?: maxEntries) - entryCount
-            val orderPage = details?.page(minOf(6, maxEntries - accumulator.entryCount), frame)
-            val result = if (orderPage != null) null else try {
+            val result = try {
                 decider.inspect(screen, appName, expectedPage,
                     "$task$prompt 当前为第 $page 页，之前已记录 $entryCount 条，剩余名额 $remaining。", frame, fields = fields)
             } catch (cancelled: CancellationException) {
@@ -438,30 +429,29 @@ class AdbCollectionSession(
                 if (ranked == null || ranked.size == 0) throw failure
                 break
             }
-            if (orderPage?.matches != true && result?.matches != true) {
+            if (!result.matches) {
                 check(matched) { "Decider 未核实当前画面是本次采集的目标页面" }
                 partial = true
                 break
             }
             matched = true
             scanned++
-            val added = if (ranked != null) ranked.append(result?.entries.orEmpty()) else {
-                val eligible = result?.entries.orEmpty().filter { entry ->
-                    review == null || review.matches(entry.date, requireNotNull(observedAt), chatClock = packageName == WECHAT)
+            val added = if (ranked != null) ranked.append(result.entries) else {
+                val eligible = result.entries.filter { entry ->
+                    dateFilter == null || dateFilter.matches(entry.date, requireNotNull(observedAt), chatClock = chatTitle.isNotEmpty())
                 }
                 val entries = eligible.associateByTo(linkedMapOf()) { entry ->
                     if (entry.fields.isEmpty()) entry.text else entry.fields.entries.joinToString(" · ") {
                         (key, value) -> "$key：${(value as JsonPrimitive).content}"
                     }.take(500)
                 }
-                val rows = orderPage?.rows ?: entries.keys.filter { it !in collectedFields }.take(remaining)
+                val rows = entries.keys.filter { it !in collectedFields }.take(remaining)
                 if (eligible.isNotEmpty() && !fields.isEmpty && eligible.any { it.fields.isEmpty() }) partial = true
                 for (text in rows) collectedFields.putIfAbsent(text, entries[text]?.fields ?: JsonObject(emptyMap()))
-                if (orderPage?.partial == true) partial = true
                 accumulator.append(first.copy(lines = rows))
             }
-            if (orderPage?.end == true || result?.end == true || ranked?.finished == true ||
-                !added && (review == null || ranked != null) && page > 1) break
+            end = result.end || ranked?.reachedLastRank == true
+            if (end || ranked?.finished == true || !added && (dateFilter == null || ranked != null) && page > 1) break
             if (page == limit || !accumulator.hasCapacity || accumulator.entryCount >= maxEntries) {
                 partial = partial || accumulator.entryCount < maxEntries && (limit > 1 || !accumulator.hasCapacity)
                 break
@@ -470,18 +460,39 @@ class AdbCollectionSession(
             if (moved.changed == false) break
         }
         check(matched) { "尚未核实目标页" }
-        if (ranked != null) return ranked.record(first, scanned)
+        if (ranked != null) return PageRead(ranked.record(first, scanned), end)
         val record = accumulator.record(first, incomplete = partial)
         val structured = if (fields.isEmpty) emptyList() else record.lines.map { collectedFields.getValue(it) }
-        return record.copy(pages = scanned, reviewIds = details?.reviewIds?.filterKeys { it in record.lines }.orEmpty(),
-            items = structured)
+        return PageRead(record.copy(pages = scanned, items = structured), end)
+    }
+
+    private fun GuiCollection.appending(page: GuiCollection): GuiCollection {
+        check(sourcePackage == page.sourcePackage) { "无法合并来自不同应用的采集结果" }
+        val unique = linkedMapOf<String, JsonObject?>()
+        for ((index, line) in lines.withIndex()) unique.putIfAbsent(line, items.getOrNull(index))
+        for ((index, line) in page.lines.withIndex()) unique.putIfAbsent(line, page.items.getOrNull(index))
+        val combined = GuiCollectionAccumulator().apply {
+            append(this@appending.copy(lines = unique.keys.toList()))
+        }.record(this, incomplete = partial || page.partial)
+        val names = combined.lines
+        val fields = if (items.isEmpty() && page.items.isEmpty()) emptyList() else
+            names.map { unique[it] ?: JsonObject(emptyMap()) }
+        return copy(lines = names, items = fields, pages = pages + page.pages, weibo = null,
+            partial = combined.partial || page.partial || unique.size > names.size)
     }
 
     private fun record(label: String) = GuiCollection(packageName, label, System.currentTimeMillis(), emptyList(), false,
         reviewDay = review?.day?.toString().orEmpty())
 
-    private suspend fun savePending(evidence: JsonObject? = null): JsonObject {
-        val record = withRankedLead(requireNotNull(pending) { "没有待保存的本次采集结果" }, evidence)
+    private suspend fun savePending(step: WorkflowStep): JsonObject {
+        val staged = pending
+        val allowEmpty = (step.raw["allow_empty"] as? JsonPrimitive)?.booleanOrNull == true
+        if (allowEmpty && (staged == null || staged.lines.isEmpty())) {
+            pending = null
+            return actionOutput(step, staged)
+        }
+        val evidence = step.raw["_verified_collection_summary"] as? JsonObject
+        val record = withRankedLead(requireNotNull(staged) { "没有待保存的本次采集结果" }, evidence)
         // This commits an already verified record and does not read the target window.
         if (!collection.results.save(activity, record) {
                 check(!closed && record.sourcePackage == packageName) { "本次采集已结束或目标应用已变更" }
@@ -490,6 +501,8 @@ class AdbCollectionSession(
         pending = null
         val summary = record.previewLines().joinToString("\n")
         return buildJsonObject {
+            put("action", step.action)
+            put("saved", collection.savedRecord)
             put("pages", record.pages)
             put("lines", record.lines.size)
             if (record.items.isNotEmpty()) put("items", JsonArray(record.items))
@@ -546,14 +559,16 @@ class AdbCollectionSession(
     }
 
     private companion object {
-        const val WECHAT = "com.tencent.mm"
-        fun actionOutput(step: WorkflowStep, record: GuiCollection? = null, includeLeadCandidate: Boolean = false) = buildJsonObject {
+        fun actionOutput(step: WorkflowStep, record: GuiCollection? = null, includeLeadCandidate: Boolean = false,
+            end: Boolean? = null) = buildJsonObject {
             put("action", step.action)
+            end?.let { put("end", it) }
             record?.let {
                 put("pages", it.pages); put("lines", it.lines.size); put("partial", it.partial)
                 if (it.items.isNotEmpty() || step.raw["collection_fields"] != null) put("items", JsonArray(it.items))
-                it.weibo?.let { board -> put("first_ranked_title",
-                    if (includeLeadCandidate) board.entries.firstOrNull { row -> row.rank == 1 }?.title.orEmpty() else "") }
+                if (step.raw["rank_max"] != null) put("first_ranked_title", if (includeLeadCandidate)
+                    it.items.firstOrNull { row -> (row["rank"] as? JsonPrimitive)?.intOrNull == 1 }?.text("title").orEmpty()
+                    else "")
             }
         }
     }

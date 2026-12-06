@@ -143,8 +143,9 @@ export struct WorkflowNodeForm {
     }
     const mode = this.value('operation_mode');
     if (this.schemaType === 'gui_task' && this.value('action') === 'gui_operation' &&
-      (mode === 'swipe' || mode === 'wait')) {
-      return key !== 'task_description' && key !== 'allow_text_input' && key !== 'ready_text';
+      (mode === 'swipe' || mode === 'wait' || mode === 'position')) {
+      return key !== 'task_description' && key !== 'allow_text_input' && key !== 'ready_text' &&
+        key !== 'conversation_title';
     }
     return true;
   }

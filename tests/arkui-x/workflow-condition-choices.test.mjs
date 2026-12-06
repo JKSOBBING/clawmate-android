@@ -29,9 +29,9 @@ test('only earlier steps from the current branch and its containing scopes are o
   ];
   const original = JSON.stringify(steps);
   assert.deepEqual(refs(steps, 'root:1/then:1'),
-    ['3.status', '3.output.response', '1.status', '1.output.pages', '1.output.lines'].map(ref));
+    ['3.status', '3.output.response', '1.status', '1.output.pages', '1.output.lines', '1.output.end'].map(ref));
   assert.deepEqual(refs(steps, 'root:2'),
-    ['2.status', '2.output.matched', '1.status', '1.output.pages', '1.output.lines'].map(ref));
+    ['2.status', '2.output.matched', '1.status', '1.output.pages', '1.output.lines', '1.output.end'].map(ref));
   assert.deepEqual(refs(steps, 'root:1/steps:0'), []);
   assert.deepEqual(refs(steps, 'root:9'), []);
   assert.equal(JSON.stringify(steps), original);
@@ -54,6 +54,7 @@ test('a loop break can select current iteration outputs with nearest-ID preceden
   assert.deepEqual(refs(steps, 'root:2'),
     ['4.status', '1.status', '1.output.response', '1.output.structured_output.valid', '2.status'].map(ref));
   assert.deepEqual(refs(steps, 'root:3'),
-    ['3.status', '3.output.times', '3.output.broke_early', '2.status', '1.status', '1.output.pages', '1.output.lines'].map(ref));
+    ['3.status', '3.output.times', '3.output.broke_early', '2.status', '1.status', '1.output.pages', '1.output.lines',
+      '1.output.end'].map(ref));
   assert.deepEqual(refs(steps, 'root:0'), []);
 });

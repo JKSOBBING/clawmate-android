@@ -27,7 +27,6 @@ data class WorkflowModelRequest(
     val captureOnly: Boolean = false,
     val chatPage: JsonObject? = null,
     val resultImages: List<String> = emptyList(),
-    val orderedHistory: Boolean = false,
 )
 fun interface WorkflowModelTool { suspend fun evaluate(request: WorkflowModelRequest): String }
 

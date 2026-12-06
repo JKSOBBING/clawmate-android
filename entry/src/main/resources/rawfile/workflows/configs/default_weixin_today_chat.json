@@ -16,8 +16,25 @@
       "type": "gui_task",
       "action": "collection_open_app",
       "package_name": "com.tencent.mm",
-      "task_description": "打开指定联系人的聊天，逐页核对截图中的消息。",
       "name": "",
+      "on_error": "stop"
+    },
+    {
+      "id": 4,
+      "type": "gui_task",
+      "action": "gui_operation",
+      "name": "打开指定会话",
+      "on_error": "stop",
+      "task_description": "搜索「${context.contact_name}」，仅打开标题完全匹配的会话，核实顶部标题和聊天正文。",
+      "conversation_title": "${context.contact_name}"
+    },
+    {
+      "id": 5,
+      "type": "gui_task",
+      "action": "gui_operation",
+      "operation_mode": "position",
+      "position_at": "last",
+      "name": "定位到会话末尾",
       "on_error": "stop"
     },
     {
@@ -25,9 +42,9 @@
       "type": "loop",
       "max_times": 5,
       "break_if": {
-        "left": "${steps.2.output.structured_output.continue_history}",
-        "operator": "==",
-        "right": false
+        "left": "${steps.2.output.structured_output.contains_today_chat}",
+        "operator": "!=",
+        "right": true
       },
       "steps": [
         {
@@ -42,6 +59,7 @@
           "id": 2,
           "type": "tool",
           "tool_name": "vlm_qa",
+          "on_error": "continue",
           "inputs": {
             "mode": "summary",
             "image": "${steps.1.output.image_b64}",
@@ -64,7 +82,7 @@
           "id": 3,
           "type": "if",
           "condition": {
-            "left": "${loop.last}:${steps.2.output.structured_output.continue_history}",
+            "left": "${loop.last}:${steps.2.output.structured_output.contains_today_chat}",
             "operator": "==",
             "right": "false:true"
           },
@@ -75,6 +93,7 @@
               "action": "gui_operation",
               "direction": "down",
               "operation_mode": "swipe",
+              "swipe_area": "content",
               "task_description": "向下拖动聊天记录，显示更早的消息。",
               "name": "",
               "on_error": "stop"
@@ -96,6 +115,14 @@
         }
       ],
       "name": "",
+      "on_error": "stop"
+    },
+    {
+      "id": 6,
+      "type": "android_accessibility",
+      "action": "collection_preview",
+      "name": "保存聊天记录",
+      "result_source": "summaries",
       "on_error": "stop"
     }
   ],

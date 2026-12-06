@@ -7,12 +7,12 @@ import { DataManagerFacade } from '../datamanager/DataManagerFacade';
 import { CollectionReminderService } from '../utils/CollectionReminderService';
 import { ensureCollectionAccess } from './CollectionAccess';
 import { WorkflowVlm, WorkflowVlmRequest } from './WorkflowVlm';
-import { WorkflowSwipeConfig } from './WorkflowSwipeConfig';
 import { isAndroidScreenStep } from './TaskServices';
 
 interface GuiResult { summary: string; }
 interface GuiOutput {
   mode?: string; capture_day?: string; daily_log_path?: string; model_requests?: number; tool_name?: string;
+  action?: string; saved?: boolean;
   result_screenshot_path?: string; result_screenshot_paths?: string[];
   result?: GuiResult; result_extraction_error?: string;
 }
@@ -24,7 +24,7 @@ interface ExecutionResult {
   collectionModelRequests?: number; summaryEntries?: WorkflowSummaryEntry[]; hasSummaryReadFailure?: boolean;
   status: string; message: string; resultSummary: string; steps: ExecutionStep[];
 }
-interface ExecutionPoll { v: number; status: string; result: string; tool?: WorkflowVlmRequest; tools?: WorkflowVlmRequest[]; }
+interface ExecutionPoll { v: number; status: string; result: string; tool?: WorkflowVlmRequest; }
 interface SummaryTaskMetadata { name: string; task_scene_id: number; source_kind: string; }
 interface SummaryMetadata { entry_batch_ids?: Record<string, string>; workflow_metadata: SummaryTaskMetadata; latest_entry_index: number; }
 interface SharedRunRecord {
@@ -51,23 +51,23 @@ export class AndroidWorkflow {
     let complete = false;
     let model: WorkflowVlm | null = null;
     let usedModel = false;
-    const historyReads = new Set<string>();
-    let historyReplyError = '';
     WorkflowStorage.updateTaskRun(filesDir, task.id, '运行中', '正在执行 Android 有界工作流');
     try {
       cancellation.throwIfCancelled();
       let raw = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
       let definition = JSON.parse(raw) as WorkflowDefinition;
       let steps = definition.steps || [];
-      let wechatCapture = steps[0]?.package_name === 'com.tencent.mm' && /"time_context"\s*:\s*"capture_only"/.test(raw);
-      const template = task.id === 'default_weixin_today_chat' ? WorkflowStorage.defaultWeixinTodayWorkflow :
-        task.id === 'default_weixin_chat' ? WorkflowStorage.defaultWeixinWorkflow : undefined;
-      const directChatCapture = wechatCapture && template !== undefined &&
-        WorkflowSwipeConfig.templateSteps(steps) === JSON.stringify((JSON.parse(template()) as WorkflowDefinition).steps);
-      if (directChatCapture) {
+      const directChatCapture = AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
+        step.type === 'gui_task' && typeof step.conversation_title === 'string' && step.conversation_title.trim().length > 0) &&
+        AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
+          step.tool_name === 'vlm_qa' && step.inputs?.time_context === 'capture_only');
+      const wechatCapture = directChatCapture && AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
+        step.action === 'collection_open_app' && step.package_name === 'com.tencent.mm');
+      if (AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
+        step.conversation_title?.includes('${context.contact_name}') === true)) {
         const contact = definition.context?.['contact_name'];
         if (typeof contact !== 'string' || contact.trim().length === 0 || contact.trim().length > 120 ||
-          /[\r\n]/.test(contact) || contact.includes('${')) { throw new Error('请先填写本次采集的微信联系人'); }
+          /[\r\n]/.test(contact) || contact.includes('${')) { throw new Error('请先填写本次采集的会话名称'); }
       }
       const localCollection = AndroidWorkflow.containsStep(steps, isAndroidScreenStep);
       if (localCollection) {
@@ -86,23 +86,7 @@ export class AndroidWorkflow {
         let poll = JSON.parse(await bridge.callMethod('workflowPoll', id) as string) as ExecutionPoll;
         if (poll.v !== 1) { throw new Error('工作流接口版本不兼容'); }
         cancellation.throwIfCancelled();
-        if (historyReplyError) { throw new Error(historyReplyError); }
-        if (poll.status === 'running' && poll.tools && poll.tools.length > 0) {
-          if (model === null) { model = new WorkflowVlm(directChatCapture, localCollection); }
-          usedModel = true;
-          const reader = model;
-          for (const tool of poll.tools) {
-            if (historyReads.has(tool.id)) { continue; }
-            historyReads.add(tool.id);
-            reader.execute(id, tool, (): boolean => cancellation.isCancelled(), authorize, filesDir, runName, true)
-              .then((response: string): Promise<boolean> => cancellation.isCancelled() ? Promise.resolve(false) :
-                bridge.callMethod('workflowToolReply', id, tool.id, JSON.stringify({ response: response, error: '' })) as Promise<boolean>,
-              (failure: Error): Promise<boolean> => cancellation.isCancelled() ? Promise.resolve(false) :
-                bridge.callMethod('workflowToolReply', id, tool.id, JSON.stringify({ response: '', error: failure.message.slice(0, 500) || '读图失败' })) as Promise<boolean>)
-              .catch((failure: Error): void => { historyReplyError = failure.message || '读图结果无法写入'; })
-              .finally((): void => { historyReads.delete(tool.id); });
-          }
-        } else if (poll.status === 'running' && poll.tool) {
+        if (poll.status === 'running' && poll.tool) {
           if (model === null) { model = new WorkflowVlm(directChatCapture, localCollection); }
           usedModel = true;
           let response = ''; let error = '';
@@ -147,14 +131,16 @@ export class AndroidWorkflow {
           const dayClock = reviewStarted > 0 ? new Date(reviewStarted) : started;
           const reviewDate = dayClock.getFullYear() + '-' + String(dayClock.getMonth() + 1).padStart(2, '0') + '-' + String(dayClock.getDate()).padStart(2, '0');
           const maySave = result.status === 'success' || result.status === 'failed' && result.hasSummaryReadFailure === true;
+          const savedCollection = result.steps.some((step: ExecutionStep): boolean =>
+            step.status === 'success' && step.output?.action === 'collection_preview' && step.output?.saved === true);
           if (autoSave && maySave) {
-            const verified = localCollection ? (result.summaryEntries || []).filter((entry: WorkflowSummaryEntry): boolean =>
+            const verified = localCollection && savedCollection ? (result.summaryEntries || []).filter((entry: WorkflowSummaryEntry): boolean =>
               entry.day === reviewDate && entry.text.trim().length > 0) : [];
             if (verified.length === 0 && result.resultSummary.trim()) { message += '\n未核实到回顾当天的条目，已跳过保存'; }
             result.summaryEntries = verified;
             result.resultSummary = verified.map((entry: WorkflowSummaryEntry): string => entry.text).join('\n');
           }
-          let savedSummary = maySave && result.resultSummary.trim().length > 0;
+          let savedSummary = maySave && (!localCollection || savedCollection) && result.resultSummary.trim().length > 0;
           const readMillis = model?.captureReadMillis || 0;
           let record: SharedRunRecord = { source_kind: source, workflow_file: task.configFileName, run_dir: runDir,
             status: result.status, message: message, collection_model_requests: result.collectionModelRequests,

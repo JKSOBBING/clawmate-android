@@ -15,7 +15,14 @@
       "id": 1,
       "type": "gui_task",
       "action": "collection_open_app",
-      "package_name": "ctrip.android.view",
+      "package_name": "ctrip.android.view"
+    },
+    {
+      "id": 4,
+      "type": "gui_task",
+      "action": "gui_operation",
+      "name": "进入采集页面",
+      "on_error": "stop",
       "task_description": "请打开「我的 → 待付款 → 全部」。"
     },
     {

@@ -48,7 +48,11 @@ function usableReferenceKey(key: string): boolean {
 
 function conditionOutputFields(step: WorkflowStep): WorkflowConditionChoice[] {
   if (step.action === 'collection_read_pages') {
-    return [{ label: '读取页数', value: 'pages' }, { label: '读取行数', value: 'lines' }];
+    return [
+      { label: '读取页数', value: 'pages' },
+      { label: '读取行数', value: 'lines' },
+      { label: '是否到达列表末尾', value: 'end' }
+    ];
   }
   if (step.action === 'collection_preview' || step.action === 'collection_model_read') {
     return [{ label: '已保存的文字', value: 'response' }];

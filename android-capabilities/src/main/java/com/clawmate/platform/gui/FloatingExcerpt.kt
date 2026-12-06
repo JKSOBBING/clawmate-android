@@ -25,7 +25,7 @@ internal object FloatingExcerpts {
         "打开支付宝" to "com.eg.android.AlipayGphone", "打开饿了么" to "me.ele", "打开淘宝闪购" to "me.ele",
         "打开哔哩哔哩" to "tv.danmaku.bili", "打开腾讯视频" to "com.tencent.qqlive", "打开微信" to "com.tencent.mm",
         "打开大众点评" to "com.dianping.v1", "打开美团" to "com.sankuai.meituan",
-        "打开微博" to WeiboGuiWorkflow.PACKAGE, "打开小红书" to XhsGuiWorkflow.PACKAGE, "打开携程旅行" to "ctrip.android.view",
+        "打开微博" to "com.sina.weibo", "打开小红书" to "com.xingin.xhs", "打开携程旅行" to "ctrip.android.view",
     )
     private val commonControls = setOf("返回", "换算", "科学计算器", "以浮窗显示计算器", "更多选项", "清除", "百分号", "退格",
         "除", "乘", "减", "加", "等于", "关闭", "更多", "分享", "搜索", "首页", "取消", "菜单", "收藏", "刷新",
@@ -86,10 +86,6 @@ internal object FloatingExcerpts {
     internal fun targets(raw: String, pkg: String): Boolean {
         val workflow = (WorkflowJsonParser.parse(raw) as? WorkflowJsonParser.Result.Ok)?.definition ?: return false
         val steps = workflow.steps
-        if (XhsGuiWorkflow.matches(workflow) || steps.any { it.action == XhsGuiWorkflow.ACTION })
-            return pkg == XhsGuiWorkflow.PACKAGE && runCatching { XhsGuiWorkflow.plan(workflow) }.isSuccess
-        if (pkg == WeiboGuiWorkflow.PACKAGE && steps.any { it.action == "weibo_open_board" })
-            return runCatching { WeiboGuiWorkflow.validate(steps) }.isSuccess
         val launch = steps.firstOrNull()?.takeIf { it.type == "gui_task" && it.action == null }
         val fromNamedLaunch = launch?.taskDescription?.let(collectionLaunches::get) == pkg
         var opensAnotherApp = false

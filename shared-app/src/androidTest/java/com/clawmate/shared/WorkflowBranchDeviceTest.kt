@@ -11,7 +11,7 @@ import com.clawmate.app.task.runner.WorkflowGuiTask
 import com.clawmate.app.task.runner.WorkflowModelTool
 import com.clawmate.platform.SharedNativeWork
 import com.clawmate.platform.display.BackgroundDisplay
-import com.clawmate.platform.gui.MikaWorkflowSession
+import com.clawmate.platform.gui.AdbCollectionSession
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.serialization.json.*
@@ -32,7 +32,8 @@ class WorkflowBranchDeviceTest {
         val activity = instrumentation.startActivitySync(Intent(context, SharedActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val run = "android-${System.currentTimeMillis()}-1"
         val hashes = mutableListOf<String>()
-        val session = MikaWorkflowSession(activity, "https://example.invalid/v1", "fixture", "", null, run)
+        val session = AdbCollectionSession(activity, WorkflowModelTool { error("Fixture navigation uses explicit input") },
+            run, false, "", false)
         try {
             val deadline = SystemClock.elapsedRealtime() + 35000
             while (!BackgroundDisplay.available && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(250)
@@ -40,7 +41,8 @@ class WorkflowBranchDeviceTest {
             // Only replace external dependencies: the private conversation and the remote VLM.
             val gui = object : WorkflowGuiTask {
                 override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome {
-                    if (openOnly) return session.execute(step, "打开ClawMate GUI Fixture", true)
+                    if (openOnly) return session.action(WorkflowStep(step.id, "gui_task", action = "collection_open_app",
+                        raw = buildJsonObject { put("package_name", "com.clawmate.gui.fixture") }))
                     // Start below the top so the upstream downward swipe has visible content to reveal.
                     return session.action(WorkflowStep("setup", "gui_action", action = "swipe_with_coords", raw = buildJsonObject {
                         put("start_x", 540)

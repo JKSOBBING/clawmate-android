@@ -28,6 +28,7 @@
       "page_limit": 10,
       "direction": "down",
       "item_limit": 0,
+      "rank_max": 50,
       "collection_fields": {
         "rank": { "type": "integer" },
         "title": { "type": "string" },

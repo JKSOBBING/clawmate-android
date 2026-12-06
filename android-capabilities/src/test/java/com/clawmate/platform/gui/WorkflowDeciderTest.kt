@@ -3,7 +3,6 @@ package com.clawmate.platform.gui
 import com.clawmate.platform.mika.MikaVisionConfig
 import com.clawmate.platform.mika.mikaVisionModel
 import com.wangzan101.mika.core.model.*
-import com.wangzan101.mika.core.uistate.UiElement
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
@@ -50,18 +49,6 @@ class WorkflowDeciderTest {
                 """{"action":"click","parameters":["103,135,444,287","购买记录"]}""",
                 """{"action":"click","parameters":"bad","bbox":[200,230,800,330]}""")) {
             assertThrows(Exception::class.java) { WorkflowDecider.resolve(invalid, 582, 1280, entries) }
-        }
-    }
-
-    @Test fun onlyAnUnambiguousVisibleLabelEndsAGuiStepLocally() {
-        val title = UiElement("@e1", "TextView", "Length conversion", 500, 80, listOf(100, 60, 900, 100),
-            null, clickable = false, editable = false, scrollable = false)
-        assertTrue(WorkflowDeciderStep.hasArrivalMarker(title.name, listOf(title)))
-        assertFalse(WorkflowDeciderStep.hasArrivalMarker("", listOf(title)))
-        assertFalse(WorkflowDeciderStep.hasArrivalMarker("Length", listOf(title)))
-        assertFalse(WorkflowDeciderStep.hasArrivalMarker(title.name, listOf(title, title.copy(clickable = true))))
-        for (element in listOf(title.copy(clickable = true), title.copy(editable = true), title.copy(hint = true), title.copy(secret = true))) {
-            assertFalse(WorkflowDeciderStep.hasArrivalMarker(title.name, listOf(element)))
         }
     }
 

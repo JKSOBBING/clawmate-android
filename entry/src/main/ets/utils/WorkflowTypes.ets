@@ -28,6 +28,7 @@ export interface WorkflowToolInputs {
   question?: string;
   json_schema?: Object;
   blocking?: boolean;
+  time_context?: string;
 }
 
 export interface WorkflowStep {
@@ -46,9 +47,17 @@ export interface WorkflowStep {
   decider_protocol?: string;
   action?: string;
   operation_mode?: string;
+  position_at?: string;
+  start_position?: string;
+  conversation_title?: string;
+  contact_name?: string;
   allow_text_input?: boolean;
   item_limit?: number;
   collection_fields?: WorkflowJsonMap;
+  result_mode?: string;
+  rank_max?: number;
+  result_source?: string;
+  allow_empty?: boolean;
   page_limit?: number;
   route?: string[];
   target_id?: string;
@@ -59,6 +68,7 @@ export interface WorkflowStep {
   target_text?: string;
   duration_ms?: number;
   swipe_basis?: string;
+  swipe_area?: string;
   x?: number;
   y?: number;
   text?: string;
@@ -72,6 +82,7 @@ export interface WorkflowStep {
   seconds?: number;
   file_name?: string;
   package_name?: string;
+  app_name?: string;
   max_steps?: number;
   fail_on_max_steps?: boolean;
   tool_name?: string;

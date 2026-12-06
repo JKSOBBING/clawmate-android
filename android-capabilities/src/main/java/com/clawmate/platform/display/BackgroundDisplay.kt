@@ -56,7 +56,6 @@ class BackgroundDisplay private constructor(val id: Int, private val host: IDisp
     internal fun seekListBoundaryVerified(activity: String, last: Boolean): Boolean =
         host.seekListBoundaryVerified(id, activity, last)
     fun relaunch(packageName: String): Boolean = host.relaunch(id, packageName)
-    fun reopenLink(): Boolean = host.reopenLink(id)
 
     override fun close() {
         if (agentDisplay != null) agentDisplay.release() else runCatching { host.close(id) }

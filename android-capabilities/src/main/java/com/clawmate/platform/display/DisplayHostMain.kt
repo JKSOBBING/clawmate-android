@@ -110,17 +110,6 @@ private class DisplayHost(
         val launch = if (target.action == Intent.ACTION_MAIN) {
             shell.packageManager.getLaunchIntentForPackage(pkg)
                 ?: Intent.makeMainActivity(checkNotNull(target.component))
-        } else if (pkg == "com.sina.weibo" && data?.scheme == "sinaweibo" && data.host == "searchall") {
-            // Weibo's URI proxy is singleTask. On ColorOS it moves even a background user task
-            // onto this display, where destroy-on-removal would also destroy the user's old page.
-            val component = android.content.ComponentName(pkg, "com.sina.weibo.search.searchv3.SearchActivityV2")
-            val info = runCatching { shell.packageManager.getActivityInfo(component, 0) }.getOrNull()
-            check(info != null && info.enabled && info.exported && info.permission.isNullOrEmpty() &&
-                info.launchMode == android.content.pm.ActivityInfo.LAUNCH_MULTIPLE &&
-                info.documentLaunchMode != android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING) {
-                "当前微博版本没有可独立打开的公开搜索页，已停止后台搜索。"
-            }
-            Intent(Intent.ACTION_VIEW, data).setComponent(component)
         } else {
             Intent(Intent.ACTION_VIEW, data).setPackage(pkg)
         }
@@ -215,10 +204,8 @@ private class DisplayHost(
     @Synchronized
     override fun reopenLink(displayId: Int): Boolean {
         enforceOwner()
-        val launch = launchIntent ?: return false
-        if (display?.display?.displayId != displayId || launch.action != Intent.ACTION_VIEW) return false
-        launchOnDisplay(Intent(launch), displayId)
-        return true
+        // Retain the transaction slot for a helper that is still running during an upgrade.
+        return false
     }
 
     @Synchronized

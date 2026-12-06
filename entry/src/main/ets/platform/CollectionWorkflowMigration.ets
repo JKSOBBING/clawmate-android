@@ -4,8 +4,19 @@ class CollectionNodeIds {
   private used: Set<string> = new Set<string>();
   private candidate: number = 1;
 
-  constructor(steps: WorkflowStep[]) {
-    for (const step of steps) { this.used.add(String(step.id)); }
+  constructor(steps: WorkflowStep[], includeBranches: boolean = false) {
+    this.reserve(steps, includeBranches);
+  }
+
+  private reserve(steps: WorkflowStep[], includeBranches: boolean): void {
+    for (const step of steps) {
+      this.used.add(String(step.id));
+      if (includeBranches) {
+        for (const branch of [step.steps, step.then_steps, step.else_steps]) {
+          if (branch) { this.reserve(branch, true); }
+        }
+      }
+    }
   }
 
   next(): number {
@@ -26,12 +37,20 @@ interface XhsSearchTerms {
 }
 
 const FORMER_WEIBO_OPEN_MARKER: string = '微博实时热搜主榜';
+const CONTACT_REF: string = '${context.contact_name}';
+const FORMER_CHAT_OPEN_GOAL: string = '打开指定联系人的聊天，逐页核对截图中的消息。';
+
+function hasWechatLaunch(steps: WorkflowStep[]): boolean {
+  return steps.some((step: WorkflowStep): boolean => step.package_name === 'com.tencent.mm' ||
+    step.app_name === '微信' || step.task_description === '打开微信' || hasWechatLaunch(step.steps || []) ||
+    hasWechatLaunch(step.then_steps || []) || hasWechatLaunch(step.else_steps || []));
+}
 
 /** Upgrade known collection nodes in their own scope, keeping existing references and edits. */
 export function migrateCollectionWorkflow(raw: string, weiboRaw: string, xhsRaw: string): string {
   const usesWeibo = raw.includes('"weibo_') ||
     (raw.includes('"com.sina.weibo"') && raw.includes(FORMER_WEIBO_OPEN_MARKER));
-  if (!raw.includes('"android_accessibility"') && !raw.includes('"gui_action"') &&
+  if (!raw.includes('"android_accessibility"') && !raw.includes('"gui_action"') && !raw.includes('"gui_task"') &&
     !raw.includes('"collection_model_read"') && !raw.includes('"collection_navigate"') &&
     !usesWeibo && !raw.includes('"xhs_public_notes"') &&
     !raw.includes('搜索「${context.keyword}」的公开笔记')) { return raw; }
@@ -42,14 +61,190 @@ export function migrateCollectionWorkflow(raw: string, weiboRaw: string, xhsRaw:
     const previousPublicNotes = raw.includes('搜索「${context.keyword}」的公开笔记');
     const xhs = xhsRaw && (previousPublicNotes || raw.includes('"xhs_public_notes"') || raw.includes('"com.xingin.xhs"')) ?
       JSON.parse(xhsRaw) as WorkflowDefinition : undefined;
-    const wechat = workflow.steps.some((step: WorkflowStep): boolean => step.package_name === 'com.tencent.mm');
-    if (xhs && previousPublicNotes && migrateRefactorPublicNotes(workflow, xhs)) {
-      return JSON.stringify(workflow, null, 2);
+    const wechat = hasWechatLaunch(workflow.steps);
+    const chatCapture = wechat && raw.includes('"capture_only"') && raw.includes('"contact_name"');
+    let changed = xhs !== undefined && previousPublicNotes && migrateRefactorPublicNotes(workflow, xhs);
+    changed = migrateSteps(workflow.steps, wechat, weibo, xhs) || changed;
+    const ids = new CollectionNodeIds(workflow.steps, true);
+    changed = materializeCollectionSteps(workflow.steps, ids, chatCapture, workflow.context?.['contact_name'] !== undefined) || changed;
+    if (chatCapture && !hasSaveNode(workflow.steps)) {
+      workflow.steps.push({ id: ids.next(), type: 'android_accessibility', action: 'collection_preview',
+        name: '保存聊天记录', result_source: 'summaries', on_error: 'stop' });
+      changed = true;
     }
-    return migrateSteps(workflow.steps, wechat, weibo, xhs) ? JSON.stringify(workflow, null, 2) : raw;
+    return changed ? JSON.stringify(workflow, null, 2) : raw;
   } catch (error) {
     return raw;
   }
+}
+
+function hasSaveNode(steps: WorkflowStep[]): boolean {
+  return steps.some((step: WorkflowStep): boolean => step.action === 'collection_preview' ||
+    hasSaveNode(step.steps || []) || hasSaveNode(step.then_steps || []) || hasSaveNode(step.else_steps || []));
+}
+
+function materializeCollectionSteps(steps: WorkflowStep[], ids: CollectionNodeIds, chatCapture: boolean,
+  hasContact: boolean, inheritedPackage: string = '', inheritedWeiboBoard: boolean = false): boolean {
+  let changed = false;
+  let targetPackage = inheritedPackage;
+  let isWeiboBoard = inheritedWeiboBoard;
+  const existingOpen = steps.some((step: WorkflowStep): boolean => step.action === 'collection_open_app' ||
+    (step.type === 'gui_action' && step.action === 'app_start'));
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index];
+    if (step.type === 'gui_action' && step.action === 'app_start') {
+      step.type = 'gui_task';
+      step.action = 'collection_open_app';
+      if (!step.package_name && !step.app_name) { step.app_name = step.task_description; }
+      step.task_description = undefined;
+      changed = true;
+    }
+    if (step.type === 'gui_task' && step.action === undefined) {
+      const legacyGoal = (step.task_description || '').trim();
+      const needsOpen = !targetPackage && !existingOpen && legacyGoal.length > 0;
+      const app = needsOpen ? /^打开[「“"]?([^\s，。；！？、,.;!?「」“”"]+)[」”"]?[。.]?$/.exec(legacyGoal) : null;
+      if (app) {
+        step.action = 'collection_open_app';
+        if (!step.package_name) { step.app_name = step.app_name || app[1]; }
+        step.task_description = undefined;
+      } else {
+        if (needsOpen) {
+          const launch: WorkflowStep = { id: ids.next(), type: 'gui_task', action: 'collection_open_app',
+            on_error: step.on_error || 'stop' };
+          if (step.package_name) { launch.package_name = step.package_name; }
+          else { launch.app_name = step.app_name || legacyGoal; }
+          step.package_name = undefined;
+          step.app_name = undefined;
+          targetPackage = launch.package_name || launch.app_name || '';
+          steps.splice(index++, 0, launch);
+        }
+        step.action = 'gui_operation';
+      }
+      changed = true;
+    }
+    if (step.action === 'collection_open_app') {
+      targetPackage = step.package_name || (step.app_name === '微信' ? 'com.tencent.mm' : step.app_name || '');
+      isWeiboBoard = false;
+      const next = steps[index + 1];
+      const explicitChat = next?.action === 'gui_operation' && next.conversation_title !== undefined;
+      const oldChatGoal = chatCapture && next?.type === 'gui_task' &&
+        (next.action === undefined || next.action === 'gui_operation') && !explicitChat &&
+        (next.task_description || '').includes(CONTACT_REF) && !next.operation_mode;
+      let oldChatPosition = '';
+      if (oldChatGoal) {
+        next.action = 'gui_operation';
+        next.conversation_title = CONTACT_REF;
+        if (!next.name) { next.name = '打开指定会话'; }
+        oldChatPosition = step.start_position || 'last';
+        step.start_position = undefined;
+        if (step.task_description === FORMER_CHAT_OPEN_GOAL) { step.task_description = undefined; }
+        changed = true;
+      }
+      const contact = targetPackage === 'com.tencent.mm' && !step.route?.length && !explicitChat && !oldChatGoal ?
+        step.contact_name || (hasContact ? CONTACT_REF : '') : '';
+      changed = changed || step.start_position !== undefined || step.contact_name !== undefined;
+      const additions = openOperations(step, ids, contact,
+        chatCapture && !!contact ? 'last' : '');
+      if (oldChatGoal && oldChatPosition !== 'current') {
+        steps.splice(index + 2, 0, positionNode(ids.next(), oldChatPosition, next.on_error || 'stop', true));
+      }
+      if (additions.length > 0) {
+        steps.splice(index + 1, 0, ...additions);
+        changed = true;
+      }
+    }
+    if (targetPackage === 'com.sina.weibo' && step.action === 'gui_operation' &&
+      step.ready_text?.includes(FORMER_WEIBO_OPEN_MARKER)) { isWeiboBoard = true; }
+    if (isWeiboBoard && step.action === 'collection_read_pages' && step.rank_max === undefined &&
+      step.collection_fields?.['rank'] !== undefined && step.collection_fields?.['title'] !== undefined &&
+      step.collection_fields?.['heat'] !== undefined) {
+      step.rank_max = 50;
+      changed = true;
+    }
+    if (chatCapture && step.type === 'loop') { changed = materializeHistoryCondition(step) || changed; }
+    for (const branch of [step.steps, step.then_steps, step.else_steps]) {
+      if (branch) { changed = materializeCollectionSteps(branch, ids, chatCapture, hasContact, targetPackage, isWeiboBoard) || changed; }
+    }
+  }
+  return changed;
+}
+
+function openOperations(step: WorkflowStep, ids: CollectionNodeIds, contact: string, defaultPosition: string): WorkflowStep[] {
+  const nodes: WorkflowStep[] = [];
+  const description = step.task_description?.trim() || '';
+  const route = Array.isArray(step.route) ? step.route.join(' → ') : '';
+  const ready = step.ready_text?.trim() || '';
+  const draftPosition = step.start_position || '';
+  const position = draftPosition || defaultPosition;
+  const onError = step.on_error || 'stop';
+  if (contact || description || route || ready || step.ready_id || step.arrival || step.search_result) {
+    const routeGoal = route ? '依次进入：' + route : '';
+    const goal = [description, routeGoal].filter((part: string): boolean => part.length > 0).join('。');
+    const navigate: WorkflowStep = { id: ids.next(), type: 'gui_task', action: 'gui_operation',
+      name: contact ? '打开指定会话' : '进入采集页面', on_error: onError,
+      task_description: contact ? '搜索「' + contact + '」，仅打开标题完全匹配的会话，核实顶部标题和聊天正文。' +
+        (goal && goal !== FORMER_CHAT_OPEN_GOAL ? goal : '') :
+        goal || (ready ? '核实界面已显示「' + ready + '」。' : '核实工作流配置的页面到达条件。') };
+    if (contact) { navigate.conversation_title = contact; }
+    if (ready) { navigate.ready_text = ready; }
+    if (step.ready_id) { navigate.ready_id = step.ready_id; }
+    if (step.arrival) { navigate.arrival = step.arrival; }
+    if (step.search_result) { navigate.search_result = step.search_result; }
+    if (step.allow_text_input !== undefined) { navigate.allow_text_input = step.allow_text_input; }
+    if (step.max_steps !== undefined) { navigate.max_steps = step.max_steps; }
+    if (step.fail_on_max_steps !== undefined) { navigate.fail_on_max_steps = step.fail_on_max_steps; }
+    nodes.push(navigate);
+  }
+  if (position && position !== 'current') { nodes.push(positionNode(ids.next(), position, onError, contact.length > 0)); }
+  // Omitted by JSON serialization. The application launch no longer owns any of these behaviors.
+  step.task_description = undefined;
+  step.route = undefined;
+  step.contact_name = undefined;
+  step.start_position = undefined;
+  step.ready_text = undefined;
+  step.ready_id = undefined;
+  step.arrival = undefined;
+  step.search_result = undefined;
+  step.allow_text_input = undefined;
+  step.max_steps = undefined;
+  step.fail_on_max_steps = undefined;
+  return nodes;
+}
+
+function positionNode(id: number, position: string, onError: string, chat: boolean): WorkflowStep {
+  return { id: id, type: 'gui_task', action: 'gui_operation', operation_mode: 'position', position_at: position,
+    name: position === 'last' ? (chat ? '定位到会话末尾' : '定位到页面末尾') : '定位到页面开头', on_error: onError };
+}
+
+function materializeHistoryCondition(step: WorkflowStep): boolean {
+  let changed = false;
+  for (const read of step.steps || []) {
+    if (read.tool_name !== 'vlm_qa' || read.inputs?.mode !== 'summary' || read.inputs.time_context !== 'capture_only') {
+      continue;
+    }
+    if (read.on_error === undefined) { read.on_error = 'continue'; changed = true; }
+    const schema = read.inputs?.json_schema as Record<string, Object> | undefined;
+    if (schema?.['contains_today_chat'] === undefined || schema['continue_history'] !== undefined) { continue; }
+    const hidden = '${steps.' + String(read.id) + '.output.structured_output.continue_history}';
+    const explicit = '${steps.' + String(read.id) + '.output.structured_output.contains_today_chat}';
+    if (typeof step.break_if?.left === 'string' && step.break_if.left.includes(hidden)) {
+      if (step.break_if.left === hidden && step.break_if.operator === '==' && step.break_if.right === false) {
+        step.break_if.operator = '!=';
+        step.break_if.right = true;
+      }
+      step.break_if.left = step.break_if.left.replace(hidden, explicit);
+      changed = true;
+    }
+    for (const branch of step.steps || []) {
+      if (!branch.condition || typeof branch.condition !== 'object') { continue; }
+      const left = branch.condition.left;
+      if (typeof left === 'string' && left.includes(hidden)) {
+        branch.condition.left = left.replace(hidden, explicit);
+        changed = true;
+      }
+    }
+  }
+  return changed;
 }
 
 function migrateRefactorPublicNotes(workflow: WorkflowDefinition, template: WorkflowDefinition): boolean {
@@ -158,6 +353,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       step.direction = step.direction || stock.direction;
       step.item_limit = step.item_limit ?? stock.item_limit;
       step.collection_fields = step.collection_fields ?? stock.collection_fields;
+      step.rank_max = step.rank_max ?? stock.rank_max ?? 50;
       boardRead = step;
     } else if (weibo && step.action === 'weibo_preview') {
       step.type = 'android_accessibility';

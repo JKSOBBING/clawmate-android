@@ -14,7 +14,6 @@ const dailyLogMaxEntryId = module(sourceRoot + 'utils/DailyLogEntryIdentity.ets'
 const nonTodayWechatTimeLabel = module(sourceRoot + 'utils/WechatSummaryConsistency.ets', 'nonTodayWechatTimeLabel', {});
 const WorkflowJsonRepair = module(sourceRoot + 'utils/WorkflowJsonRepair.ets', 'WorkflowJsonRepair', {});
 const recoverWorkflowStructuredFields = module(sourceRoot + 'utils/WorkflowStructuredRecovery.ets', 'recoverWorkflowStructuredFields', {});
-const WorkflowSwipeConfig = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig', {});
 let passed = 0;
 async function check(name, test) { await test(); console.log('PASS '+name); passed++; }
 function harness(directChatCapture = false, automaticFrames = false) {
@@ -308,32 +307,6 @@ await check('standalone loop image uses the exact named JPEG in its own run', as
   assert.equal(await h.model.execute('run', request, () => false, h.authorize, '/app/files', runName), 'actual model output');
 });
 
-await check('Xiaohongshu sends text choices only and discards a reply after leaving the authorized window', async () => {
-  const h = harness();
-  const config = await h.model.prepareGui(h.authorize);
-  const request = { id: 'choice', mode: 'xhs_public_choice', question: '{"task":"先读这一页","choices":[{"id":"read_visible"}]}', image: '' };
-  h.state.response = async () => '{"action":"read_visible"}';
-  assert.equal(await h.model.executeGui('run', request, config, () => false), '{"action":"read_visible"}');
-  assert.equal(h.state.images, 0);
-  assert.equal(h.state.requests[0].messages[1].content, request.question);
-  assert.equal(h.state.requests[0].logResponseContent, false);
-  h.state.response = async () => { h.state.pending = false; return '{"action":"read_visible"}'; };
-  await assert.rejects(h.model.executeGui('run', request, config, () => false), /窗口已变化/);
-});
-await check('model screen collection sends the current window JPEG and stops accepting replies after the window changes', async () => {
-  const h = harness();
-  const config = await h.model.prepareGui(h.authorize);
-  const request = { id: 'screen', mode: 'screen_collection', question: '{"task":"抄录标题","choices":["finish"]}',
-    image: 'data:image/jpeg;base64,/9j/2Q==' };
-  h.state.response = async () => '{"action":"finish","lines":["标题"]}';
-  assert.equal(await h.model.executeGui('run', request, config, () => false), '{"action":"finish","lines":["标题"]}');
-  assert.equal(h.state.requests[0].messages[1].content[0].image_url.url, request.image);
-  assert.equal(h.state.requests[0].messages[1].content[1].text, request.question);
-  assert.equal(h.state.images, 0);
-  await assert.rejects(h.model.executeGui('run', { ...request, image: 'file:///outside.jpg' }, config, () => false), /请求格式/);
-  h.state.response = async () => { h.state.pending = false; return '{"action":"finish","lines":[]}'; };
-  await assert.rejects(h.model.executeGui('run', request, config, () => false), /窗口已变化/);
-});
 await check('blank Decider name survives workflow consent and uses the server default', async () => {
   const h = harness();
   h.settings.set('cloudDeciderModel', '  ');
@@ -350,10 +323,12 @@ await check('configured test origin accepts workflow captures, confirms separate
   h.settings.set('cloudDeciderApiKey', '');
   h.settings.set('cloudApiKey', 'planner-only');
   h.state.dialog = async options => { assert.match(options.message, /HTTP 明文/); return { index: 1 }; };
-  const result = JSON.parse(await h.model.authorizeCollection(h.request, h.authorize, () => false));
+  const request = { id: 'authorize', mode: 'collection_authorize', question: '读取当前任务窗口', image: '' };
+  const result = JSON.parse(await h.model.authorizeCollection(request, h.authorize, () => false));
   assert.equal(result.url, origin);
   assert.equal(result.key, '');
-  assert.equal((await h.model.prepareGui(h.authorize)).baseUrl, origin);
+  assert.equal(h.state.images, 0);
+  assert.equal(h.state.requests.length, 0);
   h.state.dialog = async options => { assert.match(options.message, /HTTP 明文/); return { index: 0 }; };
   await assert.rejects(h.model.execute('run', h.request, () => false, h.authorize), /取消/);
   assert.equal(h.state.images, 0);
@@ -363,7 +338,7 @@ await check('configured test origin accepts workflow captures, confirms separate
   assert.equal(h.state.requests.length, 1);
   assert.ok(!JSON.stringify(h.state.requests).includes('planner-only'));
   h.settings.set('cloudDeciderBaseUrl', 'http://fixture.invalid:9003');
-  await assert.rejects(h.model.authorizeCollection(h.request, h.authorize, () => false), /HTTPS/);
+  await assert.rejects(h.model.authorizeCollection(request, h.authorize, () => false), /HTTPS/);
   await assert.rejects(h.model.execute('run', h.request, () => false, h.authorize), /HTTPS/);
   assert.equal(h.state.images, 1);
   assert.equal(h.state.requests.length, 1);
@@ -517,6 +492,8 @@ await check('workflow receipts preserve published screenshots and earlier summar
         result_screenshot_path: screenshot, result_screenshot_paths: [screenshot],
         ...(terminal ? { result: { outcome: 'uncertain', summary: '原核验结果', key_values: {}, items: [] },
           result_extraction_error: '模型请求超时' } : {})
+      } }, { id: '3', type: 'android_accessibility', status: 'success', output: {
+        action: 'collection_preview', saved: true
       } }, ...(terminal ? [{ id: '2', type: 'gui_action', status: 'success', output: {
         result_screenshot_path: 'workflows/runs/android-9-2/shot-2/other.jpg'
       } }] : [{ id: '2', type: 'tool', status: 'failed',
@@ -537,7 +514,8 @@ await check('workflow receipts preserve published screenshots and earlier summar
       } }) },
       WorkflowVlm: class { async execute() { return '迟到回复'; } cancel() {} },
       WorkflowStorage: { updateTaskRun: (_, __, status, message) => updates.push({ status, message }),
-        readTaskWorkflowJson: () => '{"steps":[{"type":"gui_task"}]}', runsDir: () => '/runs' },
+        readTaskWorkflowJson: () => '{"steps":[{"type":"gui_task","action":"gui_operation"},{"type":"android_accessibility","action":"collection_preview"}]}',
+        runsDir: () => '/runs' },
       DataManagerFacade: class { paths = { dailyLogRoot: '/log' }; storage = {
         ensureDir() {}, exists: () => false, writeJsonAtomic: (path, value) => files.set(path, JSON.stringify(value)),
         writeTextAtomic: (path, text) => files.set(path, text)
@@ -578,8 +556,13 @@ await check('actual workflow loop forwards model result, records provenance and 
   await Workflow.run('/fixture',{id:'task',title:'fixture',sceneId:12},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}});
   assert.equal(marked,1); assert.equal(closed,1); assert.ok([...files.values()].every(v=>v.includes('android_workflow_model')));
 });
-await check('Xiaohongshu uses the default collection entry and authorizes the configured Decider on request', async () => {
-  const raw = '{"steps":[{"type":"android_accessibility","action":"xhs_public_notes"}]}';
+await check('Xiaohongshu workflow nodes authorize the configured Decider through the common collection entry', async () => {
+  const raw = JSON.stringify({ steps: [
+    { type: 'gui_task', action: 'collection_open_app', package_name: 'com.xingin.xhs' },
+    { type: 'gui_task', action: 'gui_operation', task_description: '打开公开笔记' },
+    { type: 'android_accessibility', action: 'collection_read_pages' },
+    { type: 'android_accessibility', action: 'collection_preview' }
+  ] });
   const config = { url: 'https://vision.invalid', model: 'saved-model', key: 'private-key' };
   let authorized = false; let replied = false; let receipt;
   const Workflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
@@ -650,21 +633,24 @@ await check('cross-midnight captures retain their dates, long evidence and numbe
 });
 await check('a full day log still leaves a terminal receipt for a saved named WeChat capture', async () => {
   const task={id:'default_weixin_today_chat',title:'今日聊天',sceneId:3};
-  const capture={context:{contact_name:'测试'},steps:[{type:'gui_task',package_name:'com.tencent.mm',
-    action:'collection_open_app'}, {type:'tool',inputs:{time_context:'capture_only'}},
-    {type:'gui_task',action:'gui_operation',operation_mode:'swipe',direction:'down'}]};
-  const template=JSON.stringify(capture);
-  Object.assign(capture.steps[2], {start_x:540, start_y:692, end_x:540, end_y:1680, duration_ms:784,
-    swipe_basis:'v1:1080x2374@480:chat:down'});
+  const capture={context:{contact_name:'测试'},steps:[
+    {type:'gui_task',action:'collection_open_app',package_name:'com.tencent.mm'},
+    {type:'gui_task',action:'gui_operation',conversation_title:'${context.contact_name}'},
+    {type:'tool',tool_name:'vlm_qa',inputs:{time_context:'capture_only'}},
+    {type:'gui_task',action:'gui_operation',operation_mode:'swipe',direction:'down'},
+    {type:'android_accessibility',action:'collection_preview',result_source:'summaries'}
+  ]};
   const raw=JSON.stringify(capture);
   const previous=Array.from({length:60},(_,i)=>String(i+1)+'. existing').join('\n\n');
-  const result={status:'success',message:'部分采集',resultSummary:'模拟原文',steps:[],
+  const result={status:'success',message:'部分采集',resultSummary:'模拟原文',steps:[{
+    type:'android_accessibility',status:'success',output:{action:'collection_preview',saved:true}
+  }],
     collectionModelRequests:1,summaryEntries:[{day:'2026-11-30',text:'模拟原文'}]};
   let receipt;
   const updates=[];
   const AndroidWorkflow=module('entry/src/main/ets/platform/AndroidWorkflow.ets','AndroidWorkflow',{
-    dailyLogMaxEntryId, WorkflowSwipeConfig, WorkflowStorage:{updateTaskRun:(_dir,_id,status,message)=>updates.push([status,message]),
-      readTaskWorkflowJson:()=>raw,defaultWeixinTodayWorkflow:()=>template,runsDir:()=>'/fixture/runs'},
+    dailyLogMaxEntryId, WorkflowStorage:{updateTaskRun:(_dir,_id,status,message)=>updates.push([status,message]),
+      readTaskWorkflowJson:()=>raw,runsDir:()=>'/fixture/runs'},
     Bridge:{createBridge:()=>({callMethod:async (name, ...args)=>{
       if (name==='workflowStartCollection') {
         assert.equal(args[0], raw);
@@ -685,9 +671,8 @@ await check('a full day log still leaves a terminal receipt for a saved named We
   assert.equal(updates.at(-1)[0],'success');
   assert.match(updates.at(-1)[1],/当日日志已满，采集结果见本机采集/);
 });
-await check('the host starts concurrent page reads and replies to each once', async () => {
-  const firstMayFinish = Promise.withResolvers();
-  const started = [], replied = [];
+await check('the host answers page reads in workflow order and replies to each once', async () => {
+  const events = [], replied = [];
   const tools = ['first','second'].map(id => ({ id, mode: 'summary' }));
   let receipt;
   const raw = '{"steps":[{"type":"android_accessibility","action":"collection_open_app","package_name":"com.tencent.mm"}]}';
@@ -698,11 +683,8 @@ await check('the host starts concurrent page reads and replies to each once', as
       captureRequests = 2;
       captureReadMillis = 12;
       cancel() {}
-      async execute(_run, tool, _cancelled, _authorize, _filesDir, _runName, concurrent) {
-        assert.equal(concurrent, true);
-        started.push(tool.id);
-        if (tool.id === 'first') await firstMayFinish.promise;
-        else firstMayFinish.resolve();
+      async execute(_run, tool) {
+        events.push('execute:' + tool.id);
         return tool.id;
       }
     },
@@ -710,19 +692,19 @@ await check('the host starts concurrent page reads and replies to each once', as
       if (name === 'workflowStartCollection') return 'job';
       if (name === 'workflowToolReply') {
         replied.push(args[1]);
+        events.push('reply:' + args[1]);
         assert.equal(JSON.parse(args[2]).response, args[1]);
         return true;
       }
       assert.equal(name, 'workflowPoll');
       const pending = tools.filter(tool => !replied.includes(tool.id));
-      return JSON.stringify(pending.length ? { v:1, status:'running', tools:pending, tool:pending[0] } :
+      return JSON.stringify(pending.length ? { v:1, status:'running', tool:pending[0] } :
         { v:1, status:'done', result:JSON.stringify({ status:'success', message:'完成', resultSummary:'', steps:[] }) });
     } }) },
     DataManagerFacade: class { ensureReady() {} storage={ensureDir(){},writeJsonAtomic:(_path,value)=>{receipt=value;}}; }
   });
   await AndroidWorkflow.run('/fixture',{id:'fixture'},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},async()=>{});
-  assert.deepEqual(started, ['first','second']);
-  assert.deepEqual(replied.toSorted(), ['first','second']);
+  assert.deepEqual(events, ['execute:first', 'reply:first', 'execute:second', 'reply:second']);
   assert.equal(receipt.collection_read_ms, 12);
 });
 await check('picker cancellation and stale editor selection write no image', async () => {

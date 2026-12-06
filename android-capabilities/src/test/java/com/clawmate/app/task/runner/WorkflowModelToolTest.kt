@@ -169,8 +169,12 @@ class WorkflowModelToolTest {
         assertEquals(RunStatus.FAILED, WorkflowRunnerImpl(modelTool = WorkflowModelTool { echo }).run(definition(input)).status)
     }
 
-    @Test fun identicalCaptureStopsLoopBeforeProcessingOrSavingThePageAgain() = runBlocking {
-        val graph = """{"steps":[{"id":1,"type":"loop","max_times":5,"steps":[{"id":1,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","time_context":"capture_only","question":"q","image":"x","json_schema":{"summary":{"type":"string"},"contains_today_chat":{"type":"boolean"}}}}]}]}"""
+    @Test fun explicitRepeatConditionStopsTheLoopAndOmitsTheRepeatedSummary() = runBlocking {
+        val graph = """{"steps":[{"id":1,"type":"loop","max_times":5,
+            "break_if":{"left":"${'$'}{steps.1.output.structured_output.unchanged_page}","operator":"==","right":true},
+            "steps":[{"id":1,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary",
+            "time_context":"capture_only","question":"q","image":"x","json_schema":{"summary":{"type":"string"},
+            "contains_today_chat":{"type":"boolean"},"unchanged_page":{"type":"boolean"}}}}]}]}"""
         val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
         var calls = 0
         val run = WorkflowRunnerImpl(modelTool = WorkflowModelTool {
@@ -178,12 +182,17 @@ class WorkflowModelToolTest {
         }).run(definition)
         assertEquals(RunStatus.SUCCESS, run.status)
         assertEquals(2, calls)
+        assertEquals(JsonPrimitive(2), run.steps.last().output?.get("break_iteration"))
         assertEquals("消息一", run.resultSummary)
         assertEquals(1, run.summaryEntries.size)
     }
 
-    @Test fun historyLoopRetriesOneStationarySwipeAndKeepsLaterPages() = runBlocking {
-        val graph = """{"steps":[{"id":1,"type":"loop","max_times":100,"steps":[{"id":1,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","time_context":"capture_only","question":"q","image":"x","json_schema":{"summary":{"type":"string"},"contains_today_chat":{"type":"boolean"},"continue_history":{"type":"boolean"}}}}]}]}"""
+    @Test fun explicitHistoryConditionStopsOnlyWhenConfiguredAndKeepsMatchingPages() = runBlocking {
+        val graph = """{"steps":[{"id":1,"type":"loop","max_times":100,
+            "break_if":{"left":"${'$'}{steps.1.output.structured_output.continue_history}","operator":"==","right":false},
+            "steps":[{"id":1,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary",
+            "time_context":"capture_only","question":"q","image":"x","json_schema":{"summary":{"type":"string"},
+            "contains_today_chat":{"type":"boolean"},"continue_history":{"type":"boolean"},"unchanged_page":{"type":"boolean"}}}}]}]}"""
         val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
         var calls = 0
         val run = WorkflowRunnerImpl(modelTool = WorkflowModelTool {
@@ -196,6 +205,7 @@ class WorkflowModelToolTest {
         }).run(definition)
         assertEquals(RunStatus.SUCCESS, run.status)
         assertEquals(9, calls)
+        assertEquals(JsonPrimitive(9), run.steps.last().output?.get("break_iteration"))
         assertEquals(listOf(1, 4, 5, 6, 7).map { "page $it" }, run.resultSummary.lines())
     }
 
@@ -274,47 +284,54 @@ class WorkflowModelToolTest {
     }
     private fun request() = WorkflowModelRequest("caller-id", "answer", "q", "file:///fixture.jpg", null)
 
-    @Test fun verifiedTodayCanReadTwoPagesAndDrainInCaptureOrder() = runBlocking {
-        for (stopOnFirst in listOf(false, true)) {
-            val graph = """{"steps":[{"id":1,"type":"loop","max_times":3,
-              "break_if":{"left":"${'$'}{steps.2.output.structured_output.continue_history}","operator":"==","right":false},
-              "steps":[{"id":1,"type":"gui_action","action":"screenshot"},
-              {"id":2,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","time_context":"capture_only","question":"q",
-                "image":"${'$'}{steps.1.output.image_b64}","json_schema":{"summary":{"type":"string"},
-                "contains_today_chat":{"type":"boolean"},"continue_history":{"type":"boolean"}}}}]}]}"""
-            val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
+    @Test fun explicitSummarySaveWaitsForDeferredOutcomesAndKeepsCaptureOrder() = runBlocking {
+        val graph = """{"steps":[
+            {"id":1,"type":"gui_action","action":"screenshot"},
+            {"id":2,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","question":"q",
+             "image":"${'$'}{steps.1.output.image_b64}"}},
+            {"id":3,"type":"gui_action","action":"screenshot"},
+            {"id":4,"type":"tool","tool_name":"vlm_qa","inputs":{"mode":"summary","question":"q",
+             "image":"${'$'}{steps.3.output.image_b64}"}},
+            {"id":5,"type":"android_accessibility","action":"collection_preview","result_source":"summaries"}]}"""
+        val definition = (WorkflowJsonParser.parse(graph) as WorkflowJsonParser.Result.Ok).definition
+        for (secondFails in listOf(false, true)) {
             val secondStarted = CompletableDeferred<Unit>()
             val requested = mutableListOf<String>()
-            var page = 0
+            var saved: WorkflowRunResult? = null
             val gui = object : WorkflowGuiTask {
                 override suspend fun execute(step: com.clawmate.app.task.model.WorkflowStep, goal: String, openOnly: Boolean) =
                     error("Unexpected GUI task")
+
                 override suspend fun action(step: com.clawmate.app.task.model.WorkflowStep): StepOutcome {
-                    page++
-                    return StepOutcome.Success(buildJsonObject {
-                        put("image_path", "page-$page")
-                        put("chat_frame_context", buildJsonObject {
-                            put("body_key", "key-$page")
-                            if (page == 2) put("verified_today", true)
-                            if (page == 3) put("dated_separator", true)
-                        })
-                    })
+                    assertEquals("screenshot", step.action)
+                    return StepOutcome.Success(buildJsonObject { put("image_path", "page-${step.id}.jpg") })
+                }
+
+                override suspend fun saveSummaries(step: com.clawmate.app.task.model.WorkflowStep, result: WorkflowRunResult): StepOutcome {
+                    assertEquals("5", step.id)
+                    assertNull(saved)
+                    saved = result
+                    return StepOutcome.Success(buildJsonObject { put("saved", true) })
                 }
             }
-            val result = withTimeout(2000) {
-                WorkflowRunnerImpl(guiTask = gui, parallelWechatHistory = true, modelTool = WorkflowModelTool {
-                    assertTrue(it.orderedHistory)
-                    requested += it.image
-                    if (it.image == "page-1") secondStarted.await()
-                    if (it.image == "page-2") secondStarted.complete(Unit)
-                    val stop = it.image == "page-3" || it.image == "page-1" && stopOnFirst
-                    """{"summary":"${it.image} text","contains_today_chat":true,"continue_history":${!stop},"history_end":"${if (stop) "older_date" else ""}"}"""
+            val result = withTimeout(2_000) {
+                WorkflowRunnerImpl(guiTask = gui, modelTool = WorkflowModelTool { request ->
+                    requested += request.image
+                    if (request.image == "page-1.jpg") secondStarted.await() else {
+                        secondStarted.complete(Unit)
+                        if (secondFails) error("读屏失败")
+                    }
+                    "${request.image} 原文"
                 }).run(definition)
             }
+            val receipt = requireNotNull(saved)
             assertEquals(RunStatus.SUCCESS, result.status)
-            assertEquals(if (stopOnFirst) listOf("page-1", "page-2") else listOf("page-1", "page-2", "page-3"), requested)
-            assertEquals(if (stopOnFirst) listOf("page-1 text") else listOf("page-1 text", "page-2 text", "page-3 text"),
-                result.summaryEntries.map { it.text })
+            assertEquals(listOf("page-1.jpg", "page-3.jpg"), requested)
+            assertEquals(if (secondFails) listOf("page-1.jpg 原文") else listOf("page-1.jpg 原文", "page-3.jpg 原文"),
+                receipt.summaryEntries.map { it.text })
+            assertEquals(RunStatus.SUCCESS, receipt.steps.first { it.stepId == "2" }.status)
+            assertEquals(if (secondFails) RunStatus.FAILED else RunStatus.SUCCESS, receipt.steps.first { it.stepId == "4" }.status)
+            assertEquals(JsonPrimitive(true), result.steps.last().output?.get("saved"))
         }
     }
 

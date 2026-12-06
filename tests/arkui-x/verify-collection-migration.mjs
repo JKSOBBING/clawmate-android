@@ -42,6 +42,22 @@ for (const file of files) {
   assert.equal(migrate(raw, weibo, xhs), raw);
 }
 
+const [eleOpen, eleNavigate, elePages, eleSave] = JSON.parse(readConfig('default_ele_order')).steps;
+assert.equal(eleOpen.task_description, undefined);
+assert.equal(eleNavigate.action, 'gui_operation');
+const [eleList, eleCards, eleAdvance] = elePages.steps;
+assert.equal(eleList.result_mode, 'inspect');
+assert.equal(eleCards.times, '${steps.' + eleList.id + '.output.lines}');
+const [eleDetail, eleRead, eleReturn] = eleCards.steps;
+assert.match(eleDetail.task_description, /\$\{steps\.2\.output\.items\}/);
+assert.equal(eleRead.condition.left, '${steps.' + eleDetail.id + '.status}');
+assert.equal(eleRead.then_steps[0].result_mode, 'append');
+assert.equal(eleReturn.action, 'gui_operation');
+assert.equal(eleAdvance.then_steps[0].operation_mode, 'swipe');
+assert.equal(elePages.break_if.left, '${steps.' + eleList.id + '.output.end}');
+assert.equal(eleSave.action, 'collection_preview');
+assert.equal(eleSave.allow_empty, true);
+
 const weiboStart = JSON.parse(weibo).steps.slice(0, 3);
 assert.equal(weiboStart[0].ready_text, undefined);
 assert.equal(weiboStart[1].ready_text, '微博实时热搜主榜');
@@ -58,7 +74,15 @@ assert.equal(migrate(migratedWeibo, weibo, xhs), migratedWeibo);
 savedWeibo[0].ready_text = weiboStart[1].ready_text;
 savedWeibo[0].task_description = '我的打开节点需要确认榜单';
 const customizedWeibo = JSON.stringify(savedGraph);
-assert.equal(migrate(customizedWeibo, weibo, xhs), customizedWeibo);
+const explicitlyNavigated = migrate(customizedWeibo, weibo, xhs);
+const customizedSteps = JSON.parse(explicitlyNavigated).steps[0].steps;
+assert.equal(customizedSteps[0].ready_text, undefined);
+assert.equal(customizedSteps[0].task_description, undefined);
+assert.equal(customizedSteps[1].action, 'gui_operation');
+assert.equal(customizedSteps[1].task_description, '我的打开节点需要确认榜单');
+assert.equal(customizedSteps[1].ready_text, '微博实时热搜主榜');
+assert.deepEqual(customizedSteps.slice(2), savedWeibo.slice(1));
+assert.equal(migrate(explicitlyNavigated, weibo, xhs), explicitlyNavigated);
 
 const page = fs.readFileSync(new URL('ets/pages/task/TaskPage.ets', root), 'utf8');
 const palette = page.match(/const NODE_TEMPLATES:[^\n]+\n([\s\S]*?)\n\];/)[1];

@@ -50,7 +50,6 @@ internal class MikaScreenPort(
     private var excerptChars = 0
 
     override fun publishReadExcerpt(lines: List<String>) {
-        if (run.workflow != null) return
         val previous = excerpts.size
         for (line in lines) {
             val text = line.trim().take(600)
@@ -132,22 +131,6 @@ internal class MikaScreenPort(
             VisibleTextLine(l.text, listOf(left + b[0] * (right-left) / 999, top + b[1] * (bottom-top) / 999,
                 left + b[2] * (right-left) / 999, top + b[3] * (bottom-top) / 999))
         }
-    }
-
-    internal suspend fun verifyPrintedTitle(line: VisibleTextLine, guess: String): String {
-        val before = readFrame()
-        if (before.screen.protected) return guess
-        val b = line.bounds
-        val bitmap = service.readMikaWindowImage(run, before.window) { src ->
-            val left = ((b[0]-3).coerceAtLeast(191) * src.width / 999).coerceIn(0,src.width-1)
-            val right = ((b[2]+3).coerceAtMost(751) * src.width / 999).coerceIn(left+1,src.width)
-            val top = ((b[1]-2).coerceAtLeast(0) * src.height / 999).coerceIn(0,src.height-1)
-            val bottom = ((b[3]+2).coerceAtMost(999) * src.height / 999).coerceIn(top+1,src.height)
-            Bitmap.createBitmap(src,left,top,right-left,bottom-top)
-        } ?: return guess
-        val title = try { withContext(Dispatchers.Default) { OrderTitleInk.correct(bitmap,guess) } }
-            finally { bitmap.recycle() }
-        return if (stillOnFrame(before)) title else guess
     }
 
     private suspend fun recognize(bitmap: Bitmap): List<VisibleTextLine>? {
@@ -280,15 +263,10 @@ internal class MikaScreenPort(
         if (lastObservedWindow != frame.window || frame.screen.protected) ids.clear()
         lastObservedWindow = frame.window
         if (!frame.screen.protected) ids.put(frame.snapshot)
-        if (run.workflow?.collectingImages == true) observeWorkflowImage(frame)
         return receiptScreen(frame)
     }
 
-    override suspend fun captureFinalWorkflowImage() = observeWorkflowImage(readFrame())
-
-    private suspend fun observeWorkflowImage(frame: MikaScreenFrame) {
-        run.workflow?.observedImage(workflowJpeg(frame))
-    }
+    override suspend fun captureFinalWorkflowImage() = Unit
 
     override suspend fun standaloneScreenshot(): Pair<ByteArray, ScreenSnapshot> {
         repeat(3) {
