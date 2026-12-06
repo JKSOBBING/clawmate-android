@@ -53,6 +53,8 @@ class BackgroundDisplay private constructor(val id: Int, private val host: IDisp
     internal fun typeAsciiVerified(activity: String, value: String): Boolean = host.typeAsciiVerified(id, activity, value)
     internal fun pressKeyVerified(activity: String, keyCode: Int): Boolean = host.pressKeyVerified(id, activity, keyCode)
     internal fun selectEditorTextVerified(activity: String): Boolean = host.selectEditorTextVerified(id, activity)
+    internal fun seekListBoundaryVerified(activity: String, last: Boolean): Boolean =
+        host.seekListBoundaryVerified(id, activity, last)
     fun relaunch(packageName: String): Boolean = host.relaunch(id, packageName)
     fun reopenLink(): Boolean = host.reopenLink(id)
 

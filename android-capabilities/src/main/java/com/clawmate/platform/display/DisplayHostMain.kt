@@ -318,6 +318,16 @@ private class DisplayHost(
     override fun selectEditorTextVerified(displayId: Int, activity: String): Boolean =
         observe(displayId)?.token == activity && selectEditorText(displayId)
 
+    @Synchronized
+    override fun seekListBoundaryVerified(displayId: Int, activity: String, last: Boolean): Boolean {
+        if (observe(displayId)?.token != activity) return false
+        val boundary = if (last) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME
+        val input = ProcessBuilder("/system/bin/input", "-d", displayId.toString(), "keycombination",
+            KeyEvent.KEYCODE_CTRL_LEFT.toString(), boundary.toString()).redirectErrorStream(true).start()
+        return try { input.waitFor(2, TimeUnit.SECONDS) && input.exitValue() == 0 }
+        finally { input.destroyForcibly() }
+    }
+
     private fun observe(displayId: Int): DisplayCollectionTasks.Observation? {
         enforceOwner()
         if (displayId <= 0 || display?.display?.displayId != displayId) return null

@@ -200,6 +200,33 @@
         "max": 1000
       },
       {
+        "key": "task_description",
+        "label": "采集要求",
+        "kind": "multiline",
+        "when": { "key": "action", "values": ["collection_read_pages"] },
+        "max": 1000,
+        "hint": "说明需要抄录的可见内容或筛选条件。"
+      },
+      {
+        "key": "item_limit",
+        "label": "条数上限",
+        "kind": "number",
+        "when": { "key": "action", "values": ["collection_read_pages"] },
+        "min": 0,
+        "max": 80,
+        "initial": 0,
+        "hint": "0 表示按页数和可见内容采集。"
+      },
+      {
+        "key": "collection_fields",
+        "label": "结构化字段",
+        "kind": "json",
+        "advanced": true,
+        "when": { "key": "action", "values": ["collection_read_pages"] },
+        "initial": {},
+        "hint": "示例：{\"标题\":{\"type\":\"string\"}}。类型支持 string、integer、number、boolean。"
+      },
+      {
         "key": "page_limit",
         "label": "最多读取页数",
         "kind": "number",
@@ -208,9 +235,9 @@
           "values": ["collection_read_pages"]
         },
         "min": 1,
-        "max": 7,
+        "max": 10,
         "initial": 1,
-        "hint": "通常最多读取 3 页，饿了么订单支持最多 7 页。"
+        "hint": "在同一目标页面上最多读取 10 页。"
       },
       {
         "key": "page_limit",
@@ -223,7 +250,9 @@
         "min": 1,
         "max": 3,
         "initial": 1
-      },
+      }
+    ],
+    "collectionDirection": [
       {
         "key": "direction",
         "label": "翻页方向",
@@ -412,6 +441,7 @@
           "kind": "select",
           "advanced": true,
           "options": [
+            { "value": "gui_operation", "label": "操作界面" },
             { "value": "collection_open_app", "label": "打开采集应用" },
             { "value": "collection_navigate", "label": "进入采集页面" },
             { "value": "collection_read_pages", "label": "读取页面文字" },
@@ -422,6 +452,54 @@
           "hint": "普通 GUI 任务使用任务描述。配置具体采集动作后，按该动作的参数执行。"
         },
         { "ref": "collection" },
+        {
+          "key": "operation_mode",
+          "label": "操作方式",
+          "kind": "select",
+          "when": { "key": "action", "values": ["gui_operation"] },
+          "options": [
+            { "value": "model", "label": "按说明操作" },
+            { "value": "swipe", "label": "固定滑动" },
+            { "value": "wait", "label": "等待" }
+          ],
+          "initial": "model"
+        },
+        {
+          "key": "task_description",
+          "label": "操作说明",
+          "kind": "multiline",
+          "when": { "key": "action", "values": ["gui_operation"] },
+          "max": 1000,
+          "hint": "按说明操作时填写节点目标，可引用任务参数。"
+        },
+        {
+          "key": "allow_text_input",
+          "label": "允许输入文字",
+          "kind": "boolean",
+          "advanced": true,
+          "when": { "key": "action", "values": ["gui_operation"] },
+          "initial": true,
+          "hint": "关闭后，模型只可执行点击与导航，不可输入文字。"
+        },
+        {
+          "key": "direction",
+          "label": "滑动方向",
+          "kind": "select",
+          "when": { "key": "operation_mode", "values": ["swipe"] },
+          "options": [
+            { "value": "up", "label": "向上" },
+            { "value": "down", "label": "向下" },
+            { "value": "left", "label": "向左" },
+            { "value": "right", "label": "向右" }
+          ],
+          "initial": "down"
+        },
+        { "key": "start_x", "label": "起点 X", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
+        { "key": "start_y", "label": "起点 Y", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
+        { "key": "end_x", "label": "终点 X", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
+        { "key": "end_y", "label": "终点 Y", "kind": "number", "advanced": true, "min": 0, "when": { "key": "operation_mode", "values": ["swipe"] } },
+        { "key": "duration_ms", "label": "滑动时长（毫秒）", "kind": "number", "min": 80, "max": 5000, "initial": 550, "when": { "key": "operation_mode", "values": ["swipe"] } },
+        { "key": "seconds", "label": "等待秒数", "kind": "number", "min": 0, "max": 600, "initial": 1, "when": { "key": "operation_mode", "values": ["wait"] } },
         {
           "key": "target_text",
           "label": "入口文字",
@@ -438,7 +516,7 @@
           "advanced": true,
           "when": {
             "key": "action",
-            "values": [""]
+            "values": ["", "gui_operation"]
           },
           "hint": "可为执行器补充目标页上的文字线索。"
         },
@@ -503,7 +581,7 @@
           "initial": "stop",
           "when": {
             "key": "action",
-            "values": [""]
+            "values": ["", "gui_operation"]
           }
         },
         {
@@ -733,6 +811,7 @@
           "hint": "连接设备桥并启动应用时使用。"
         },
         { "ref": "collection" },
+        { "ref": "collectionDirection" },
         {
           "key": "target_text",
           "label": "入口文字",
@@ -957,16 +1036,12 @@
             { "value": "collection_navigate", "label": "进入采集页面" },
             { "value": "collection_read_pages", "label": "读取页面文字" },
             { "value": "collection_model_read", "label": "模型读屏" },
-            { "value": "collection_preview", "label": "预览并保存" },
-            { "value": "weibo_open_board", "label": "打开微博榜单" },
-            { "value": "weibo_select_hot", "label": "切换热搜标签" },
-            { "value": "weibo_read_hot", "label": "读取热搜" },
-            { "value": "weibo_preview", "label": "预览热搜" },
-            { "value": "xhs_public_notes", "label": "采集小红书公开笔记" }
+            { "value": "collection_preview", "label": "保存采集" }
           ],
           "initial": "collection_open_app"
         },
         { "ref": "collection" },
+        { "ref": "collectionDirection" },
         {
           "key": "target_text",
           "label": "入口文字",

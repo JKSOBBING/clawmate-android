@@ -191,6 +191,7 @@ struct Index {
     this.taskMemorySync?.cancel();
     Bridge.createBridge('ClawMatePlatform').unRegisterMethod('floatingArchiveChanged').catch(() => {});
     Bridge.createBridge('ClawMatePlatform').unRegisterMethod('floatingNoteHomeArrived').catch(() => {});
+    Bridge.createBridge('ClawMatePlatform').unRegisterMethod('taskAppsChanged').catch(() => {});
     this.wirelessTicket = '';
     this.stopWechat();
     this.importGeneration++;
@@ -234,6 +235,10 @@ struct Index {
     WorkflowSwipeConfig.initialize(await migration.callMethod('workflowDisplayProfiles') as string);
     CollectionReminderService.initialize(context);
     await migration.registerMethod({ name: 'floatingArchiveChanged', method: (): boolean => { this.refreshFloatingArchive(); return true; } });
+    await migration.registerMethod({ name: 'taskAppsChanged', method: (): boolean => {
+      AppStorage.setOrCreate('taskAppsRevision', (AppStorage.get<number>('taskAppsRevision') ?? 0) + 1);
+      return true;
+    } }).catch(() => {});
     await migration.registerMethod({ name: 'floatingNoteHomeArrived', method: (): boolean => {
       this.openFloatingHome().catch(() => { showToastSafely('暂时无法打开首页'); }); return true;
     } });

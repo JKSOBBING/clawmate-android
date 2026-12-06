@@ -4,11 +4,13 @@ plugins {
 }
 
 def experience = providers.gradleProperty('clawmateExperience').map { it.toBoolean() }.getOrElse(false)
-// Increment this number for each published experience beta. The first public sequence follows versionCode 9.
+// The public beta.3 APK at code 29 predates the refactored build.
 def betaSequence = providers.gradleProperty('clawmateExperienceBetaSequence').map { it.toInteger() }.getOrElse(3)
 def experienceVersionCode = providers.gradleProperty('clawmateExperienceVersionCode')
-        .map { it.toInteger() }.getOrElse(9 + betaSequence)
-def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl').getOrElse('').trim()
+        .map { it.toInteger() }.getOrElse(27 + betaSequence)
+def defaultExperienceUpdateUrl = 'https://raw.gitcode.com/januskairos/clawmate-android/raw/main/update.json'
+def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl')
+        .getOrElse(experience ? defaultExperienceUpdateUrl : '').trim()
 if (updateUrl) {
     def endpoint = new URI(updateUrl)
     if (endpoint.scheme != 'https' || !endpoint.host || endpoint.userInfo != null ||

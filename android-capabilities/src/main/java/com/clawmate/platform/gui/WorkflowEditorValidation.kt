@@ -6,10 +6,33 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 
 /** Validates the saved graph in the editor, before a device or model session exists. */
 fun workflowValidateEditor(raw: String): String = WorkflowEditValidator.error(raw) { document, step ->
+    if (step["action"] == JsonPrimitive("collection_read_pages")) {
+        try {
+            CollectionFields.parse(step["collection_fields"])
+        } catch (invalid: IllegalArgumentException) {
+            return@error invalid.message ?: "结构化字段无效"
+        }
+        val limit = step["item_limit"]
+        if (limit != null && (limit as? JsonPrimitive)?.intOrNull?.let { it in 0..80 } != true) {
+            return@error "采集条数上限须为 0 至 80"
+        }
+    }
     if (step["type"] != JsonPrimitive("gui_task")) return@error null
+    if (step["action"] == JsonPrimitive("gui_operation")) {
+        val mode = step["operation_mode"]
+        if (mode != null && mode !in setOf(JsonPrimitive("model"), JsonPrimitive("swipe"), JsonPrimitive("wait"))) {
+            return@error "不支持的操作界面模式"
+        }
+        val allowText = step["allow_text_input"]
+        if (allowText != null && (allowText as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == null) {
+            return@error "允许输入文字须为布尔值"
+        }
+    }
     val context = document["context"] as? JsonObject ?: JsonObject(emptyMap())
     for (key in listOf("arrival", "search_result")) {
         val rule = step[key] ?: continue

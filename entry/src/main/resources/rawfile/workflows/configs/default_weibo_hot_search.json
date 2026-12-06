@@ -1,49 +1,73 @@
 {
   "metadata": {
-    "name": "basic-gui-task",
-    "description": "查看微博热搜中排名第一的新闻。"
-  },
-  "defaults": {
-    "device": "Harmony",
-    "use_qwen3": true,
-    "use_e2e": true,
-    "use_experience": false,
-    "accept_planner_changes": false
+    "name": "android-weibo-hot-search",
+    "description": "读取微博热搜"
   },
   "steps": [
     {
       "id": 1,
       "type": "gui_task",
-      "task_description": "打开微博",
+      "action": "collection_open_app",
+      "package_name": "com.sina.weibo",
+      "ready_text": "微博实时热搜主榜",
       "on_error": "stop"
     },
     {
       "id": 2,
       "type": "gui_task",
-      "task_description": "点击App底部的发现图标，再点击“更多热搜”的文字按钮。",
+      "action": "gui_operation",
+      "task_description": "如果已看到微博实时热搜主榜的数字名次和标题，直接结束。否则点击底部「发现」，打开「更多热搜」，进入「热搜」标签，核实显示带数字名次和标题的主榜。",
+      "ready_text": "微博实时热搜主榜",
       "on_error": "stop"
     },
     {
       "id": 3,
-      "type": "gui_task",
-      "task_description": "查看第一条微博热搜，注意不是置顶的那条微博热搜，而是左侧数字是1的那条微博热搜",
+      "type": "android_accessibility",
+      "action": "collection_read_pages",
+      "task_description": "读取微博实时热搜主榜中带数字名次的标题和可见热度，排除置顶且没有数字名次的条目。热度缺失时留空。",
+      "page_limit": 10,
+      "direction": "down",
+      "item_limit": 0,
+      "collection_fields": {
+        "rank": { "type": "integer" },
+        "title": { "type": "string" },
+        "heat": { "type": "string" }
+      },
       "on_error": "stop"
     },
     {
-      "id": 4,
-      "type": "gui_action",
-      "action": "screenshot",
-      "file_name": "vlm_input.jpg"
-    },
-    {
       "id": 5,
-      "type": "tool",
-      "tool_name": "vlm_qa",
-      "inputs": {
-        "mode": "summary",
-        "image": "${steps.4.output.image_b64}",
-        "question": "帮我总结当前界面上新闻的内容。"
-      }
-    }
+      "type": "if",
+      "condition": { "left": "${steps.3.output.first_ranked_title}", "operator": "!=", "right": "" },
+      "then_steps": [
+        {
+          "id": 1,
+          "type": "gui_task",
+          "action": "gui_operation",
+          "task_description": "在微博实时热搜主榜上找数字名次为 1、标题完全为「${steps.3.output.first_ranked_title}」的条目。需要时先返回榜首。只打开这个条目，核实标题和公开正文已经可见。",
+          "on_error": "stop"
+        },
+        { "id": 2, "type": "gui_action", "action": "screenshot", "file_name": "weibo_rank1.jpg", "on_error": "stop" },
+        {
+          "id": 6,
+          "type": "tool",
+          "tool_name": "vlm_qa",
+          "inputs": {
+            "mode": "summary",
+            "image": "${steps.2.output.image_b64}",
+            "question": "仅从当前截图核对新闻主题，逐字填写可见主题标题和公开正文。只在页面可以确认属于本次微博热搜榜第 1 名「${steps.3.output.first_ranked_title}」时填写 topic_title 和 summary，无法核实时两个字段留空。不要补写截图中看不到的内容。",
+            "blocking": true,
+            "json_schema": {
+              "topic_title": { "type": "string" },
+              "summary": { "type": "string" }
+            }
+          },
+          "on_error": "stop"
+        }
+      ],
+      "else_steps": [],
+      "on_error": "continue"
+    },
+    { "id": 4, "type": "android_accessibility", "action": "collection_preview", "on_error": "stop" }
   ]
 }

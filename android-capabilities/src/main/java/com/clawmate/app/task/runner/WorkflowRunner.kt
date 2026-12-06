@@ -77,6 +77,7 @@ fun interface WorkflowGuiTask {
     fun isStandaloneLaunch(goal: String): Boolean = false
     suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean = false
     suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome
+    fun handlesAction(action: String): Boolean = action in setOf("screenshot", "swipe", "swipe_with_coords")
     suspend fun action(step: WorkflowStep): StepOutcome = StepOutcome.Unsupported("当前 GUI 端口未实现独立动作")
 }
 
@@ -208,7 +209,9 @@ class WorkflowRunnerImpl(
                 scope = this, context = definition.context,
                 purpose = definition.metadata?.description.orEmpty().trim().take(300),
                 defaults = definition.defaults.toJson(),
-                openingStep = definition.steps.firstOrNull()?.takeIf { it.id == "1" && it.type == "gui_task" },
+                openingStep = definition.steps.firstOrNull()?.takeIf {
+                    it.id == "1" && it.type == "gui_task" && it.action != "gui_operation"
+                },
                 hasFollowingGui = definition.steps.drop(1).any(::containsGuiTask),
             )
             executeSteps(session, definition.steps, deadline)
@@ -343,6 +346,10 @@ class WorkflowRunnerImpl(
                 if (value is JsonPrimitive && value.isString) JsonPrimitive(WorkflowVariableResolver.resolve(value.content) { session.lookup(it) }) else value
             }.toMutableMap()
             session.context["contact_name"]?.let { raw["contact_name"] = it }
+            raw.remove("_verified_collection_summary")
+            if (step.action == "collection_preview") collectionSummary(session)?.let {
+                raw["_verified_collection_summary"] = it
+            }
             val result = guiTask?.action(step.copy(raw = JsonObject(raw))) ?: StepOutcome.Unsupported("此采集需要虚拟屏")
             if (result is StepOutcome.Success) {
                 stringOf(result.output["saved_summary"])?.takeIf { it.isNotBlank() }?.let { replaceSummary(session, it) }
@@ -350,7 +357,8 @@ class WorkflowRunnerImpl(
             return result
         }
         return when (step.type) {
-            "gui_task" -> executeGuiTask(session, step, deadlineNanos)
+            "gui_task" -> if (step.action == "gui_operation") executeOperation(session, step, deadlineNanos)
+                else executeGuiTask(session, step, deadlineNanos)
             "gui_action" -> executeGuiAction(session, step, deadlineNanos)
             "tool" -> executeTool(session, step, deadlineNanos)
             "loop" -> executeLoop(session, step, deadlineNanos)
@@ -358,6 +366,30 @@ class WorkflowRunnerImpl(
             else -> StepOutcome.Unsupported("unknown step type '${step.type}' cannot be executed by this bounded runner.")
         }
     }
+
+    private fun collectionSummary(session: Session): JsonObject? {
+        for (result in session.results.asReversed()) {
+            val output = result.output ?: continue
+            if (stringOf(output["action"]) in setOf("collection_read_pages", "collection_model_read", "collection_preview")) return null
+            if (result.type != "tool" || result.status != RunStatus.SUCCESS ||
+                output["tool_name"] != JsonPrimitive("vlm_qa")) continue
+            val fields = output["structured_output"] as? JsonObject ?: continue
+            if (!stringOf(fields["topic_title"]).isNullOrBlank() && !stringOf(fields["summary"]).isNullOrBlank()) return fields
+        }
+        return null
+    }
+
+    private suspend fun executeOperation(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome =
+        when (stringOf(step.raw["operation_mode"]).orEmpty()) {
+            "", "model" -> executeGuiTask(session, step, deadlineNanos)
+            "swipe" -> executeGuiAction(session, step.copy(type = "gui_action", action = "swipe"), deadlineNanos)
+            "wait" -> {
+                val seconds = step.seconds ?: 1L
+                require(seconds in 0..600) { "等待时长须为 0 至 600 秒" }
+                executeGuiAction(session, step.copy(type = "gui_action", action = "sleep", seconds = seconds), deadlineNanos)
+            }
+            else -> StepOutcome.Failure("不支持的操作界面模式")
+        }
 
     private fun containsGuiTask(step: WorkflowStep): Boolean =
         step.type == "gui_task" || (step.steps + step.thenSteps + step.elseSteps).any(::containsGuiTask)
@@ -377,9 +409,15 @@ class WorkflowRunnerImpl(
                 session.lookup(expression)
             }) else value
         }
-        val resolved = if (verification.isEmpty()) step else step.copy(raw = JsonObject(step.raw + verification.mapValues {
+        val resolvedRules = verification.mapValues {
             resolveRule(it.value)
-        }))
+        }.toMutableMap()
+        step.raw["ready_text"]?.let { ready ->
+            val resolvedReady = resolveRule(ready)
+            if (stringOf(resolvedReady)?.contains("\${") == true) return StepOutcome.Failure("GUI 到达标志含未解析变量")
+            resolvedRules["ready_text"] = resolvedReady
+        }
+        val resolved = if (resolvedRules.isEmpty()) step else step.copy(raw = JsonObject(step.raw + resolvedRules))
         val openOnly = verification.isEmpty() && step === session.openingStep && (session.hasFollowingGui ||
             boolOf(step.raw["extract_result"]) != true && port.isStandaloneLaunch(goal))
         val captureDay = runDateProvider()
@@ -433,8 +471,8 @@ class WorkflowRunnerImpl(
 
     private suspend fun executeGuiAction(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
         val action = step.action ?: return StepOutcome.Unsupported("gui_action without an action field.")
-        return when (action) {
-            "sleep" -> {
+        return when {
+            action == "sleep" -> {
                 val millis = (step.seconds ?: 1L).coerceAtLeast(0L) * 1000L
                 val previous = session.results.lastOrNull()?.takeIf { it.status == RunStatus.SUCCESS && it.type == "gui_action" }
                 val remaining = (deadlineNanos - nowNanos()) / 1_000_000L
@@ -442,7 +480,7 @@ class WorkflowRunnerImpl(
                 if (awaitDeadlineSleep(if (handled) 0L else millis, deadlineNanos)) StepOutcome.Success(JsonObject(emptyMap()))
                 else { session.limitExceeded = true; StepOutcome.Failure("等待步骤超出工作流时限") }
             }
-            "screenshot", "swipe", "swipe_with_coords" -> if (guiTask == null) executeConfiguredGui(step, action) else {
+            guiTask?.handlesAction(action) == true -> {
                 val resolved = step.raw.mapValues { (_, value) ->
                     if (value is JsonPrimitive && value.isString) JsonPrimitive(WorkflowVariableResolver.resolve(value.content) { session.lookup(it) })
                     else value

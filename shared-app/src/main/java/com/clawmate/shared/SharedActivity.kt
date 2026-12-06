@@ -21,26 +21,6 @@ import com.clawmate.platform.reminder.CollectionReminderEngine
 
 class SharedActivity : StageActivity() {
     private val appUpdates by lazy { AndroidAppUpdates(this) }
-    private var accessTicket = ""
-    private var accessReturnedAt = 0L
-
-    internal fun openTaskAccessibility(): String {
-        val ticket = UUID.randomUUID().toString()
-        startActivityForResult(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS), 7247)
-        accessTicket = ticket
-        accessReturnedAt = 0L
-        return ticket
-    }
-
-    internal fun takeTaskAccessibilityResult(ticket: String): String {
-        if (ticket.isEmpty() || ticket != accessTicket) return "missing"
-        if (accessReturnedAt == 0L || !reminderWindowReady() || !hasWindowFocus()) return "waiting"
-        if (com.clawmate.platform.gui.GuiControlService.connected == null &&
-            android.os.SystemClock.elapsedRealtime() - accessReturnedAt < 1500) return "waiting"
-        accessTicket = ""
-        return if (com.clawmate.platform.gui.GuiControlService.connected != null) "ready" else "cancelled"
-    }
-
     private var wirelessTicket = ""
     private var wirelessReturn = ""
 
@@ -149,6 +129,7 @@ class SharedActivity : StageActivity() {
         super.onResume(); resumedForReminder = true
         appUpdates.resume()
         platform.memorySync.resume()
+        platform.notifyTaskAppsChanged()
         notifyFloatingHome()
         if (reminderRequest().isNotEmpty()) platform.callMethod("collectionReminderArrived")
     }
@@ -216,7 +197,6 @@ class SharedActivity : StageActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (appUpdates.onActivityResult(requestCode)) return
-        if (requestCode == 7247) { accessReturnedAt = android.os.SystemClock.elapsedRealtime(); return }
         if (requestCode == 7236) {
             wirelessReturn = if (resultCode == Activity.RESULT_OK && wirelessTicket.isNotEmpty() &&
                 data?.getStringExtra(com.clawmate.platform.display.WirelessPairingActivity.EXTRA_TICKET) == wirelessTicket)
@@ -260,6 +240,7 @@ class SharedActivity : StageActivity() {
         platform = PlatformBridge(this)
         setInstanceName("com.clawmate.shared:entry:EntryAbility:")
         super.onCreate(state)
+        platform.registerTaskAppReceiver()
         acceptReminder(intent); acceptJAccountLink(intent)
         updateSystemBars()
     }

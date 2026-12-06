@@ -5,21 +5,42 @@
   },
   "steps": [
     {
-      "id": 1,
+      "id": 2,
       "type": "gui_task",
-      "task_description": "打开小红书",
+      "action": "collection_open_app",
+      "package_name": "com.xingin.xhs",
       "on_error": "stop"
     },
     {
-      "id": 2,
+      "id": 5,
       "type": "gui_task",
-      "task_description": "搜索「${context.keyword}」的公开笔记，选择「${context.category}」分类。${context.prompt}",
+      "action": "gui_operation",
+      "name": "打开搜索栏",
+      "allow_text_input": false,
+      "task_description": "找到并点击顶部可见的搜索框或放大镜，进入小红书可输入文字的搜索页。如果已经在搜索页，直接核实输入框。只打开搜索栏，不输入文字，不点搜索建议或笔记。",
+      "ready_text": "小红书搜索页已打开，顶部有可编辑的搜索输入框，能看到搜索、取消、搜索建议或键盘中的至少一项",
       "on_error": "stop"
-    }
+    },
+    {
+      "id": 3,
+      "type": "gui_task",
+      "action": "gui_operation",
+      "name": "输入关键词并搜索",
+      "task_description": "在已打开的搜索页，用 click_input 将顶部搜索输入框替换为完整关键词「上海城市漫步」。核对输入框文字完全一致后，点击旁边可见的搜索按钮提交，不点联想词或推荐内容。结果出现后核对搜索栏仍显示该关键词，并选择「全部」分类。只有配置为全部时，才将界面上的综合视为全部。只有看到对应的公开笔记搜索结果后才结束。",
+      "ready_text": "关键词「上海城市漫步」的小红书公开笔记搜索结果：顶部显示相同关键词，下方显示结果分类和公开笔记卡片，或界面明确提示无结果。编辑搜索、推荐词和搜索历史均不算到达。",
+      "on_error": "stop"
+    },
+    {
+      "id": 4,
+      "type": "android_accessibility",
+      "action": "collection_read_pages",
+      "task_description": "采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。",
+      "page_limit": 2,
+      "direction": "down",
+      "item_limit": 15,
+      "on_error": "stop"
+    },
+    { "id": 1, "type": "android_accessibility", "action": "collection_preview", "on_error": "stop" }
   ],
-  "context": {
-    "keyword": "上海城市漫步",
-    "category": "全部",
-    "prompt": "采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。"
-  }
+  "context": {}
 }

@@ -18,4 +18,5 @@ interface IDisplayHost {
     boolean typeAsciiVerified(int displayId, String activity, String value);
     boolean pressKeyVerified(int displayId, String activity, int keyCode);
     boolean selectEditorTextVerified(int displayId, String activity);
+    boolean seekListBoundaryVerified(int displayId, String activity, boolean last);
 }

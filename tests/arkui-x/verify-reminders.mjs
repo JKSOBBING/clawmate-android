@@ -128,6 +128,7 @@ await check('notification dispatch includes a real user confirmation before batc
 await check('a successful echo-only workflow never advances the successful collection timestamp', async () => {
   let marks = 0; const files = new Map();
   const { AndroidWorkflow } = module(read('entry/src/main/ets/platform/AndroidWorkflow.ets'), 'AndroidWorkflow', {
+    ...module(read('entry/src/main/ets/platform/TaskServices.ets'), 'isAndroidScreenStep'),
     CollectionReminderService: { recordSuccessfulCollection: async () => { marks++; } },
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => '{}', runsDir: () => '/fixture/runs' },
     DataManagerFacade: class { paths = { dailyLogRoot: '/fixture/daily' }; storage = { ensureDir() {}, writeJsonAtomic: (path, value) => files.set(path, value) }; ensureReady() {} },

@@ -3,7 +3,9 @@ import fs from '@ohos.file.fs';
 import resourceManager from '@ohos.resourceManager';
 import { DataManagerStorage } from '../datamanager/DataManagerStorage';
 import { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';
+import { migrateCollectionWorkflow } from '../platform/CollectionWorkflowMigration';
 import { AppLogger } from './AppLogger';
+import { workflowSceneConfigs, WorkflowSceneConfig } from './WorkflowSceneConfig';
 import { parseJsonCompat, stringifyJsonCompat } from './JsonCompat';
 import { decodeUtf8Compat, encodeUtf8Compat } from './TextEncodingCompat';
 import {
@@ -658,7 +660,7 @@ export class WorkflowStorage {
       task.configFileName.length === 0;
     try {
       let currentJson = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
-      let rawJson = WorkflowStorage.migrateBundledWorkflow(task.id, currentJson) || currentJson;
+      let rawJson = currentJson;
       let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
       rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow);
       let title = usesIndex ? task.title : WorkflowStorage.titleForWorkflow(workflow);
@@ -687,6 +689,10 @@ export class WorkflowStorage {
   }
 
   static readTaskWorkflowJson(filesDir: string, task: WorkflowTask): string {
+    return WorkflowStorage.normalizeCollectionGraph(task.id, WorkflowStorage.readStoredTaskWorkflowJson(filesDir, task));
+  }
+
+  private static readStoredTaskWorkflowJson(filesDir: string, task: WorkflowTask): string {
     if (WorkflowStorage.isCodeDefinedDefaultTaskId(task.id) && task.isUserModified !== true) {
       return task.workflowJson;
     }
@@ -1102,6 +1108,49 @@ export class WorkflowStorage {
     return stringifyJsonCompat(workflow as Object, 2);
   }
 
+  static renameTask(filesDir: string, taskId: string, title: string): WorkflowTask[] {
+    return WorkflowStorage.updateTaskInfo(filesDir, taskId, title);
+  }
+
+  static updateTaskInfo(filesDir: string, taskId: string, title: string, sceneId: number = -1): WorkflowTask[] {
+    const name = title.trim();
+    if (name.length === 0) { throw new Error('请输入任务名称'); }
+    const tasks = WorkflowStorage.loadTasks(filesDir);
+    const task = tasks.find((candidate: WorkflowTask): boolean => candidate.id === taskId);
+    if (!task) { throw new Error('任务已不存在'); }
+    const titleChanged = task.title !== name;
+    const sceneChanged = sceneId !== -1 && task.sceneId !== sceneId;
+    if (!titleChanged && !sceneChanged) { return tasks; }
+    if (sceneChanged && !workflowSceneConfigs().some((scene: WorkflowSceneConfig): boolean => scene.sceneId === sceneId)) {
+      throw new Error('请选择有效的任务分类');
+    }
+
+    const previousJson = titleChanged ? WorkflowStorage.readTaskWorkflowJson(filesDir, task) : '';
+    if (titleChanged) {
+      task.workflowJson = WorkflowStorage.workflowJsonWithDescription(previousJson, name);
+      task.title = name;
+    }
+    if (sceneChanged) {
+      task.sceneId = sceneId;
+      task.icon = WorkflowStorage.iconForScene(sceneId);
+      task.iconColor = WorkflowStorage.colorForScene(sceneId);
+    }
+    const prepared = titleChanged ? WorkflowStorage.prepareTaskForUpsert(filesDir, task) : task;
+    const nextTasks = WorkflowStorage.replaceTaskInList(tasks, prepared);
+    if (titleChanged) { WorkflowStorage.writeConfig(filesDir, prepared); }
+    try {
+      WorkflowStorage.writeTaskIndex(filesDir, nextTasks);
+    } catch (error) {
+      if (titleChanged) {
+        prepared.workflowJson = previousJson;
+        try { WorkflowStorage.writeConfig(filesDir, prepared); }
+        catch (restoreError) { AppLogger.errorCause('WorkflowStorage', 'Task info rollback failed', restoreError as Error); }
+      }
+      throw error as Error;
+    }
+    return nextTasks;
+  }
+
   static duplicateTask(filesDir: string, taskId: string): WorkflowTask {
     let tasks = WorkflowStorage.loadTasks(filesDir);
     let sourceTask: WorkflowTask | null = null;
@@ -1133,6 +1182,7 @@ export class WorkflowStorage {
   }
 
   static createTaskFromJson(filesDir: string, sceneId: number, rawJson: string, existingId?: string, prepareSwipes: boolean = true): WorkflowTask {
+    rawJson = WorkflowStorage.normalizeCollectionGraph(existingId || '', rawJson);
     let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
     if (prepareSwipes) { rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow); }
     let title = WorkflowStorage.titleForWorkflow(workflow);
@@ -1331,6 +1381,38 @@ export class WorkflowStorage {
       }
       return stringifyJsonCompat(stored as Object, 2);
     } catch (error) { return ''; }
+  }
+
+  private static normalizeCollectionGraph(taskId: string, raw: string): string {
+    const legacy = WorkflowStorage.migrateBundledWorkflow(taskId, raw) || raw;
+    const weibo = DEFAULT_WORKFLOW_JSON_CACHE['default_weibo_hot_search'] || '';
+    const xhs = DEFAULT_WORKFLOW_JSON_CACHE['default_xhs_public_notes'] || '';
+    const upgraded = migrateCollectionWorkflow(legacy, weibo, xhs);
+    const stock = DEFAULT_WORKFLOW_JSON_CACHE[taskId];
+    if (!stock || taskId === 'default_xhs_public_notes' || !upgraded.includes('"gui_task"')) { return upgraded; }
+    try {
+      const saved = WorkflowStorage.validateWorkflowJson(upgraded, false);
+      if (saved.steps[0]?.action === 'collection_open_app') { return upgraded; }
+      const previous = WorkflowStorage.validateWorkflowJson(
+        migrateCollectionWorkflow(WorkflowStorage.androidWorkflowFallback(taskId), weibo, xhs), false);
+      const steps = parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(saved.steps));
+      const oldSteps = parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(previous.steps));
+      const pageCount = taskId === 'default_weixin_chat' && steps[2]?.type === 'loop' ? steps[2].times : undefined;
+      if (typeof pageCount === 'number' && Number.isInteger(pageCount) && pageCount > 0 && oldSteps[2]?.type === 'loop') {
+        steps[2].times = oldSteps[2].times;
+      }
+      if (WorkflowStorage.sameJsonValue(steps as Object, oldSteps as Object)) {
+        const before = WorkflowStorage.validateWorkflowJson(legacy, false);
+        if (taskId.startsWith('default_weixin_') &&
+          WorkflowSwipeConfig.hasEditedChatSwipe(before.steps[2]?.steps?.[2]?.then_steps?.[0])) { return upgraded; }
+        saved.steps = WorkflowStorage.validateWorkflowJson(stock, false).steps;
+        if (typeof pageCount === 'number' && Number.isInteger(pageCount) && pageCount > 0) {
+          saved.steps[1].times = pageCount;
+        }
+        return stringifyJsonCompat(saved as Object, 2);
+      }
+    } catch (error) { }
+    return upgraded;
   }
 
   private static addBundledVerificationRules(taskId: string, raw: string): string {
@@ -1532,9 +1614,13 @@ export class WorkflowStorage {
 
   static defaultWeiboWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weibo_hot_search'); }
 
-  static defaultWeixinWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weixin_chat'); }
+  static defaultWeixinWorkflow(): string {
+    return DEFAULT_WORKFLOW_JSON_CACHE['default_weixin_chat'] || WorkflowStorage.androidWorkflowFallback('default_weixin_chat');
+  }
 
-  static defaultWeixinTodayWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_weixin_today_chat'); }
+  static defaultWeixinTodayWorkflow(): string {
+    return DEFAULT_WORKFLOW_JSON_CACHE['default_weixin_today_chat'] || WorkflowStorage.androidWorkflowFallback('default_weixin_today_chat');
+  }
 
   static defaultXiaohongshuWorkflow(): string { return WorkflowStorage.androidWorkflowFallback('default_xiaohongshu_history'); }
 

@@ -45,7 +45,10 @@ export interface WorkflowStep {
   accept_planner_changes?: boolean;
   decider_protocol?: string;
   action?: string;
+  operation_mode?: string;
+  allow_text_input?: boolean;
   item_limit?: number;
+  collection_fields?: WorkflowJsonMap;
   page_limit?: number;
   route?: string[];
   target_id?: string;

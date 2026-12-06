@@ -69,6 +69,7 @@ internal class AdbWorkflowScreenPort(
     private val target: String,
     private val collectingImages: () -> Boolean = { false },
     private val observeImage: (ByteArray?) -> Unit = {},
+    private val useLocalTextEvidence: Boolean = true,
 ) : CollectionScreenPort {
     private val agent = requireNotNull(display.agentDisplay) { "后台屏未连接画面输出" }
     private val keyguard = activity.getSystemService(KeyguardManager::class.java)
@@ -234,10 +235,13 @@ internal class AdbWorkflowScreenPort(
             val captureResult = includePng && collectingImages()
             val jpeg = if (captureResult) encodeBitmap(image, Bitmap.CompressFormat.JPEG) else null
             currentCoroutineContext().ensureActive()
-            val crop = Rect(0, 0, image.width, image.height)
-            val rows = recognize(prepareOcr(image, crop, darkInk = false, magnify = false), crop, view)
+            val rows = if (useLocalTextEvidence) {
+                val crop = Rect(0, 0, image.width, image.height)
+                recognize(prepareOcr(image, crop, darkInk = false, magnify = false), crop, view)
+            } else emptyList()
             if (workflowViewport() != view) throw WorkflowObservationFailure("window_changed")
             val ocrIssue = when {
+                !useLocalTextEvidence -> null
                 rows == null -> "ocr_unavailable"
                 rows.isEmpty() -> "ocr_empty"
                 else -> null
@@ -514,6 +518,13 @@ internal class AdbWorkflowScreenPort(
         return if (down) touch(view, x to low, x to high, 450) else touch(view, x to high, x to low, 450)
     }
 
+    override suspend fun positionCollection(last: Boolean) {
+        val view = awaitViewport() ?: return
+        if (dispatch(view, advancesFrame = false) { display.seekListBoundaryVerified(it, last) } is ActionResult.Ok) {
+            waitStable(700)
+        }
+    }
+
     private suspend fun dispatch(view: Viewport, advancesFrame: Boolean = true, command: (String) -> Boolean): ActionResult {
         // Each verified host command checks the full window token (including bounds) immediately before input.
         if (!displayUsable() || agent.width != view.displayWidth || agent.height != view.displayHeight)
@@ -559,7 +570,7 @@ internal class AdbWorkflowScreenPort(
         val selected = dispatch(view) { display.selectEditorTextVerified(it) }
         if (selected !is ActionResult.Ok) return selected
         val typed = if (fitsDisplayText(text)) dispatch(view) { display.typeAsciiVerified(it, text) } else paste(view, text)
-        if (typed !is ActionResult.Ok) return typed
+        if (typed !is ActionResult.Ok || !useLocalTextEvidence) return typed
 
         val copied = clipboardReadback(view, text)
         inputReadback("clipboard", copied)
@@ -634,6 +645,7 @@ internal class AdbWorkflowScreenPort(
         val clipboard = activity.getSystemService(ClipboardManager::class.java)
             ?: return@withContext ActionResult.Failed("clipboard_unavailable")
         val previous = clipboard.primaryClip
+        if (clipboard.hasPrimaryClip() && previous == null) return@withContext ActionResult.Failed("clipboard_unavailable")
         val label = "ClawMate-" + UUID.randomUUID()
         val clip = ClipData.newPlainText(label, value).apply {
             if (Build.VERSION.SDK_INT >= 33) description.extras = PersistableBundle().apply {

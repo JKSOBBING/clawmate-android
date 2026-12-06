@@ -130,6 +130,17 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
         )
         private val wechatTodaySeparator = Regex("""^(?:今天)?(?:凌晨|早上|上午|中午|下午|晚上)?(?:[01]?\d|2[0-3])[:：][0-5]\d$""")
         val actions = setOf("collection_open_app", "collection_navigate", "collection_read_pages", "collection_model_read", "collection_preview")
+
+        internal fun readPageLimit(action: String?, value: String, target: String, visual: Boolean): Int {
+            val limit = value.ifEmpty { "1" }.toIntOrNull()
+            val maxPages = when {
+                action == GuiCollectionWorkflow.READ -> WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT
+                !visual && target == AccountCollectionPage.ELE.pkg -> 7
+                else -> GUI_COLLECTION_PAGE_LIMIT
+            }
+            require(limit != null && limit in 1..maxPages) { "采集页数须为 1 至 $maxPages" }
+            return limit
+        }
     }
 
     private fun WorkflowStep.field(key: String) = (raw[key] as? JsonPrimitive)?.content.orEmpty().trim()
@@ -394,9 +405,7 @@ internal class VirtualWorkflowCollection(private val activity: Activity, private
     }
 
     private suspend fun collect(step: WorkflowStep, port: ScreenPort, target: String, label: String, visual: Boolean): GuiCollection {
-        val limit = step.field("page_limit").ifEmpty { "1" }.toIntOrNull()
-        val maxPages = if (!visual && target == AccountCollectionPage.ELE.pkg) 7 else GUI_COLLECTION_PAGE_LIMIT
-        require(limit != null && limit in 1..maxPages) { "采集页数须为 1 至 $maxPages" }
+        val limit = readPageLimit(step.action, step.field("page_limit"), target, visual)
         val direction = step.field("direction")
         require(direction in setOf("", "up", "down")) { "翻页方向无效" }
         val prompt = step.field("task_description")
