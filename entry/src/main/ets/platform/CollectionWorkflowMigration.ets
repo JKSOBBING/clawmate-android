@@ -25,16 +25,20 @@ interface XhsSearchTerms {
   category: string;
 }
 
+const FORMER_WEIBO_OPEN_MARKER: string = '微博实时热搜主榜';
+
 /** Upgrade known collection nodes in their own scope, keeping existing references and edits. */
 export function migrateCollectionWorkflow(raw: string, weiboRaw: string, xhsRaw: string): string {
+  const usesWeibo = raw.includes('"weibo_') ||
+    (raw.includes('"com.sina.weibo"') && raw.includes(FORMER_WEIBO_OPEN_MARKER));
   if (!raw.includes('"android_accessibility"') && !raw.includes('"gui_action"') &&
     !raw.includes('"collection_model_read"') && !raw.includes('"collection_navigate"') &&
-    !raw.includes('"weibo_') && !raw.includes('"xhs_public_notes"') &&
+    !usesWeibo && !raw.includes('"xhs_public_notes"') &&
     !raw.includes('搜索「${context.keyword}」的公开笔记')) { return raw; }
   try {
     const workflow = JSON.parse(raw) as WorkflowDefinition;
     if (!Array.isArray(workflow.steps)) { return raw; }
-    const weibo = raw.includes('"weibo_') && weiboRaw ? JSON.parse(weiboRaw) as WorkflowDefinition : undefined;
+    const weibo = usesWeibo && weiboRaw ? JSON.parse(weiboRaw) as WorkflowDefinition : undefined;
     const previousPublicNotes = raw.includes('搜索「${context.keyword}」的公开笔记');
     const xhs = xhsRaw && (previousPublicNotes || raw.includes('"xhs_public_notes"') || raw.includes('"com.xingin.xhs"')) ?
       JSON.parse(xhsRaw) as WorkflowDefinition : undefined;
@@ -90,6 +94,15 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
     for (const branch of [step.steps, step.then_steps, step.else_steps]) {
       if (branch) { changed = migrateSteps(branch, wechat, weibo, xhs) || changed; }
     }
+    if (step.action === 'collection_open_app' && step.package_name === 'com.sina.weibo' &&
+      step.ready_text === FORMER_WEIBO_OPEN_MARKER && !step.task_description && !step.route?.length) {
+      const next = steps.slice(index + 1).find((candidate: WorkflowStep): boolean =>
+        candidate.operation_mode !== 'wait' && !(candidate.type === 'gui_action' && candidate.action === 'sleep'));
+      if (next?.action === 'gui_operation' && next.ready_text === FORMER_WEIBO_OPEN_MARKER) {
+        step.ready_text = undefined;
+        changed = true;
+      }
+    }
     if (step.type === 'android_accessibility' && step.action === 'collection_open_app') {
       step.type = 'gui_task';
     } else if (step.type === 'gui_action' &&
@@ -127,7 +140,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       step.type = 'gui_task';
       step.action = 'collection_open_app';
       step.package_name = step.package_name || weibo.steps[0].package_name;
-      step.ready_text = step.ready_text || weibo.steps[0].ready_text;
+      if (step.ready_text === FORMER_WEIBO_OPEN_MARKER) { step.ready_text = undefined; }
       boardRead = undefined;
     } else if (weibo && step.action === 'weibo_select_hot') {
       const stock = weibo.steps[1];

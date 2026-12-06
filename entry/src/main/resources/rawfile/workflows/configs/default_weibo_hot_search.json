@@ -9,22 +9,22 @@
       "type": "gui_task",
       "action": "collection_open_app",
       "package_name": "com.sina.weibo",
-      "ready_text": "微博实时热搜主榜",
       "on_error": "stop"
     },
     {
       "id": 2,
       "type": "gui_task",
       "action": "gui_operation",
-      "task_description": "如果已看到微博实时热搜主榜的数字名次和标题，直接结束。否则点击底部「发现」，打开「更多热搜」，进入「热搜」标签，核实显示带数字名次和标题的主榜。",
+      "task_description": "从微博当前可见页面进入实时热搜主榜。已显示主榜的数字名次和标题时，核实后直接结束。否则点击底部「发现」，寻找并打开「更多热搜」。如先看到热搜预览或榜单标签，打开完整热搜榜并切换到「热搜」，核实显示带数字名次和标题的主榜。",
       "ready_text": "微博实时热搜主榜",
+      "allow_text_input": false,
       "on_error": "stop"
     },
     {
       "id": 3,
       "type": "android_accessibility",
       "action": "collection_read_pages",
-      "task_description": "读取微博实时热搜主榜中带数字名次的标题和可见热度，排除置顶且没有数字名次的条目。热度缺失时留空。",
+      "task_description": "逐页读取微博实时热搜主榜第 1 至 50 名，逐条抄录可见数字名次、标题和热度，跳过未编号的置顶条目及其他榜单。热度缺失时留空。当前页读完仍要继续翻页，只有看到第 50 名、下一榜单或明确的列表尾部时才标记结束。",
       "page_limit": 10,
       "direction": "down",
       "item_limit": 0,

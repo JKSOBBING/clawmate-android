@@ -42,6 +42,24 @@ for (const file of files) {
   assert.equal(migrate(raw, weibo, xhs), raw);
 }
 
+const weiboStart = JSON.parse(weibo).steps.slice(0, 3);
+assert.equal(weiboStart[0].ready_text, undefined);
+assert.equal(weiboStart[1].ready_text, '微博实时热搜主榜');
+const savedWeibo = structuredClone(weiboStart);
+savedWeibo[0].ready_text = weiboStart[1].ready_text;
+savedWeibo[0].name = '我的微博';
+savedWeibo[2].item_limit = 4;
+savedWeibo.splice(1, 0, { id: 18, type: 'gui_task', action: 'gui_operation', operation_mode: 'wait', seconds: 2 });
+const savedGraph = { context: { user_parameter: '保留' }, steps: [{ id: 1, type: 'loop', times: 1, steps: savedWeibo }] };
+const migratedWeibo = migrate(JSON.stringify(savedGraph), weibo, xhs);
+delete savedWeibo[0].ready_text;
+assert.deepEqual(JSON.parse(migratedWeibo), savedGraph);
+assert.equal(migrate(migratedWeibo, weibo, xhs), migratedWeibo);
+savedWeibo[0].ready_text = weiboStart[1].ready_text;
+savedWeibo[0].task_description = '我的打开节点需要确认榜单';
+const customizedWeibo = JSON.stringify(savedGraph);
+assert.equal(migrate(customizedWeibo, weibo, xhs), customizedWeibo);
+
 const page = fs.readFileSync(new URL('ets/pages/task/TaskPage.ets', root), 'utf8');
 const palette = page.match(/const NODE_TEMPLATES:[^\n]+\n([\s\S]*?)\n\];/)[1];
 assert.deepEqual([...palette.matchAll(/key: '([^']+)'/g)].map(match => match[1]), [

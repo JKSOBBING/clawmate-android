@@ -12,6 +12,10 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -66,6 +70,48 @@ internal class WeiboBoardAccumulator {
     }
 
     fun entries(): List<WeiboTopic> = topics.values.map { if (it.rank in disputed) it.copy(rank = null) else it }
+}
+
+/** Organizes already-read structured rows for the existing ranked history format. */
+internal class WeiboCollectionRows private constructor(val limit: Int) {
+    private val rows = WeiboBoardAccumulator()
+    val size: Int get() = rows.size
+    val finished: Boolean get() = size >= limit || rows.complete || rows.reachedLastRank
+
+    fun append(entries: List<CollectionEntry>): Boolean = rows.append(entries.mapNotNull { entry ->
+        val title = entry.fields.text("title").ifEmpty { entry.text }
+        val rank = entry.rank
+        if (rank != null) WeiboTopic(title, rank, entry.heat) else {
+            val numbered = NUMBERED_TITLE.matchEntire(title) ?: return@mapNotNull null
+            val parsed = numbered.groupValues[1].toInt().takeIf { it in 1..WEIBO_BOARD_SIZE } ?: return@mapNotNull null
+            WeiboTopic(numbered.groupValues[2], parsed, entry.heat)
+        }
+    })
+
+    fun record(base: GuiCollection, pages: Int): GuiCollection {
+        val entries = rows.entries().sortedBy { it.rank ?: Int.MAX_VALUE }.take(limit)
+        check(entries.isNotEmpty()) { "未读到可核实的微博热搜排名" }
+        val zone = ZoneId.systemDefault()
+        val day = Instant.ofEpochMilli(base.capturedAt).atZone(zone).toLocalDate()
+        val complete = limit == WEIBO_BOARD_SIZE && rows.complete
+        val coverage = if (complete) "已核实完整榜单" else "仅包含已核实条目"
+        val snapshot = WeiboSnapshot(day.toString(), zone.id, entries, complete, coverage)
+        val items = entries.map { entry -> buildJsonObject {
+            entry.rank?.let { put("rank", it) }
+            put("title", entry.title)
+            if (entry.heat.isNotEmpty()) put("heat", entry.heat)
+        } }
+        return base.copy(sourceLabel = "微博实时热搜", lines = entries.map(WeiboTopic::display),
+            partial = !complete, pages = pages, weibo = snapshot, items = items)
+    }
+
+    companion object {
+        private val NUMBERED_TITLE = Regex("^(?:第\\s*)?([1-9]\\d?)\\s*(?:名\\s*[:：]?|[.、．:：])\\s*(.+)$")
+
+        fun forPage(pkg: String, page: String, fields: CollectionFields, maxEntries: Int): WeiboCollectionRows? =
+            if (pkg == WeiboGuiWorkflow.PACKAGE && page.contains("微博实时热搜主榜") && fields.ranked)
+                WeiboCollectionRows(maxEntries.coerceAtMost(WEIBO_BOARD_SIZE)) else null
+    }
 }
 
 internal data class WeiboVisibleRow(val title: String, val heat: String, val rankIcon: Rect?)

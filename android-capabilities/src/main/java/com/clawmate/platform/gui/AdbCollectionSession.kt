@@ -19,11 +19,9 @@ import com.wangzan101.mika.core.model.OpenAiCompatModel
 import com.wangzan101.mika.core.model.Part
 import com.wangzan101.mika.core.model.Role
 import com.wangzan101.mika.core.uistate.ScreenSnapshot
-import com.wangzan101.mika.core.visual.FrameDiff
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
-import java.time.ZonedDateTime
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -76,7 +74,6 @@ class AdbCollectionSession(
     private var configuredContact = ""
     private var workflowGoal = ""
     private var pending: GuiCollection? = null
-    private var observedWeibo: Pair<WorkflowVisualObservation, CollectionObservation>? = null
     private val displayId get() = display?.id ?: 0
 
     internal fun bindWorkflow(definition: WorkflowDefinition) {
@@ -109,9 +106,8 @@ class AdbCollectionSession(
                 if (arrival != null) add("按截图核对该节点的页面到达配置：${arrival.toString().take(1800)}")
                 if (search != null) add("按截图核对该节点的搜索结果配置：${search.toString().take(1800)}")
             }.joinToString("\n")
-            val answer = if (wantsWeiboBoard(ready) && confirmWeiboBoard()) "已核实微博实时热搜主榜"
-                else navigate(clues, limit = step.maxSteps?.coerceAtMost(40)?.toInt() ?: 20, contact = contact,
-                    arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
+            val answer = navigate(clues, limit = step.maxSteps?.coerceAtMost(40)?.toInt() ?: 20, contact = contact,
+                arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
             var imageError = ""
             val paths = if (extract) try { withContext(Dispatchers.IO) { images.publish() } }
                 catch (_: IOException) { imageError = "无法保存本次工作流截图"; emptyList() } else emptyList()
@@ -182,7 +178,7 @@ class AdbCollectionSession(
         }
     }
 
-    private suspend fun openApp(requested: String, goal: String, launch: Intent? = null) {
+    private suspend fun openApp(requested: String, goal: String) {
         if (display != null) {
             require(requested.isEmpty() || requested == packageName) { "工作流不能切换到其他应用" }
             activePort().checkAppAccess()
@@ -197,7 +193,7 @@ class AdbCollectionSession(
             MikaAppRequest.target(goal, choices.toList()) ?: planApp(goal, choices).orEmpty()
         }
         val app = requireNotNull(apps.firstOrNull { it.activityInfo.packageName == target }) { "未确定已安装的目标应用，请在节点中选择应用" }
-        val selected = launch ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val selected = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setClassName(target, app.activityInfo.name)
         val label = app.loadLabel(activity.packageManager).toString().take(60)
         var candidate: BackgroundDisplay? = null
@@ -259,8 +255,7 @@ class AdbCollectionSession(
         val target = step.raw.text("package_name")
         require(target.isNotEmpty()) { "请在打开应用节点选择目标应用" }
         val ready = step.raw.text("ready_text")
-        val ranked = target == WeiboGuiWorkflow.PACKAGE && isWeiboBoardLabel(ready)
-        openApp(target, step.taskDescription.orEmpty(), if (ranked) WeiboGuiWorkflow.launchIntent() else null)
+        openApp(target, step.taskDescription.orEmpty())
         pending = null
         val contact = step.raw.text("contact_name").ifEmpty { configuredContact }
         val route = (step.raw["route"] as? JsonArray)?.joinToString(" → ") { (it as? JsonPrimitive)?.content.orEmpty() }.orEmpty()
@@ -270,13 +265,11 @@ class AdbCollectionSession(
         require(step.raw.text("ready_id").isEmpty() || ready.isNotEmpty() || instructions.isNotEmpty() || route.isNotEmpty()) {
             "页面到达条件只有资源 ID，请补充可见的页面文字或入口描述"
         }
-        if (!ranked || !confirmWeiboBoard()) {
-            if (chat) navigate("搜索联系人「$contact」，进入标题精确为「$contact」的微信聊天界面。", contact = contact)
-            else if (route.isNotEmpty() || instructions.isNotEmpty() || ready.isNotEmpty()) {
-                val goal = listOf(instructions, route.takeIf(String::isNotEmpty)?.let { "依次进入：$it" }.orEmpty(),
-                    ready.takeIf(String::isNotEmpty)?.let { "到达标志：$it" }.orEmpty()).filter(String::isNotEmpty).joinToString("。")
-                navigate(goal, arrival = ready.ifEmpty { goal })
-            }
+        if (chat) navigate("搜索联系人「$contact」，进入标题精确为「$contact」的微信聊天界面。", contact = contact)
+        else if (route.isNotEmpty() || instructions.isNotEmpty() || ready.isNotEmpty()) {
+            val goal = listOf(instructions, route.takeIf(String::isNotEmpty)?.let { "依次进入：$it" }.orEmpty(),
+                ready.takeIf(String::isNotEmpty)?.let { "到达标志：$it" }.orEmpty()).filter(String::isNotEmpty).joinToString("。")
+            navigate(goal, arrival = ready.ifEmpty { goal })
         }
         val position = step.raw.text("start_position").ifEmpty { if (chat && directChatCapture) "last" else "current" }
         require(position in setOf("current", "first", "last")) { "采集起始位置无效" }
@@ -407,9 +400,7 @@ class AdbCollectionSession(
         val fields = CollectionFields.parse(step.raw["collection_fields"])
         val details = packageName == AccountCollectionPage.ELE.pkg && (!modelRead || verbatim) &&
             (expectedPage.contains("订单") || expectedPage.contains("全部"))
-        val record = if (fields.ranked && wantsWeiboBoard(expectedPage)) {
-            collectRankedBoard(itemLimit.coerceAtMost(WEIBO_BOARD_SIZE), limit, direction, prompt, fields)
-        } else readPages(prompt.ifEmpty { "按原文抄录目标内容。列表只读取条目，不抄录导航、输入框或按钮。" },
+        val record = readPages(prompt.ifEmpty { "按原文抄录目标内容。列表只读取条目，不抄录导航、输入框或按钮。" },
             limit, direction, itemLimit.takeIf { it > 0 } ?: 80, orderDetails = details && fields.isEmpty, fields = fields)
         pending = record
         return if (modelRead) savePending() else actionOutput(step, record, includeLeadCandidate = itemLimit == 0)
@@ -420,6 +411,7 @@ class AdbCollectionSession(
     ): GuiCollection {
         require(direction in setOf("up", "down")) { "翻页方向无效" }
         val first = record(appName)
+        val ranked = WeiboCollectionRows.forPage(packageName, expectedPage, fields, maxEntries)
         val accumulator = GuiCollectionAccumulator()
         val collectedFields = linkedMapOf<String, JsonObject>()
         var partial = false
@@ -432,10 +424,20 @@ class AdbCollectionSession(
             val frame = awaitCollectionFrame(screen)
             val observedAt = review?.now()
             val task = if (workflowGoal.isEmpty()) "" else "任务目标：$workflowGoal。"
+            val entryCount = ranked?.size ?: accumulator.entryCount
+            val remaining = (ranked?.limit ?: maxEntries) - entryCount
             val orderPage = details?.page(minOf(6, maxEntries - accumulator.entryCount), frame)
-            val result = if (orderPage == null) decider.inspect(screen, appName, expectedPage,
-                "$task$prompt 当前为第 $page 页，之前已记录 ${accumulator.entryCount} 条，剩余名额 ${maxEntries - accumulator.entryCount}。",
-                frame, fields = fields) else null
+            val result = if (orderPage != null) null else try {
+                decider.inspect(screen, appName, expectedPage,
+                    "$task$prompt 当前为第 $page 页，之前已记录 $entryCount 条，剩余名额 $remaining。", frame, fields = fields)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (declined: CollectionDeclined) {
+                throw declined
+            } catch (failure: Exception) {
+                if (ranked == null || ranked.size == 0) throw failure
+                break
+            }
             if (orderPage?.matches != true && result?.matches != true) {
                 check(matched) { "Decider 未核实当前画面是本次采集的目标页面" }
                 partial = true
@@ -443,126 +445,36 @@ class AdbCollectionSession(
             }
             matched = true
             scanned++
-            val eligible = result?.entries.orEmpty().filter { entry ->
-                review == null || review.matches(entry.date, requireNotNull(observedAt), chatClock = packageName == WECHAT)
+            val added = if (ranked != null) ranked.append(result?.entries.orEmpty()) else {
+                val eligible = result?.entries.orEmpty().filter { entry ->
+                    review == null || review.matches(entry.date, requireNotNull(observedAt), chatClock = packageName == WECHAT)
+                }
+                val entries = eligible.associateByTo(linkedMapOf()) { entry ->
+                    if (entry.fields.isEmpty()) entry.text else entry.fields.entries.joinToString(" · ") {
+                        (key, value) -> "$key：${(value as JsonPrimitive).content}"
+                    }.take(500)
+                }
+                val rows = orderPage?.rows ?: entries.keys.filter { it !in collectedFields }.take(remaining)
+                if (eligible.isNotEmpty() && !fields.isEmpty && eligible.any { it.fields.isEmpty() }) partial = true
+                for (text in rows) collectedFields.putIfAbsent(text, entries[text]?.fields ?: JsonObject(emptyMap()))
+                if (orderPage?.partial == true) partial = true
+                accumulator.append(first.copy(lines = rows))
             }
-            val entries = eligible.associateByTo(linkedMapOf()) { entry ->
-                if (entry.fields.isEmpty()) entry.text else entry.fields.entries.joinToString(" · ") {
-                    (key, value) -> "$key：${(value as JsonPrimitive).content}"
-                }.take(500)
-            }
-            val rows = orderPage?.rows ?: entries.keys.filter { it !in collectedFields }.take(maxEntries - accumulator.entryCount)
-            if (eligible.isNotEmpty() && !fields.isEmpty && eligible.any { it.fields.isEmpty() }) partial = true
-            for (text in rows) collectedFields.putIfAbsent(text, entries[text]?.fields ?: JsonObject(emptyMap()))
-            if (orderPage?.partial == true) partial = true
-            val added = accumulator.append(first.copy(lines = rows))
-            val end = orderPage?.end == true || result?.end == true
-            if (end || !added && review == null && page > 1) break
+            if (orderPage?.end == true || result?.end == true || ranked?.finished == true ||
+                !added && (review == null || ranked != null) && page > 1) break
             if (page == limit || !accumulator.hasCapacity || accumulator.entryCount >= maxEntries) {
-                partial = partial || !end && accumulator.entryCount < maxEntries && (limit > 1 || !accumulator.hasCapacity)
+                partial = partial || accumulator.entryCount < maxEntries && (limit > 1 || !accumulator.hasCapacity)
                 break
             }
             val moved = requireAccepted(screen.workflowSwipe(pageGesture(frame.screen, direction)))
             if (moved.changed == false) break
         }
         check(matched) { "尚未核实目标页" }
+        if (ranked != null) return ranked.record(first, scanned)
         val record = accumulator.record(first, incomplete = partial)
         val structured = if (fields.isEmpty) emptyList() else record.lines.map { collectedFields.getValue(it) }
         return record.copy(pages = scanned, reviewIds = details?.reviewIds?.filterKeys { it in record.lines }.orEmpty(),
             items = structured)
-    }
-
-    private fun wantsWeiboBoard(label: String): Boolean = packageName == WeiboGuiWorkflow.PACKAGE && isWeiboBoardLabel(label)
-
-    private suspend fun confirmWeiboBoard(): Boolean {
-        val screen = activePort()
-        val previous = observedWeibo
-        observedWeibo = if (previous == null) probeWeibo() else {
-            val current = awaitCollectionFrame(screen, includePng = false)
-            previous.takeIf { sameBoard(it.first, current) } ?: probeWeibo()
-        }
-        if (observedWeibo == null) return false
-        appName = "微博实时热搜"
-        expectedPage = WEIBO_BOARD
-        return true
-    }
-
-    private suspend fun probeWeibo(): Pair<WorkflowVisualObservation, CollectionObservation>? {
-        val screen = activePort()
-        return try {
-            screen.waitStable(1_200)
-            val frame = awaitCollectionFrame(screen)
-            val result = decider.inspect(screen, appName, WEIBO_BOARD, WEIBO_READ, frame)
-            (frame to result).takeIf { result.matches && result.entries.any { weiboTopic(it) != null } }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (declined: CollectionDeclined) {
-            throw declined
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun sameBoard(previous: WorkflowVisualObservation, current: WorkflowVisualObservation): Boolean =
-        previous.window == current.window && current.capturedAtNanos - previous.capturedAtNanos in 0..12_000_000_000L &&
-            FrameDiff.compare(previous.grid, current.grid)?.visible == false
-
-    private suspend fun collectRankedBoard(limit: Int, maxPages: Int, direction: String, prompt: String,
-        fields: CollectionFields,
-    ): GuiCollection {
-        check(packageName == WeiboGuiWorkflow.PACKAGE) { "请先打开微博热搜榜" }
-        val screen = activePort()
-        val accumulator = WeiboBoardAccumulator()
-        var pages = 0
-        var endReason = "达到翻页上限"
-        val instructions = if (prompt.isEmpty()) WEIBO_READ else "$WEIBO_READ\n采集要求：$prompt"
-        for (page in 1..maxPages) {
-            screen.waitStable(1_200)
-            var frame = awaitCollectionFrame(screen)
-            val verified = observedWeibo?.takeIf { page == 1 && prompt.isBlank() && sameBoard(it.first, frame) }?.second
-            observedWeibo = null
-            var result = try { verified ?: decider.inspect(screen, appName, WEIBO_BOARD, instructions, frame, fields = fields) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (declined: CollectionDeclined) { throw declined }
-            catch (failure: Exception) {
-                if (accumulator.size == 0) throw failure
-                endReason = "后续页面未读清，保留已核实条目"
-                break
-            }
-            if (page == 1 && !result.matches) {
-                navigate("核实并进入微博实时热搜主榜，显示一列数字名次和热搜标题。", limit = 6, arrival = WEIBO_BOARD)
-                frame = awaitCollectionFrame(screen)
-                result = decider.inspect(screen, appName, WEIBO_BOARD, instructions, frame, fields = fields)
-            }
-            val topics = result.entries.mapNotNull(::weiboTopic)
-            if (!result.matches || topics.isEmpty()) {
-                endReason = "未读到更多已核实的主榜条目"
-                break
-            }
-            pages++
-            val added = accumulator.append(topics)
-            if (limit > 0 && accumulator.size >= limit || accumulator.complete || accumulator.reachedLastRank || result.end) {
-                endReason = "已到达请求的榜单范围"
-                break
-            }
-            if (page == maxPages) break
-            if (!added && page > 1 || requireAccepted(screen.workflowSwipe(pageGesture(frame.screen, direction))).changed == false) {
-                endReason = "画面中没有更多热搜"
-                break
-            }
-        }
-        val entries = accumulator.entries().sortedBy { it.rank ?: Int.MAX_VALUE }.let { if (limit > 0) it.take(limit) else it }
-        check(entries.isNotEmpty()) { "未读到可核实的微博热搜排名" }
-        val now = ZonedDateTime.now()
-        val complete = (limit == 0 || limit == WEIBO_BOARD_SIZE) && accumulator.complete
-        val snapshot = WeiboSnapshot(now.toLocalDate().toString(), now.zone.id, entries, complete, endReason)
-        val items = if (fields.isEmpty) emptyList() else entries.map { entry -> buildJsonObject {
-            entry.rank?.let { put("rank", it) }
-            put("title", entry.title)
-            if (entry.heat.isNotEmpty()) put("heat", entry.heat)
-        } }
-        return record(appName).copy(lines = entries.map(WeiboTopic::display), partial = !complete, pages = pages,
-            weibo = snapshot, items = items)
     }
 
     private fun record(label: String) = GuiCollection(packageName, label, System.currentTimeMillis(), emptyList(), false,
@@ -624,7 +536,6 @@ class AdbCollectionSession(
         preview = null
         expectedPage = ""
         chatTitle = ""
-        observedWeibo = null
     }
 
     override fun close() {
@@ -636,20 +547,6 @@ class AdbCollectionSession(
 
     private companion object {
         const val WECHAT = "com.tencent.mm"
-        const val WEIBO_BOARD = "微博实时热搜主榜，包含数字名次和热搜标题"
-        const val WEIBO_READ = "抄录当前画面主榜数字名次、标题和可见热度。每条填写 text、rank、heat。" +
-            "跳过置顶未编号内容及其他分区，不推测名次。超过第 50 名的内容不读取。" +
-            "这是分页扫描，当前页读完不能作为结束条件。仅在看到第 50 名、其他榜单分区或明确的列表末尾时置 end=true。"
-
-        private fun isWeiboBoardLabel(label: String): Boolean = label.contains("微博实时热搜主榜")
-
-        private fun weiboTopic(entry: CollectionEntry): WeiboTopic? {
-            entry.rank?.let { return WeiboTopic(entry.text, it, entry.heat) }
-            val numbered = Regex("^(?:第\\s*)?([1-9]\\d?)\\s*(?:名|[.、．:：])\\s*(.+)$").matchEntire(entry.text) ?: return null
-            val rank = numbered.groupValues[1].toInt().takeIf { it in 1..WEIBO_BOARD_SIZE } ?: return null
-            return WeiboTopic(numbered.groupValues[2], rank, entry.heat)
-        }
-
         fun actionOutput(step: WorkflowStep, record: GuiCollection? = null, includeLeadCandidate: Boolean = false) = buildJsonObject {
             put("action", step.action)
             record?.let {

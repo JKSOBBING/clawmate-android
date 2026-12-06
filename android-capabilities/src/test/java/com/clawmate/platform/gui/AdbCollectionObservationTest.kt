@@ -70,6 +70,24 @@ class AdbCollectionObservationTest {
         assertEquals(listOf(CollectionEntry("热搜标题", "", 3, "123")), result.entries)
     }
 
+    @Test fun ranksAlreadyReadRowsForHistoryWithoutTreatingPinnedTopicsAsRanked() {
+        val fields = CollectionFields.parse(Json.parseToJsonElement("""{
+            "rank":{"type":"integer"},"title":{"type":"string"},"heat":{"type":"string"}
+        }"""))
+        val board = requireNotNull(WeiboCollectionRows.forPage("com.sina.weibo", "微博实时热搜主榜", fields, 2))
+        val page = parseCollectionObservation("""{
+            "matches":true,"items":[{"text":"置顶条目"},{"text":"第 2 名：第二个标题"},
+            {"text":"第一个条目","fields":{"rank":1,"title":"第一个标题","heat":"100万"}}]
+        }""", fields)
+        assertTrue(board.append(page.entries))
+        assertTrue(board.finished)
+        val record = board.record(GuiCollection("com.sina.weibo", "微博", 0L, emptyList(), false), 1)
+        assertTrue(record.partial)
+        assertEquals(listOf("第一个标题", "第二个标题"), record.weibo?.entries?.map(WeiboTopic::title))
+        assertEquals(listOf(1, 2), record.weibo?.entries?.map(WeiboTopic::rank))
+        assertEquals("第一个标题", record.items.first().text("title"))
+    }
+
     @Test fun unmatchedPageMayOmitItemsButMatchedPageMustSupplyThem() {
         assertFalse(parseCollectionObservation("""{"matches":false}""").matches)
         assertThrows(IllegalStateException::class.java) { parseCollectionObservation("""{"matches":true}""") }
