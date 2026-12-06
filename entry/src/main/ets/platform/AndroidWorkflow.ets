@@ -35,6 +35,26 @@ interface SharedRunRecord {
 }
 
 export class AndroidWorkflow {
+  private static previewStopHandlers: Map<string, () => void> = new Map<string, () => void>();
+  private static previewStopRegistration: Promise<void> | null = null;
+
+  private static registerPreviewStop(): Promise<void> {
+    if (AndroidWorkflow.previewStopRegistration === null) {
+      AndroidWorkflow.previewStopRegistration = Bridge.createBridge('ClawMatePlatform').registerMethod({
+        name: 'workflowPreviewStopped', method: (name: Bridge.Parameter): boolean => {
+          const handler = typeof name === 'string' ? AndroidWorkflow.previewStopHandlers.get(name) : undefined;
+          if (handler === undefined) { return false; }
+          handler();
+          return true;
+        }
+      }).catch((error: Error): void => {
+        AndroidWorkflow.previewStopRegistration = null;
+        throw error;
+      });
+    }
+    return AndroidWorkflow.previewStopRegistration;
+  }
+
   private static containsStep(steps: WorkflowStep[], matches: (step: WorkflowStep) => boolean): boolean {
     return steps.some((step: WorkflowStep): boolean =>
       matches(step) || AndroidWorkflow.containsStep(step.steps || [], matches) ||
@@ -51,6 +71,9 @@ export class AndroidWorkflow {
     let complete = false;
     let model: WorkflowVlm | null = null;
     let usedModel = false;
+    let previewStopped = false;
+    let endModelWait = (): void => {};
+    const previewStop = new Promise<string>((resolve): void => { endModelWait = (): void => { resolve(''); }; });
     WorkflowStorage.updateTaskRun(filesDir, task.id, '运行中', '正在执行 Android 有界工作流');
     try {
       cancellation.throwIfCancelled();
@@ -70,9 +93,20 @@ export class AndroidWorkflow {
           /[\r\n]/.test(contact) || contact.includes('${')) { throw new Error('请先填写本次采集的会话名称'); }
       }
       const localCollection = AndroidWorkflow.containsStep(steps, isAndroidScreenStep);
+      const modelCondition = AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
+        (step.type === 'if' && typeof step.condition === 'object' && step.condition?.type === 'natural_language') ||
+        (step.type === 'loop' && step.break_if?.type === 'natural_language'));
       if (localCollection) {
         await ensureCollectionAccess(cancellation);
-        cancellation.throwIfCancelled();
+        await AndroidWorkflow.registerPreviewStop();
+        AndroidWorkflow.previewStopHandlers.set(runName, (): void => {
+          previewStopped = true;
+          model?.cancel();
+          endModelWait();
+        });
+      }
+      cancellation.throwIfCancelled();
+      if (localCollection || modelCondition) {
         id = await bridge.callMethod('workflowStartCollection', raw, runName, autoSave, '', directChatCapture) as string;
       } else {
         id = await bridge.callMethod('workflowStart', raw) as string;
@@ -87,17 +121,22 @@ export class AndroidWorkflow {
         if (poll.v !== 1) { throw new Error('工作流接口版本不兼容'); }
         cancellation.throwIfCancelled();
         if (poll.status === 'running' && poll.tool) {
+          if (previewStopped) { continue; }
           if (model === null) { model = new WorkflowVlm(directChatCapture, localCollection); }
           usedModel = true;
           let response = ''; let error = '';
           try {
-            response = poll.tool.mode === 'planner_config' ? await model.plannerConfig(authorize, (): boolean => cancellation.isCancelled()) :
-              poll.tool.mode === 'collection_authorize' ? await model.authorizeCollection(poll.tool, authorize, (): boolean => cancellation.isCancelled()) :
-              await model.execute(id, poll.tool, (): boolean => cancellation.isCancelled(), authorize, filesDir, runName);
+            const cancelled = (): boolean => previewStopped || cancellation.isCancelled();
+            const answer = poll.tool.mode === 'planner_config' ? model.plannerConfig(authorize, cancelled) :
+              poll.tool.mode === 'collection_authorize' ? model.authorizeCollection(poll.tool, authorize, cancelled) :
+              model.execute(id, poll.tool, cancelled, authorize, filesDir, runName);
+            response = localCollection ? await Promise.race([answer, previewStop]) : await answer;
           }
           catch (failure) { error = (failure as Error).message.slice(0, 500) || '视觉问答失败'; }
           cancellation.throwIfCancelled();
+          if (previewStopped) { continue; }
           if (!await bridge.callMethod('workflowToolReply', id, poll.tool.id, JSON.stringify({ response: response, error: error }))) {
+            if (previewStopped) { continue; }
             // The native deadline may have already closed this request and produced its partial result.
             if (poll.tool.mode === 'gui_result' || poll.tool.mode === 'summary') { continue; }
             // Keep the user's refusal or transport error even if the bounded
@@ -252,7 +291,9 @@ export class AndroidWorkflow {
       if (!complete) { WorkflowStorage.updateTaskRun(filesDir, task.id, cancellation.isCancelled() ? 'cancelled' : 'failed', (error as Error).message); }
       throw error as Error;
     } finally {
+      AndroidWorkflow.previewStopHandlers.delete(runName);
       model?.cancel();
+      endModelWait();
       cancellation.setHandler(null);
       if (!complete && id.length > 0) { await bridge.callMethod('workflowCancel', id); }
     }

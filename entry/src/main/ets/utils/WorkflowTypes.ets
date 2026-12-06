@@ -17,6 +17,8 @@ export interface WorkflowDefaults {
 }
 
 export interface WorkflowCondition {
+  type?: string;
+  text?: string;
   left?: WorkflowJsonValue;
   operator?: string;
   right?: WorkflowJsonValue;
@@ -63,6 +65,7 @@ export interface WorkflowStep {
   target_id?: string;
   ready_id?: string;
   ready_text?: string;
+  check_arrival_before_action?: boolean;
   arrival?: Object;
   search_result?: Object;
   target_text?: string;

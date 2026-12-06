@@ -7,7 +7,7 @@ import { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';
 import { WorkflowFormCatalog, WorkflowFormField, WorkflowFormOption } from '../utils/WorkflowFormCatalog';
 import { formDisplayValue, formFieldVisible, formNeedsJson, initialFormValue, parseFormCoordinates,
   parseFormNumber, readFormValue, writeFormValue } from '../utils/WorkflowFormValues';
-import { WorkflowJsonMap, WorkflowJsonValue } from '../utils/WorkflowTypes';
+import { WorkflowCondition, WorkflowJsonMap, WorkflowJsonValue } from '../utils/WorkflowTypes';
 
 interface InstalledApp {
   label: string;
@@ -118,7 +118,6 @@ export struct WorkflowNodeForm {
     this.drafts = {};
     this.errors = {};
     this.acceptNode();
-    if (this.schemaType === 'loop' && this.has('break_if')) { this.openGroups = ['break_if']; }
   }
 
   private acceptNode(): void {
@@ -156,24 +155,19 @@ export struct WorkflowNodeForm {
     if (conditional === this.isConditionalLoop()) { return; }
     const times = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'times');
     const max = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'max_times');
-    if (!times || !max) { return; }
+    const condition = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'break_if');
+    if (!times || !max || !condition) { return; }
     if (conditional) {
       this.fixedLoopTimes = this.value('times');
       this.values = writeFormValue(this.values, 'times', undefined);
       this.values = writeFormValue(this.values, 'max_times', this.conditionalLoopTimes ?? initialFormValue(max));
-      const initialCondition: WorkflowJsonMap = {};
-      initialCondition['left'] = '';
-      initialCondition['operator'] = '==';
-      initialCondition['right'] = true;
-      this.values = writeFormValue(this.values, 'break_if', this.loopExitCondition ?? initialCondition);
-      this.openGroups = ['break_if'];
+      this.values = writeFormValue(this.values, 'break_if', this.loopExitCondition ?? initialFormValue(condition));
     } else {
       this.conditionalLoopTimes = this.value('max_times');
       this.loopExitCondition = this.value('break_if');
       this.values = writeFormValue(this.values, 'max_times', undefined);
       this.values = writeFormValue(this.values, 'break_if', undefined);
       this.values = writeFormValue(this.values, 'times', this.fixedLoopTimes ?? initialFormValue(times));
-      this.openGroups = [];
     }
     for (const key of ['times', 'max_times', 'break_if']) {
       this.drafts = this.copyExcept(this.drafts, key);
@@ -333,6 +327,42 @@ export struct WorkflowNodeForm {
     } catch (err) {
       this.invalid(path, field, json ? '请输入有效 JSON' : (err as Error).message);
     }
+  }
+
+  private naturalConditionText(path: string): string {
+    const value = this.value(path);
+    const condition = value && typeof value === 'object' ? value as WorkflowCondition : undefined;
+    return condition?.type === 'natural_language' ? condition.text ?? '' : '';
+  }
+
+  private editNaturalCondition(path: string, raw: string): void {
+    const condition: WorkflowJsonMap = {};
+    condition['type'] = 'natural_language';
+    condition['text'] = raw;
+    this.setValue(path, condition);
+  }
+
+  private legacyConditionText(path: string): string {
+    const value = this.value(path);
+    if (value === undefined || value === null) { return ''; }
+    if (typeof value === 'boolean') { return value ? '始终成立' : '始终不成立'; }
+    if (typeof value === 'string') { return '根据' + this.conditionOperand(value) + '判断'; }
+    const condition = value as WorkflowCondition;
+    if (condition.type === 'natural_language') { return ''; }
+    const labels: Record<string, string> = { '==': '等于', '!=': '不等于', 'contains': '包含',
+      'not_contains': '不包含', '<': '小于', '>': '大于', '<=': '小于或等于', '>=': '大于或等于' };
+    return this.conditionOperand(condition.left) + (labels[condition.operator || '=='] || '与以下内容比较') +
+      this.conditionOperand(condition.right);
+  }
+
+  private conditionOperand(value: WorkflowJsonValue | undefined): string {
+    if (value === '' || value === undefined || value === null) { return '空值'; }
+    if (typeof value === 'boolean') { return value ? '成立' : '不成立'; }
+    const reference = this.conditionChoices.find((choice: WorkflowConditionChoice): boolean => choice.value === value);
+    if (reference) { return reference.label.replace(/ #[^ ]+ · /, '的'); }
+    if (value === '${loop.index}') { return '当前循环次数'; }
+    if (typeof value === 'string' && value.includes('${')) { return '工作流变量'; }
+    return formDisplayValue(value, false);
   }
 
   private coordinateValue(path: string, index: number): string {
@@ -552,15 +582,17 @@ export struct WorkflowNodeForm {
       .accessibilityText(label + '，' + value()).onSelect(choose)
   }
 
-  @Builder private ConditionOutputPicker(path: string) {
-    this.SettingSelect(this.conditionChoices.map((option: WorkflowConditionChoice): SelectOption => ({ value: option.label })),
-      '引用步骤输出', () => this.conditionChoices.find((option: WorkflowConditionChoice): boolean =>
-        option.value === this.value(path))?.label ?? '选择已完成步骤的输出',
-      () => this.conditionChoices.findIndex((option: WorkflowConditionChoice): boolean => option.value === this.value(path)),
-      (index: number): void => {
-        const option = this.conditionChoices[index];
-        if (option) { this.reset(path, option.value); }
-      })
+  @Builder private NaturalConditionEditor(field: WorkflowFormField, path: string) {
+    if (this.legacyConditionText(path)) {
+      this.FieldHint('当前条件：' + this.legacyConditionText(path) + '。输入后将替换这个条件。')
+    }
+    TextArea({ text: this.naturalConditionText(path), placeholder: path === 'break_if' ?
+      '例如：读到榜单第 50 名' : '例如：当前页显示没有更多内容' })
+      .width('100%').height(86).fontSize(14).maxLength(field.max ?? 800)
+      .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_placeholder'))
+      .caretColor($r('app.color.ui_accent_blue')).padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(12)
+      .backgroundColor(AppTheme.inputBackground()).accessibilityText(field.label)
+      .onChange((raw: string): void => { this.editNaturalCondition(path, raw); })
   }
 
   @Builder private ReadPageLimit(field: WorkflowFormField, path: string) {
@@ -662,11 +694,10 @@ export struct WorkflowNodeForm {
         }
       }.width('100%')
       if (!compact && field.hint) { this.FieldHint(field.hint) }
-      if (!field.readOnly && this.conditionChoices.length > 0 && (path === 'condition.left' || path === 'break_if.left')) {
-        this.ConditionOutputPicker(path)
-      }
       if (field.readOnly) {
         Text(formDisplayValue(this.value(path), false) || '—').fontSize(14).fontColor($r('app.color.ui_text_secondary'))
+      } else if (field.kind === 'natural_condition') {
+        this.NaturalConditionEditor(field, path)
       } else if (!this.has(path) && (field.kind === 'object' || field.kind === 'array' ||
         field.kind === 'region' || field.kind === 'interval')) {
         this.SmallButton('设置' + field.label, () => { this.configure(field, path); })

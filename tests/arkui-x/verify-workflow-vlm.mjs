@@ -4,7 +4,11 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInArkUIContext as runInNewContext } from './arkui-vm.mjs';
 function module(file, name, ports = {}) {
   if (name === 'AndroidWorkflow') {
-    ports = { isAndroidScreenStep: module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'), ...ports };
+    const { Bridge, ...otherPorts } = ports;
+    ports = { isAndroidScreenStep: module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'),
+      Bridge: { createBridge: (...args) => ({
+        async registerMethod() {}, async unRegisterMethod() {}, ...Bridge.createBridge(...args)
+      }) }, ...otherPorts };
   }
   const source = fs.readFileSync(file, 'utf8').replace(/^import\s+[^;]+;\s*/gm, '');
   return runInNewContext(stripTypeScriptTypes(source).replace(/^export /gm, '') + `\n${name};`, { setTimeout, clearTimeout, setInterval, clearInterval, ensureCollectionAccess: async () => {}, ...ports });
@@ -706,6 +710,69 @@ await check('the host answers page reads in workflow order and replies to each o
   await AndroidWorkflow.run('/fixture',{id:'fixture'},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},async()=>{});
   assert.deepEqual(events, ['execute:first', 'reply:first', 'execute:second', 'reply:second']);
   assert.equal(receipt.collection_read_ms, 12);
+});
+await check('preview stop cancels the model and the next workflow reuses the registered bridge method', async () => {
+  const h = harness(false, true);
+  let signalRequest;
+  const requestSent = new Promise(resolve => { signalRequest = resolve; });
+  h.state.response = () => {
+    signalRequest();
+    return new Promise(() => {});
+  };
+  let runName, stopPreview, receipt, stopped = false, starts = 0;
+  const updates = [];
+  const AndroidWorkflow = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+    WorkflowStorage: {
+      readTaskWorkflowJson: () => '{"steps":[{"type":"gui_task","action":"collection_open_app"}]}',
+      updateTaskRun: (_dir, _id, status) => updates.push(status), runsDir: () => '/fixture'
+    },
+    WorkflowVlm: h.model.constructor,
+    Bridge: { createBridge: () => ({
+      async registerMethod({ name, method }) {
+        assert.equal(name, 'workflowPreviewStopped');
+        if (stopPreview) { throw new Error('Method already exists!'); }
+        stopPreview = method;
+      },
+      async unRegisterMethod() { throw new Error('Bridge registry retained the method'); },
+      async callMethod(name, ...args) {
+        if (name === 'workflowStartCollection') { starts++; runName = args[1]; return 'job'; }
+        assert.equal(name, 'workflowPoll');
+        if (starts === 2) { return JSON.stringify({ v: 1, status: 'done', result: JSON.stringify({
+          status: 'success', message: 'completed', resultSummary: '', steps: [], collectionModelRequests: 0
+        }) }); }
+        return JSON.stringify(stopped ? { v: 1, status: 'done', result: JSON.stringify({
+          status: 'cancelled', message: '用户取消采集', resultSummary: '', steps: [], collectionModelRequests: 0
+        }) } : { v: 1, status: 'running', tool: {
+          ...h.request, image: 'workflows/runs/' + runName + '/shot-1/page.jpg'
+        } });
+      }
+    }) },
+    DataManagerFacade: class {
+      ensureReady() {}
+      storage = { ensureDir() {}, writeJsonAtomic: (_path, value) => { receipt = value; } };
+    }
+  });
+  const pending = AndroidWorkflow.run('/fixture', { id: 'fixture' },
+    { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} }, async () => {});
+  await requestSent;
+  assert.equal(stopPreview('other-run'), false);
+  assert.equal(h.state.cancelled, false);
+  stopped = true;
+  assert.equal(stopPreview(runName), true);
+  assert.equal(h.state.cancelled, true);
+  await assert.rejects(pending, /用户取消采集/);
+  assert.equal(h.state.requests.length, 1);
+  assert.equal(receipt.status, 'cancelled');
+  assert.equal(receipt.collection_model_requests, 1);
+  assert.equal(updates.at(-1), 'cancelled');
+  const stoppedRun = runName;
+  assert.equal(stopPreview(stoppedRun), false);
+  await AndroidWorkflow.run('/fixture', { id: 'fixture' },
+    { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} }, async () => {});
+  assert.equal(starts, 2);
+  assert.equal(receipt.status, 'success');
+  assert.equal(stopPreview(stoppedRun), false);
+  assert.equal(stopPreview(runName), false);
 });
 await check('picker cancellation and stale editor selection write no image', async () => {
   let prepared=0;

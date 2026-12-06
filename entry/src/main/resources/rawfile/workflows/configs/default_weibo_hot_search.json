@@ -15,59 +15,37 @@
       "id": 2,
       "type": "gui_task",
       "action": "gui_operation",
-      "task_description": "从微博当前可见页面进入实时热搜主榜。已显示主榜的数字名次和标题时，核实后直接结束。否则点击底部「发现」，寻找并打开「更多热搜」。如先看到热搜预览或榜单标签，打开完整热搜榜并切换到「热搜」，核实显示带数字名次和标题的主榜。",
+      "task_description": "打开微博后，先定位并点击首页底部的「发现」，再找到并点击「更多热搜」。如进入的是热搜预览或其他榜单，打开完整榜单并切换到「热搜」。只有看到实时热搜主榜的数字名次和标题时才结束。",
       "ready_text": "微博实时热搜主榜",
+      "check_arrival_before_action": false,
       "allow_text_input": false,
       "on_error": "stop"
     },
     {
-      "id": 3,
-      "type": "android_accessibility",
-      "action": "collection_read_pages",
-      "task_description": "逐页读取微博实时热搜主榜第 1 至 50 名，逐条抄录可见数字名次、标题和热度，跳过未编号的置顶条目及其他榜单。热度缺失时留空。当前页读完仍要继续翻页，只有看到第 50 名、下一榜单或明确的列表尾部时才标记结束。",
-      "page_limit": 10,
-      "direction": "down",
-      "item_limit": 0,
-      "rank_max": 50,
-      "collection_fields": {
-        "rank": { "type": "integer" },
-        "title": { "type": "string" },
-        "heat": { "type": "string" }
-      },
-      "on_error": "stop"
-    },
-    {
       "id": 5,
-      "type": "if",
-      "condition": { "left": "${steps.3.output.first_ranked_title}", "operator": "!=", "right": "" },
-      "then_steps": [
+      "type": "loop",
+      "name": "读到榜单第 50 名",
+      "max_times": 1,
+      "break_if": { "type": "natural_language", "text": "已读到微博实时热搜主榜上明确标为第 50 名的条目。" },
+      "steps": [
         {
-          "id": 1,
-          "type": "gui_task",
-          "action": "gui_operation",
-          "task_description": "在微博实时热搜主榜上找数字名次为 1、标题完全为「${steps.3.output.first_ranked_title}」的条目。需要时先返回榜首。只打开这个条目，核实标题和公开正文已经可见。",
-          "on_error": "stop"
-        },
-        { "id": 2, "type": "gui_action", "action": "screenshot", "file_name": "weibo_rank1.jpg", "on_error": "stop" },
-        {
-          "id": 6,
-          "type": "tool",
-          "tool_name": "vlm_qa",
-          "inputs": {
-            "mode": "summary",
-            "image": "${steps.2.output.image_b64}",
-            "question": "仅从当前截图核对新闻主题，逐字填写可见主题标题和公开正文。只在页面可以确认属于本次微博热搜榜第 1 名「${steps.3.output.first_ranked_title}」时填写 topic_title 和 summary，无法核实时两个字段留空。不要补写截图中看不到的内容。",
-            "blocking": true,
-            "json_schema": {
-              "topic_title": { "type": "string" },
-              "summary": { "type": "string" }
-            }
+          "id": 3,
+          "type": "android_accessibility",
+          "action": "collection_read_pages",
+          "task_description": "逐页读取微博实时热搜主榜第 1 至 50 名，逐条抄录可见数字名次、标题和热度，跳过未编号的置顶条目及其他榜单。热度缺失时留空。当前页读完仍要继续翻页，只有看到第 50 名、下一榜单或明确的列表尾部时才标记结束。",
+          "page_limit": 10,
+          "direction": "down",
+          "item_limit": 0,
+          "rank_max": 50,
+          "collection_fields": {
+            "rank": { "type": "integer" },
+            "title": { "type": "string" },
+            "heat": { "type": "string" }
           },
           "on_error": "stop"
         }
       ],
-      "else_steps": [],
-      "on_error": "continue"
+      "on_error": "stop"
     },
     { "id": 4, "type": "android_accessibility", "action": "collection_preview", "on_error": "stop" }
   ]

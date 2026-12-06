@@ -7,6 +7,7 @@ import android.util.Base64
 import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
 import com.clawmate.app.task.runner.StepOutcome
+import com.clawmate.app.task.runner.WorkflowConditionDecision
 import com.clawmate.app.task.runner.WorkflowGuiTask
 import com.clawmate.app.task.runner.WorkflowModelRequest
 import com.clawmate.app.task.runner.WorkflowModelTool
@@ -52,6 +53,7 @@ class AdbCollectionSession(
     autoSave: Boolean,
     reviewTask: String,
     private val directChatCapture: Boolean,
+    private val onPreviewStop: () -> Unit = {},
 ) : WorkflowGuiTask, Closeable {
     private val review = if (autoSave) DailyReview.at(
         runName.removePrefix("android-").substringBefore('-').toLongOrNull() ?: System.currentTimeMillis(), reviewTask,
@@ -63,6 +65,7 @@ class AdbCollectionSession(
     private var port: AdbWorkflowScreenPort? = null
     private var preview: MikaDisplayCard? = null
     private var previewScope: CoroutineScope? = null
+    @Volatile private var workflowJob: Job? = null
     @Volatile private var activeStep: Job? = null
     @Volatile private var closed = false
     internal var packageName = ""
@@ -73,11 +76,36 @@ class AdbCollectionSession(
     private var chatTitle = ""
     private var workflowGoal = ""
     private var pending: GuiCollection? = null
+    private var readCondition: ReadCondition? = null
     private val displayId get() = display?.id ?: 0
 
-    internal fun bindWorkflow(definition: WorkflowDefinition) {
+    internal fun bindWorkflow(definition: WorkflowDefinition, job: Job) {
+        workflowJob = job
         workflowGoal = definition.metadata?.description.orEmpty().trim().take(300)
     }
+
+    override fun prepareReadCondition(text: String?, stopWhenMatched: Boolean) {
+        readCondition = text?.let { ReadCondition(it, stopWhenMatched) }
+    }
+
+    override suspend fun evaluateNaturalCondition(text: String, evidence: JsonObject): WorkflowConditionDecision =
+        withContext(Dispatchers.Main.immediate) {
+            check(!closed) { "工作流已结束" }
+            val screen = port
+            try {
+                val frame = screen?.let {
+                    it.waitStable(1_200)
+                    awaitCollectionFrame(it)
+                }
+                decider.evaluateCondition(text, evidence, screen, frame)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: CollectionDeclined) {
+                throw CancellationException("用户取消采集")
+            } catch (_: Exception) {
+                WorkflowConditionDecision("unknown", "无法取得有效的 Decider 条件判定")
+            }
+        }
 
     override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome = runStep {
         activePort()
@@ -92,6 +120,7 @@ class AdbCollectionSession(
         val ready = step.raw.text("ready_text")
         val allowTextInput = (step.raw["allow_text_input"] as? JsonPrimitive)?.booleanOrNull ?: true
         val arrivalMarker = ready.takeIf { !allowTextInput || step.action == "gui_operation" }.orEmpty()
+        val checkArrivalBeforeAction = (step.raw["check_arrival_before_action"] as? JsonPrimitive)?.booleanOrNull != false
         val arrival = step.raw["arrival"] as? JsonObject
         val search = step.raw["search_result"] as? JsonObject
         val clues = buildList {
@@ -101,7 +130,8 @@ class AdbCollectionSession(
             if (search != null) add("按截图核对该节点的搜索结果配置：${search.toString().take(1800)}")
         }.joinToString("\n")
         val answer = navigate(clues, limit = step.maxSteps?.coerceAtMost(40)?.toInt() ?: 20, contact = contact,
-            arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
+            arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker,
+            checkArrivalBeforeAction = checkArrivalBeforeAction)
         var imageError = ""
         val paths = if (extract) try { withContext(Dispatchers.IO) { images.publish() } }
             catch (_: IOException) { imageError = "无法保存本次工作流截图"; emptyList() } else emptyList()
@@ -247,6 +277,7 @@ class AdbCollectionSession(
         arrival: String = goal,
         allowTextInput: Boolean = true,
         arrivalMarker: String = "",
+        checkArrivalBeforeAction: Boolean = true,
     ): String {
         if (contact.isNotEmpty()) {
             chatTitle = contact
@@ -254,7 +285,8 @@ class AdbCollectionSession(
             collection.chatTarget.reached = ""
         }
         val answer = decider.navigate(activePort(), appName, goal, limit, contact,
-            allowTextInput = allowTextInput, arrivalMarker = arrivalMarker)
+            allowTextInput = allowTextInput, arrivalMarker = arrivalMarker,
+            checkArrivalBeforeAction = checkArrivalBeforeAction)
         expectedPage = if (contact.isNotEmpty()) "标题精确为「$contact」的会话" else arrival
         chatTitle = contact
         collection.chatTarget.reached = contact
@@ -370,6 +402,8 @@ class AdbCollectionSession(
     }
 
     private suspend fun readCollection(step: WorkflowStep): JsonObject {
+        val condition = readCondition
+        readCondition = null
         val prompt = step.raw.text("task_description")
         val limit = (step.raw["page_limit"] as? JsonPrimitive)?.intOrNull ?: 1
         require(limit in 1..WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT) { "采集页数须为 1 至 $WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT" }
@@ -388,28 +422,40 @@ class AdbCollectionSession(
             require(fields.ranked && mode != "append") { "榜单采集需要排名、标题和热度字段，并在同一读取节点配置分页" }
         }
         val readLimit = itemLimit.takeIf { it > 0 } ?: 80
+        val priorRows = pending?.lines.orEmpty().takeIf { mode == "append" }.orEmpty()
         if (mode == "replace") pending = null
         val read = readPages(prompt.ifEmpty { "按原文抄录目标内容。列表只读取条目，不抄录导航、输入框或按钮。" },
-            limit, direction, readLimit, fields, review.takeUnless { mode == "inspect" }, rankMax)
+            limit, direction, readLimit, fields, review.takeUnless { mode == "inspect" }, rankMax, condition, priorRows)
         if (mode == "append") pending = pending?.appending(read.record) ?: read.record
         if (mode == "replace") pending = read.record
-        return actionOutput(step, read.record, includeLeadCandidate = itemLimit == 0, end = read.end)
+        return actionOutput(step, read.record, includeLeadCandidate = itemLimit == 0, end = read.end,
+            conditionDecision = read.conditionDecision, reachedLastRank = read.reachedLastRank)
     }
 
-    private data class PageRead(val record: GuiCollection, val end: Boolean)
+    private data class ReadCondition(val text: String, val stopWhenMatched: Boolean)
+    private data class PageRead(
+        val record: GuiCollection,
+        val end: Boolean,
+        val conditionDecision: WorkflowConditionDecision?,
+        val reachedLastRank: Boolean? = null,
+    )
 
     private suspend fun readPages(prompt: String, limit: Int, direction: String, maxEntries: Int,
-        fields: CollectionFields, dateFilter: DailyReview?, rankMax: Int?,
+        fields: CollectionFields, dateFilter: DailyReview?, rankMax: Int?, condition: ReadCondition?, priorRows: List<String>,
     ): PageRead {
         require(direction in setOf("up", "down")) { "翻页方向无效" }
         val first = record(appName)
         val ranked = rankMax?.let { RankedCollectionRows(it, maxEntries) }
+        val untilRankedCondition = ranked != null && condition?.stopWhenMatched == true
+        val expectedRank = condition?.text?.let(::readConditionExpectedRank)
         val accumulator = GuiCollectionAccumulator()
         val collectedFields = linkedMapOf<String, JsonObject>()
         var partial = false
         var matched = false
         var scanned = 0
         var end = false
+        var decision: WorkflowConditionDecision? = null
+        var pagesWithoutNewRows = 0
         val screen = activePort()
         for (page in 1..limit) {
             screen.waitStable(1_200)
@@ -418,20 +464,31 @@ class AdbCollectionSession(
             val task = if (workflowGoal.isEmpty()) "" else "任务目标：$workflowGoal。"
             val entryCount = ranked?.size ?: accumulator.entryCount
             val remaining = (ranked?.limit ?: maxEntries) - entryCount
+            val evidence = condition?.let {
+                val rows = (priorRows + collectedFields.keys).distinct()
+                buildJsonObject {
+                    put("已核实去重条数", ranked?.size ?: rows.size)
+                    if (ranked != null) put("已核实名次", JsonArray(ranked.confirmedRanks.sorted().map(::JsonPrimitive)))
+                    if (rows.isNotEmpty()) put("先前条目", JsonArray(rows.take(80).map { JsonPrimitive(it.take(96)) }))
+                }
+            }
             val result = try {
                 decider.inspect(screen, appName, expectedPage,
-                    "$task$prompt 当前为第 $page 页，之前已记录 $entryCount 条，剩余名额 $remaining。", frame, fields = fields)
+                    "$task$prompt 当前为第 $page 页，之前已记录 $entryCount 条，剩余名额 $remaining。", frame,
+                    fields = fields, condition = condition?.text, conditionEvidence = evidence)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (declined: CollectionDeclined) {
                 throw declined
             } catch (failure: Exception) {
                 if (ranked == null || ranked.size == 0) throw failure
+                if (condition != null) decision = WorkflowConditionDecision("unknown", "当前页读取失败，无法核实条件")
                 break
             }
             if (!result.matches) {
                 check(matched) { "Decider 未核实当前画面是本次采集的目标页面" }
                 partial = true
+                decision = result.conditionDecision
                 break
             }
             matched = true
@@ -450,8 +507,13 @@ class AdbCollectionSession(
                 for (text in rows) collectedFields.putIfAbsent(text, entries[text]?.fields ?: JsonObject(emptyMap()))
                 accumulator.append(first.copy(lines = rows))
             }
-            end = result.end || ranked?.reachedLastRank == true
-            if (end || ranked?.finished == true || !added && (dateFilter == null || ranked != null) && page > 1) break
+            decision = result.conditionWithVerifiedRank(ranked?.confirmedRanks, expectedRank)
+            // A page can look like the list's end before a configured rank is verified.
+            end = ranked?.reachedLastRank == true || result.end && !untilRankedCondition
+            pagesWithoutNewRows = if (added) 0 else pagesWithoutNewRows + 1
+            val noProgress = if (untilRankedCondition) pagesWithoutNewRows >= 2
+                else !added && (dateFilter == null || ranked != null) && page > 1
+            if (condition?.stopWhenMatched == true && decision?.state == "matched" || end || ranked?.finished == true || noProgress) break
             if (page == limit || !accumulator.hasCapacity || accumulator.entryCount >= maxEntries) {
                 partial = partial || accumulator.entryCount < maxEntries && (limit > 1 || !accumulator.hasCapacity)
                 break
@@ -460,10 +522,11 @@ class AdbCollectionSession(
             if (moved.changed == false) break
         }
         check(matched) { "尚未核实目标页" }
-        if (ranked != null) return PageRead(ranked.record(first, scanned), end)
+        if (ranked != null) return PageRead(ranked.record(first, scanned), end, decision,
+            rankMax in ranked.confirmedRanks)
         val record = accumulator.record(first, incomplete = partial)
         val structured = if (fields.isEmpty) emptyList() else record.lines.map { collectedFields.getValue(it) }
-        return PageRead(record.copy(pages = scanned, items = structured), end)
+        return PageRead(record.copy(pages = scanned, items = structured), end, decision)
     }
 
     private fun GuiCollection.appending(page: GuiCollection): GuiCollection {
@@ -526,8 +589,12 @@ class AdbCollectionSession(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val card = MikaDisplayCard(activity, appName, agent, scope,
             MikaPreviewState(zoomed = true, hidden = false), false, null, ownerToken = token) {
-            activeStep?.cancel(CancellationException("用户停止采集"))
-            close()
+            (workflowJob ?: activeStep)?.cancel(CancellationException("用户取消采集"))
+            try {
+                onPreviewStop()
+            } finally {
+                close()
+            }
         }
         try {
             card.show()
@@ -560,9 +627,14 @@ class AdbCollectionSession(
 
     private companion object {
         fun actionOutput(step: WorkflowStep, record: GuiCollection? = null, includeLeadCandidate: Boolean = false,
-            end: Boolean? = null) = buildJsonObject {
+            end: Boolean? = null, conditionDecision: WorkflowConditionDecision? = null,
+            reachedLastRank: Boolean? = null) = buildJsonObject {
             put("action", step.action)
             end?.let { put("end", it) }
+            reachedLastRank?.let { put("reached_last_rank", it) }
+            conditionDecision?.let { decision ->
+                put("condition_decision", buildJsonObject { put("state", decision.state); put("reason", decision.reason) })
+            }
             record?.let {
                 put("pages", it.pages); put("lines", it.lines.size); put("partial", it.partial)
                 if (it.items.isNotEmpty() || step.raw["collection_fields"] != null) put("items", JsonArray(it.items))

@@ -9,7 +9,11 @@ const workflowSources = 'entry/src/main/ets/';
 const bundledConfigs = 'entry/src/main/resources/rawfile/workflows/configs/';
 function module(file, names, ports = {}) {
   if (names.split(',').includes('AndroidWorkflow')) {
-    ports = { ...module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'), ...ports };
+    const { Bridge, ...otherPorts } = ports;
+    ports = { ...module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'),
+      Bridge: { createBridge: (...args) => ({
+        async registerMethod() {}, async unRegisterMethod() {}, ...Bridge.createBridge(...args)
+      }) }, ...otherPorts };
   }
   const source = fs.readFileSync(file, 'utf8').replace(/^import\s+[^;]+;\s*/gm, '')
     .replace(/^export\s*\{[^}]+\}(?:\s*from[^;]+)?;\s*/gm, '');
@@ -785,6 +789,34 @@ await check('ordinary nested gui_task uses the ADB collection host and preserves
   const record = JSON.parse(payload);
   assert.equal(record.status, 'blocked');
   assert.deepEqual(record.steps, steps);
+});
+
+await check('a nested natural-language condition can use the native Decider without a display', async () => {
+  const raw = JSON.stringify({ steps: [{ id: 1, type: 'loop', times: 1, steps: [{
+    id: 1, type: 'if', condition: { type: 'natural_language', text: '任务输出里有有效记录' }, then_steps: []
+  }] }] });
+  const calls = [];
+  let receipt;
+  const { AndroidWorkflow } = module('entry/src/main/ets/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
+    WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
+    ensureCollectionAccess: () => assert.fail('condition without a screen requested display access'),
+    DataManagerFacade: class {
+      storage = { ensureDir() {}, writeJsonAtomic(_path, value) { receipt = value; } };
+      ensureReady() {}
+    },
+    Bridge: { createBridge: () => ({ async callMethod(name, ...args) {
+      calls.push(name);
+      if (name === 'workflowStartCollection') { assert.equal(args[0], raw); return 'native-condition'; }
+      assert.equal(name, 'workflowPoll');
+      return JSON.stringify({ v: 1, status: 'done', result: JSON.stringify({
+        status: 'success', message: 'done', steps: [], resultSummary: '', collectionModelRequests: 1
+      }) });
+    } }) }
+  });
+  await AndroidWorkflow.run('/fixture', { id: 'condition' }, { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} });
+  assert.deepEqual(calls, ['workflowStartCollection', 'workflowPoll']);
+  assert.equal(receipt.source_kind, 'android_workflow_model');
+  assert.equal(receipt.collection_model_requests, 1);
 });
 
 await check('virtual collection in a nested branch needs no model configuration and records the native request count', async () => {

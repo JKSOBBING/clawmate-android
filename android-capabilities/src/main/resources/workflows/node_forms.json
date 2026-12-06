@@ -83,26 +83,6 @@
         }
       }
     ],
-    "comparison": [
-      { "key": "left", "label": "左侧值", "kind": "json", "hint": "支持 JSON 值或带引号的变量表达式。", "initial": "${loop.index}" },
-      {
-        "key": "operator",
-        "label": "比较方式",
-        "kind": "select",
-        "options": [
-          { "value": "==", "label": "等于" },
-          { "value": "!=", "label": "不等于" },
-          { "value": "contains", "label": "包含" },
-          { "value": "not_contains", "label": "不包含" },
-          { "value": ">", "label": "大于" },
-          { "value": ">=", "label": "大于等于" },
-          { "value": "<", "label": "小于" },
-          { "value": "<=", "label": "小于等于" }
-        ],
-        "initial": "=="
-      },
-      { "key": "right", "label": "右侧值", "kind": "json", "hint": "布尔值和数字可以直接输入，文字或变量表达式加双引号。", "initial": 1 }
-    ],
     "collection": [
       {
         "key": "package_name",
@@ -939,13 +919,12 @@
         },
         {
           "key": "break_if",
-          "label": "提前结束条件",
-          "kind": "object",
-          "initial": { "left": "${loop.index}", "operator": "==", "right": 1 },
-          "fields": [
-            { "ref": "comparison" }
-          ],
-          "hint": "每轮执行后检查。也可沿用已有的布尔值或变量表达式。"
+          "label": "停止条件",
+          "kind": "natural_condition",
+          "required": true,
+          "max": 800,
+          "initial": { "type": "natural_language", "text": "" },
+          "hint": "描述看到什么或读到什么时退出循环。"
         },
         {
           "key": "on_error",
@@ -967,12 +946,10 @@
         {
           "key": "condition",
           "label": "分支条件",
-          "kind": "object",
-          "initial": { "left": true, "operator": "==", "right": true },
-          "fields": [
-            { "ref": "comparison" }
-          ],
-          "hint": "满足条件时执行真分支。既有的布尔值或变量表达式也可作为条件。"
+          "kind": "natural_condition",
+          "required": true,
+          "max": 800,
+          "hint": "描述在什么情况下执行成立分支。"
         },
         {
           "key": "on_error",

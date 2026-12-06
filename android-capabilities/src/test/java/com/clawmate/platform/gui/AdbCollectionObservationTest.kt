@@ -39,6 +39,21 @@ class AdbCollectionObservationTest {
         assertTrue(frames.shouldInspect(changed.copy(capturedAtNanos = 9L)))
     }
 
+    @Test fun actionFirstArrivalCheckWaitsForAnAppliedAction() {
+        val initial = WorkflowVisualObservation(
+            1, ScreenSnapshot("initial", "example.app", emptyList(), 100, 100),
+            null, FrameGrid(10, 10, IntArray(100)), emptyList(), 1L,
+        )
+        val frames = CollectionArrivalFrames(checkBeforeAction = false)
+        assertFalse(frames.shouldInspect(initial))
+        assertFalse(frames.shouldInspect(initial.copy(capturedAtNanos = 2L)))
+
+        frames.recordTap(listOf(10, 20, 80, 90))
+        frames.recordAction()
+        assertTrue(frames.shouldInspect(initial.copy(capturedAtNanos = 3L)))
+        assertFalse(frames.shouldInspect(initial.copy(capturedAtNanos = 4L)))
+    }
+
     @Test fun matchesDoNotAcceptQuotedBooleans() {
         assertThrows(IllegalStateException::class.java) {
             parseCollectionObservation("""{"matches":"true","items":[],"end":false}""")
@@ -91,6 +106,55 @@ class AdbCollectionObservationTest {
     @Test fun unmatchedPageMayOmitItemsButMatchedPageMustSupplyThem() {
         assertFalse(parseCollectionObservation("""{"matches":false}""").matches)
         assertThrows(IllegalStateException::class.java) { parseCollectionObservation("""{"matches":true}""") }
+    }
+
+    @Test fun conditionCanUseRankEvidenceFromTheSameRead() {
+        val page = """{
+            "matches":true,"items":[{"title":"榜尾条目","rank":50}],"end":true,
+            "condition_decision":{"state":"matched","reason":"可见榜单第 50 名","matched_rank":50}
+        }"""
+        val result = parseCollectionObservation(page, expectCondition = true)
+        assertEquals(50, result.conditionMatchedRank)
+        assertEquals("matched", result.conditionWithVerifiedRank(setOf(49, 50))?.state)
+        assertEquals("unknown", result.conditionWithVerifiedRank(setOf(49))?.state)
+        assertEquals(null, parseCollectionObservation(page).conditionDecision)
+    }
+
+    @Test fun omittedMalformedOrUnverifiedConditionResultsAreUnknown() {
+        val result = parseCollectionObservation("""{"matches":true,"items":[],"end":true}""", expectCondition = true)
+        assertTrue(result.end)
+        assertEquals("unknown", result.conditionDecision?.state)
+        val mismatched = parseCollectionObservation("""{
+            "matches":false,"condition_decision":{"state":"matched","reason":"当前页有榜尾"}
+        }""", expectCondition = true)
+        assertEquals("unknown", mismatched.conditionDecision?.state)
+        assertEquals("unknown", parseCollectionConditionDecision("""{"state":true,"reason":"可见"}""").state)
+        assertEquals("unknown", parseCollectionConditionDecision("""{"state":"matched","reason":""}""").state)
+        assertEquals("not_matched", parseCollectionConditionDecision("""{"state":"not_matched","reason":"仅见第 10 至 20 名"}""").state)
+    }
+
+    @Test fun requestedRankMustBePresentEvenIfDeciderSaysAnotherRankMatches() {
+        val requestedRank = readConditionExpectedRank("已读到微博实时热搜主榜上明确标为第 50 名的条目。")
+        val page = parseCollectionObservation("""{
+            "matches":true,"items":[{"title":"可见条目","rank":43}],"end":false,
+            "condition_decision":{"matched":true,"reason":"看到第 43 名","matched_rank":43}
+        }""", expectCondition = true)
+        assertEquals(50, requestedRank)
+        assertEquals("not_matched", page.conditionWithVerifiedRank(setOf(43), requestedRank)?.state)
+        assertEquals("matched", page.conditionWithVerifiedRank(setOf(43, 50), requestedRank)?.state)
+        assertEquals(null, readConditionExpectedRank("累计读到 50 条"))
+        assertEquals(null, readConditionExpectedRank("看到第 43 名或第 50 名"))
+    }
+
+    @Test fun tinyCombinedConditionSchemaKeepsAllExtractedRows() {
+        val page = parseCollectionObservation("""{
+            "matches":true,"items":[{"title":"倒数第二条","rank":49},{"title":"榜尾条目","rank":50}],"end":true,
+            "condition_decision":{"matched":true,"reason":"已看到第 50 名","matched_rank":50}
+        }""", expectCondition = true)
+        assertEquals(listOf(49, 50), page.entries.map(CollectionEntry::rank))
+        assertEquals("matched", page.conditionWithVerifiedRank(setOf(49, 50))?.state)
+        assertEquals("not_matched", parseCollectionConditionDecision("""{"matched":false,"reason":"仅见第 20 名"}""").state)
+        assertEquals("unknown", parseCollectionConditionDecision("""{"matched":"true","reason":"并非真正的布尔值"}""").state)
     }
 
     @Test fun retainsOnlyRequestedTypedScalarsIncludingNestedFields() {

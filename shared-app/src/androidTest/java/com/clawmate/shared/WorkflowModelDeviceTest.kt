@@ -1,10 +1,13 @@
 package com.clawmate.shared
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
 import android.graphics.*
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,8 +15,10 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.clawmate.platform.display.BackgroundDisplay
 import org.json.*
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -64,6 +69,43 @@ class WorkflowModelDeviceTest {
         assertFalse(bridge.workflowToolReply(id,request,"{}")); assertEquals("missing",JSONObject(bridge.workflowPoll(id)).getString("status"))
         assertThrows(IllegalArgumentException::class.java){bridge.imagePrepareStart("[\"file:///etc/hosts\"]")}
         evidence("modelCancel","Actual pending wait cancellation rejects late replies; image preparation refuses paths outside private roots")
+    }
+
+    @Test fun previewStopCancelsWorkflowWhileWaitingForModel() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("previewStopDuringModel") == "true")
+        val pkg = "com.clawmate.gui.fixture"
+        assertNotNull("Install the synthetic GUI fixture", context.packageManager.getLaunchIntentForPackage(pkg))
+        withBridge { bridge ->
+            val ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            ui.serviceInfo = ui.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            val helperDeadline = SystemClock.elapsedRealtime() + 35_000
+            while (!BackgroundDisplay.available && SystemClock.elapsedRealtime() < helperDeadline) SystemClock.sleep(100)
+            assertTrue("Connect the virtual display helper", BackgroundDisplay.available)
+            val raw = JSONObject(workflow("file:///fixture.jpg", "answer"))
+            val model = raw.getJSONArray("steps").getJSONObject(0).put("id", 2)
+            val open = JSONObject().put("id", 1).put("type", "gui_task")
+                .put("action", "collection_open_app").put("package_name", pkg)
+            raw.put("steps", JSONArray().put(open).put(model))
+            val id = bridge.workflowStartCollection(raw.toString(), "android-${System.currentTimeMillis()}-1", false, "")
+            try {
+                val request = poll(bridge, id) { it.has("tool") }.getJSONObject("tool")
+                val requestId = request.getString("id")
+                assertEquals("answer", request.getString("mode"))
+                assertTrue(bridge.workflowToolPending(id, requestId))
+                val stop = ui.windows.asSequence().filter { it.title?.toString() == "ClawMate 虚拟屏预览" }
+                    .mapNotNull { it.root }.flatMap { it.findAccessibilityNodeInfosByText("停止").asSequence() }
+                    .firstOrNull { it.isVisibleToUser && it.text?.toString() == "停止" && it.isClickable }
+                assertTrue("Activate the preview's own Stop button", stop?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+                val result = JSONObject(poll(bridge, id) { it.getString("status") == "done" }.getString("result"))
+                assertEquals("cancelled", result.getString("status"))
+                assertFalse(bridge.workflowToolPending(id, requestId))
+                assertFalse(bridge.workflowToolReply(id, requestId, """{"response":"late reply"}"""))
+            } finally {
+                bridge.workflowCancel(id)
+            }
+        }
     }
     private fun click(text: String): Boolean {
         if (DeviceTestTimeouts.multiplier > 1 && text == "任务" && DeviceTestTimeouts.clickNavigation(text)) return true

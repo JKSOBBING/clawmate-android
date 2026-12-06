@@ -71,8 +71,13 @@ class FileWorkflowDailyLogSink(private val baseDir: File) : WorkflowDailyLogSink
     )?.absolutePath
 }
 
+data class WorkflowConditionDecision(val state: String, val reason: String = "")
+
 fun interface WorkflowGuiTask {
     fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {}
+    fun prepareReadCondition(text: String?, stopWhenMatched: Boolean) {}
+    suspend fun evaluateNaturalCondition(text: String, evidence: JsonObject): WorkflowConditionDecision =
+        WorkflowConditionDecision("unknown", "当前执行器无法判断自然语言条件")
     fun isStandaloneLaunch(goal: String): Boolean = false
     suspend fun awaitPostSwipeWait(millis: Long, previous: JsonObject?): Boolean = false
     suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome
@@ -259,37 +264,67 @@ class WorkflowRunnerImpl(
         return session.summaryEntries.values.mapNotNull { entry -> sink.append(entry.day, fileName, entry.text, metadata) }.lastOrNull()
     }
 
-    private suspend fun executeSteps(session: Session, steps: List<WorkflowStep>, deadline: Long) {
+    private data class ReadCondition(val text: String, val stopWhenMatched: Boolean)
+
+    private class LoopCheckpoint(val text: String) {
+        var decision: WorkflowConditionDecision? = null
+        val matched: Boolean get() = decision?.state == "matched"
+    }
+
+    private suspend fun executeSteps(
+        session: Session,
+        steps: List<WorkflowStep>,
+        deadline: Long,
+        checkpoint: LoopCheckpoint? = null,
+    ): Int {
+        var adjacentDecision: WorkflowConditionDecision? = null
+        var executed = 0
         for ((index, step) in steps.withIndex()) {
-            if (session.blocked != null) break
+            if (session.blocked != null || checkpoint?.matched == true) break
+            val next = steps.getOrNull(index + 1)
             if (step.type == "gui_task") {
                 val useExperience = boolOf(step.raw["use_experience"]) ?: boolOf(session.defaults["use_experience"]) ?: true
-                guiTask?.prepareStep(session.purpose, steps.getOrNull(index + 1), useExperience)
+                guiTask?.prepareStep(session.purpose, next, useExperience)
             }
-            executeStep(session, step, deadline)
+            val adjacentText = naturalConditionText(next?.takeIf { it.type == "if" }?.raw?.get("condition"))
+            val readCondition = if (step.action == "collection_read_pages") {
+                (checkpoint?.text ?: adjacentText)?.let { ReadCondition(it, stopWhenMatched = checkpoint != null) }
+            } else null
+            val decision = executeStep(session, step, deadline, readCondition, adjacentDecision, checkpoint)
+            executed++
+            adjacentDecision = decision?.takeIf { adjacentText != null && readCondition?.text == adjacentText }
+            // Test the read before a later sibling or enclosing branch can swipe past it.
+            if (readCondition?.stopWhenMatched == true) checkpoint?.decision = decision
         }
+        return executed
     }
 
     private suspend fun executeStep(
         session: Session,
         step: WorkflowStep,
         deadlineNanos: Long,
-    ) {
-        if (session.blocked != null) return
+        readCondition: ReadCondition?,
+        adjacentDecision: WorkflowConditionDecision?,
+        checkpoint: LoopCheckpoint?,
+    ): WorkflowConditionDecision? {
+        if (session.blocked != null) return null
         if (nowNanos() >= deadlineNanos) {
             session.limitExceeded = true
             block(session, RunStatus.FAILED, "工作流超过执行时限")
             session.results += StepResult(session.prefix + step.id, step.type, RunStatus.FAILED, "timeout")
-            return
+            return null
         }
-        if (!ensureBudget(session, step, "top-level step")) return
+        if (!ensureBudget(session, step, "top-level step")) return null
         val started = nowNanos()
         val outcome = try {
-            execute(session, step, deadlineNanos)
+            readCondition?.let { guiTask?.prepareReadCondition(it.text, it.stopWhenMatched) }
+            execute(session, step, deadlineNanos, adjacentDecision, checkpoint)
         } catch (diagnostic: WorkflowStepDiagnosticException) {
             diagnostic.outcome()
         } catch (invalid: IllegalArgumentException) {
             StepOutcome.Failure(invalid.message ?: "工作流参数无效")
+        } finally {
+            if (readCondition != null) guiTask?.prepareReadCondition(null, false)
         }
         if (session.blocked == null) {
             applyOutcome(session, step, outcome, (nowNanos() - started) / 1_000_000L)
@@ -301,9 +336,18 @@ class WorkflowRunnerImpl(
             session.blocked = null
             session.blockedMessage = ""
         }
+        if (readCondition == null || outcome !is StepOutcome.Success) return null
+        val receipt = outcome.output["condition_decision"] as? JsonObject ?: return null
+        return WorkflowConditionDecision(stringOf(receipt["state"]).orEmpty(), stringOf(receipt["reason"]).orEmpty()).verified()
     }
 
-    private suspend fun execute(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
+    private suspend fun execute(
+        session: Session,
+        step: WorkflowStep,
+        deadlineNanos: Long,
+        adjacentDecision: WorkflowConditionDecision?,
+        checkpoint: LoopCheckpoint?,
+    ): StepOutcome {
         if (step.type in setOf("gui_action", "gui_task", "android_accessibility") && step.action in
             setOf("collection_open_app", "collection_read_pages", "collection_preview")) {
             val raw = step.raw.mapValues { (_, value) ->
@@ -335,8 +379,8 @@ class WorkflowRunnerImpl(
                 else executeGuiTask(session, step, deadlineNanos)
             "gui_action" -> executeGuiAction(session, step, deadlineNanos)
             "tool" -> executeTool(session, step, deadlineNanos)
-            "loop" -> executeLoop(session, step, deadlineNanos)
-            "if" -> executeIf(session, step, deadlineNanos)
+            "loop" -> executeLoop(session, step, deadlineNanos, checkpoint)
+            "if" -> executeIf(session, step, deadlineNanos, adjacentDecision, checkpoint)
             else -> StepOutcome.Unsupported("unknown step type '${step.type}' cannot be executed by this bounded runner.")
         }
     }
@@ -714,22 +758,35 @@ class WorkflowRunnerImpl(
         session: Session,
         step: WorkflowStep,
         deadlineNanos: Long,
+        enclosingCheckpoint: LoopCheckpoint?,
     ): StepOutcome {
         val rawTimes = step.raw["max_times"] ?: step.raw["times"] ?: step.times?.let(::JsonPrimitive)
         val times = rawTimes?.let { WorkflowVariableResolver.resolve(it.jsonText()) { expr -> session.lookup(expr) }.toDoubleOrNull() } ?: 0.0
         require(times.isFinite() && times <= maxLoopIterations) { "loop times=$times exceeds per-loop bound of $maxLoopIterations" }
         val limit = kotlin.math.ceil(times).toInt().coerceAtLeast(0)
+        val condition = step.raw["break_if"]
+        val natural = if (condition.isNaturalWorkflowCondition()) requireNaturalConditionText(condition) else null
         val iterations = mutableListOf<JsonObject>()
         var broke = false
         for (i in 1..limit) {
             val path = "${session.prefix}${step.id}.iter$i"
+            var decision: WorkflowConditionDecision? = null
             broke = session.scoped("$path.", i, limit) {
-                executeSteps(session, step.steps, deadlineNanos)
-                session.blocked == null && session.condition(step.raw["break_if"])
+                val checkpoint = natural?.let(::LoopCheckpoint)
+                executeSteps(session, step.steps, deadlineNanos, checkpoint ?: enclosingCheckpoint)
+                if (session.blocked != null || enclosingCheckpoint?.matched == true) false
+                else if (checkpoint == null) session.condition(condition)
+                else {
+                    decision = checkpoint.decision ?: evaluateNaturalCondition(session, checkpoint.text, deadlineNanos)
+                    decision?.state == "matched"
+                }
             }
             if (session.blocked != null) break
-            iterations += buildJsonObject { put("iteration", i); put("prefix", path); put("break_triggered", broke) }
-            if (broke) break
+            iterations += buildJsonObject {
+                put("iteration", i); put("prefix", path); put("break_triggered", broke)
+                decision?.let { put("condition_decision", it.toJson()) }
+            }
+            if (broke || enclosingCheckpoint?.matched == true) break
         }
         return StepOutcome.Success(buildJsonObject {
             put("times", iterations.size); put("max_times", limit); put("broke_early", broke)
@@ -737,18 +794,83 @@ class WorkflowRunnerImpl(
         })
     }
 
-    private suspend fun executeIf(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
+    private suspend fun executeIf(
+        session: Session,
+        step: WorkflowStep,
+        deadlineNanos: Long,
+        adjacentDecision: WorkflowConditionDecision?,
+        checkpoint: LoopCheckpoint?,
+    ): StepOutcome {
         val condition = step.raw["condition"] ?: step.condition?.let {
             buildJsonObject { it.left?.let { v -> put("left", v) }; put("operator", it.operator); it.right?.let { v -> put("right", v) } }
         }
-        val matched = session.condition(condition)
+        val decision = if (condition.isNaturalWorkflowCondition()) {
+            val text = requireNaturalConditionText(condition)
+            adjacentDecision ?: evaluateNaturalCondition(session, text, deadlineNanos)
+        } else null
+        if (decision?.state == "unknown") {
+            return StepOutcome.Failure(decision.reason.ifBlank { "Decider 无法确认条件是否成立" },
+                buildJsonObject { put("condition_decision", decision.toJson()) })
+        }
+        val matched = decision?.let { it.state == "matched" } ?: session.condition(condition)
         val branch = if (matched) "then" else "else"
         val children = if (matched) step.thenSteps else step.elseSteps
-        session.scoped("${session.prefix}${step.id}.$branch.") {
-            executeSteps(session, children, deadlineNanos)
+        val executed = session.scoped("${session.prefix}${step.id}.$branch.") {
+            executeSteps(session, children, deadlineNanos, checkpoint)
         }
         return StepOutcome.Success(buildJsonObject {
-            put("matched", matched); put("branch", branch); put("executed_step_count", children.size)
+            put("matched", matched); put("branch", branch); put("executed_step_count", executed)
+            decision?.let { put("condition_decision", it.toJson()) }
+        })
+    }
+
+    private fun WorkflowConditionDecision.verified(): WorkflowConditionDecision =
+        if (state in setOf("matched", "not_matched", "unknown")) copy(reason = reason.take(500))
+        else WorkflowConditionDecision("unknown", "Decider 返回无效的条件结果")
+
+    private fun WorkflowConditionDecision.toJson(): JsonObject = buildJsonObject {
+        put("state", state)
+        put("reason", reason)
+    }
+
+    private suspend fun evaluateNaturalCondition(session: Session, text: String, deadline: Long): WorkflowConditionDecision {
+        val port = guiTask ?: return WorkflowConditionDecision("unknown", "此自然语言条件需要 Decider")
+        val remaining = ((deadline - nowNanos()) / 1_000_000L).coerceAtMost(45_000)
+        val decision = if (remaining > 0) {
+            try {
+                withTimeout(remaining) { port.evaluateNaturalCondition(text, conditionEvidence(session)) }.verified()
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                WorkflowConditionDecision("unknown", "Decider 判断条件超时")
+            }
+        } else WorkflowConditionDecision("unknown", "工作流超过执行时限")
+        if (nowNanos() >= deadline) {
+            session.limitExceeded = true
+            block(session, RunStatus.FAILED, "工作流超过执行时限")
+        }
+        return decision
+    }
+
+    private fun conditionEvidence(session: Session): JsonObject = buildJsonObject {
+        put("loop", buildJsonObject {
+            put("index", session.loopIndex)
+            put("count", session.loopCount)
+        })
+        put("steps", buildJsonObject {
+            for ((id, receipt) in session.stepReceipts.entries.toList().takeLast(6)) {
+                put(id, buildJsonObject {
+                    put("type", receipt.type)
+                    put("status", receipt.status.name.lowercase())
+                    val output = session.stepOutputs[id]
+                    if (receipt.status == RunStatus.SUCCESS && output != null) {
+                        val fields = JsonObject(output - "image" - "image_b64" - "chat_frame_context" -
+                            "result_screenshot_path" - "result_screenshot_paths" - "image_path" - "source_screenshot")
+                        val encoded = fields.toString()
+                        if (encoded.length <= 2000) put("output", fields)
+                        else put("output_excerpt", encoded.take(2000))
+                    }
+                })
+            }
         })
     }
 
@@ -862,6 +984,19 @@ internal object LazyIsoDate {
 }
 
 private fun JsonElement.jsonText(): String = (this as? JsonPrimitive)?.content ?: toString()
+
+internal const val NATURAL_WORKFLOW_CONDITION_MAX_CHARS = 800
+
+internal fun JsonElement?.isNaturalWorkflowCondition(): Boolean =
+    (this as? JsonObject)?.get("type") == JsonPrimitive("natural_language")
+
+internal fun naturalConditionText(condition: JsonElement?): String? =
+    (condition as? JsonObject)?.takeIf { it.isNaturalWorkflowCondition() }
+        ?.get("text")?.let { it as? JsonPrimitive }?.takeIf { it.isString }
+        ?.content?.trim()?.takeIf { it.length in 1..NATURAL_WORKFLOW_CONDITION_MAX_CHARS }
+
+private fun requireNaturalConditionText(condition: JsonElement?): String =
+    requireNotNull(naturalConditionText(condition)) { "请输入 1 至 $NATURAL_WORKFLOW_CONDITION_MAX_CHARS 字的自然语言条件" }
 
 /** Mirrors WorkflowRunner.ets evaluateCondition and normalizeConditionValue. */
 internal object ConditionEvaluator {

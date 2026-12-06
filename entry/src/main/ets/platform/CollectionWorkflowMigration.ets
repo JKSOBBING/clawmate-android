@@ -37,6 +37,8 @@ interface XhsSearchTerms {
 }
 
 const FORMER_WEIBO_OPEN_MARKER: string = '微博实时热搜主榜';
+const LEGACY_WEIBO_ENTRY: string = '如果已看到微博实时热搜主榜的数字名次和标题，直接结束。否则点击底部「发现」，打开「更多热搜」，进入「热搜」标签，核实显示带数字名次和标题的主榜。';
+const PREVIOUS_WEIBO_ENTRY: string = '从微博当前可见页面进入实时热搜主榜。已显示主榜的数字名次和标题时，核实后直接结束。否则点击底部「发现」，寻找并打开「更多热搜」。如先看到热搜预览或榜单标签，打开完整热搜榜并切换到「热搜」，核实显示带数字名次和标题的主榜。';
 const CONTACT_REF: string = '${context.contact_name}';
 const FORMER_CHAT_OPEN_GOAL: string = '打开指定联系人的聊天，逐页核对截图中的消息。';
 
@@ -290,12 +292,23 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       if (branch) { changed = migrateSteps(branch, wechat, weibo, xhs) || changed; }
     }
     if (step.action === 'collection_open_app' && step.package_name === 'com.sina.weibo' &&
-      step.ready_text === FORMER_WEIBO_OPEN_MARKER && !step.task_description && !step.route?.length) {
+      !step.task_description && !step.route?.length && (!step.ready_text || step.ready_text === FORMER_WEIBO_OPEN_MARKER)) {
       const next = steps.slice(index + 1).find((candidate: WorkflowStep): boolean =>
         candidate.operation_mode !== 'wait' && !(candidate.type === 'gui_action' && candidate.action === 'sleep'));
       if (next?.action === 'gui_operation' && next.ready_text === FORMER_WEIBO_OPEN_MARKER) {
-        step.ready_text = undefined;
-        changed = true;
+        if (step.ready_text === FORMER_WEIBO_OPEN_MARKER) {
+          step.ready_text = undefined;
+          changed = true;
+        }
+        if (weibo && next.type === 'gui_task' && (!next.operation_mode || next.operation_mode === 'model') &&
+          next.check_arrival_before_action === undefined &&
+          (next.task_description === LEGACY_WEIBO_ENTRY || next.task_description === PREVIOUS_WEIBO_ENTRY)) {
+          const stock = weibo.steps[1];
+          next.task_description = stock.task_description;
+          next.allow_text_input = next.allow_text_input ?? stock.allow_text_input;
+          next.check_arrival_before_action = stock.check_arrival_before_action;
+          changed = true;
+        }
       }
     }
     if (step.type === 'android_accessibility' && step.action === 'collection_open_app') {
@@ -342,10 +355,18 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       const tab = step.target_text?.trim() || '热搜';
       step.type = 'gui_task';
       step.action = 'gui_operation';
-      step.task_description = step.task_description || (stock.task_description || '').replace('进入「热搜」', '进入「' + tab + '」');
       step.ready_text = step.ready_text || stock.ready_text;
+      if (!step.task_description && tab === '热搜' && step.ready_text === stock.ready_text &&
+        step.check_arrival_before_action === undefined) {
+        step.task_description = stock.task_description;
+        step.allow_text_input = step.allow_text_input ?? stock.allow_text_input;
+        step.check_arrival_before_action = stock.check_arrival_before_action;
+      } else if (!step.task_description) {
+        step.task_description = LEGACY_WEIBO_ENTRY.replace('进入「热搜」', '进入「' + tab + '」');
+      }
     } else if (weibo && step.action === 'weibo_read_hot') {
-      const stock = weibo.steps[2];
+      const stock = weibo.steps[2].steps?.[0];
+      if (!stock) { continue; }
       step.type = 'android_accessibility';
       step.action = 'collection_read_pages';
       step.task_description = step.task_description || stock.task_description;
@@ -359,7 +380,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       step.type = 'android_accessibility';
       step.action = 'collection_preview';
       if (boardRead && steps[index - 1] === boardRead && (boardRead.item_limit ?? 0) === 0) {
-        steps.splice(index++, 0, makeWeiboLead(weibo.steps[3], boardRead.id, ids));
+        steps[index - 1] = makeWeiboReadLoop(weibo.steps[2], boardRead, ids.next());
       }
       boardRead = undefined;
     } else if (xhs && step.action === 'xhs_public_notes') {
@@ -401,7 +422,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
     }
     changed = true;
   }
-  return changed;
+  return (weibo !== undefined && migrateWeiboLead(steps, weibo.steps[2])) || changed;
 }
 
 function isPriorXhsSearchOpener(steps: WorkflowStep[], index: number, template: WorkflowStep): boolean {
@@ -453,22 +474,49 @@ function newXhsSearchOpener(template: WorkflowStep, id: number, onError: string)
   return step;
 }
 
-function makeWeiboLead(template: WorkflowStep, readId: number | string, ids: CollectionNodeIds): WorkflowStep {
-  const branch = cloneCollectionStep(template);
-  branch.id = ids.next();
-  const reference = '${steps.' + String(readId) + '.output.first_ranked_title}';
-  const stockReference = '${steps.3.output.first_ranked_title}';
-  branch.condition = { left: reference, operator: '!=', right: '' };
-  const children = branch.then_steps || [];
-  if (children.length !== 3 || !children[2].inputs) { throw new Error('微博榜首节点配置不完整'); }
-  const childIds = new CollectionNodeIds(children);
-  // Avoid shadowing a user-defined parent ID inside the condition's own scope.
-  for (const child of children) {
-    if (String(child.id) === String(readId)) { child.id = childIds.next(); }
+function makeWeiboReadLoop(template: WorkflowStep, read: WorkflowStep, id: number | string): WorkflowStep {
+  const loop = cloneCollectionStep(template);
+  loop.id = id;
+  loop.steps = [read];
+  return loop;
+}
+
+function isStockWeiboLead(step: WorkflowStep, read: WorkflowStep): boolean {
+  if (step.type !== 'if' || typeof step.condition !== 'object' || !step.condition || step.else_steps?.length ||
+    step.on_error !== 'continue' || step.name?.trim() || step.then_steps?.length !== 3) { return false; }
+  const reference = '${steps.' + String(read.id) + '.output.first_ranked_title}';
+  const open = step.then_steps[0];
+  const shot = step.then_steps[1];
+  const summary = step.then_steps[2];
+  return step.condition.left === reference && step.condition.operator === '!=' && step.condition.right === '' &&
+    open.type === 'gui_task' && open.action === 'gui_operation' &&
+    open.task_description === '在微博实时热搜主榜上找数字名次为 1、标题完全为「' + reference +
+      '」的条目。需要时先返回榜首。只打开这个条目，核实标题和公开正文已经可见。' &&
+    shot.type === 'gui_action' && shot.action === 'screenshot' && shot.file_name === 'weibo_rank1.jpg' &&
+    summary.type === 'tool' && summary.tool_name === 'vlm_qa' && summary.inputs?.blocking === true &&
+    summary.inputs?.question === '仅从当前截图核对新闻主题，逐字填写可见主题标题和公开正文。只在页面可以确认属于本次微博热搜榜第 1 名「' +
+      reference + '」时填写 topic_title 和 summary，无法核实时两个字段留空。不要补写截图中看不到的内容。';
+}
+
+function migrateWeiboLead(steps: WorkflowStep[], template: WorkflowStep): boolean {
+  let changed = false;
+  for (let index = 1; index < steps.length; index++) {
+    const read = steps[index - 1];
+    const lead = steps[index];
+    if (read.action !== 'collection_read_pages' || !isStockWeiboLead(lead, read)) { continue; }
+    const remaining = JSON.stringify(steps.filter((step: WorkflowStep): boolean => step !== lead));
+    if (remaining.includes('${steps.' + String(lead.id) + '.')) { continue; }
+    const stockSequence = index === 3 && steps.length === 5 && steps[0].action === 'collection_open_app' &&
+      steps[0].package_name === 'com.sina.weibo' && steps[1].ready_text === FORMER_WEIBO_OPEN_MARKER &&
+      steps[4].action === 'collection_preview' && (read.rank_max ?? 50) === 50 &&
+      !remaining.includes('${steps.' + String(read.id) + '.');
+    if (stockSequence) {
+      steps.splice(index - 1, 2, makeWeiboReadLoop(template, read, lead.id));
+    } else {
+      steps.splice(index, 1);
+    }
+    changed = true;
+    index--;
   }
-  children[0].task_description = (children[0].task_description || '').replace(stockReference, reference);
-  const input = children[2].inputs;
-  input.question = (input.question || '').replace(stockReference, reference);
-  input.image = '${steps.' + String(children[1].id) + '.output.image_b64}';
-  return branch;
+  return changed;
 }

@@ -444,7 +444,10 @@ class PlatformBridge(private val activity: StageActivity) :
         val reviewTask = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
             .joinToString("") { byte -> "%02x".format(byte) }
         val session = collectionRun?.let {
-            com.clawmate.platform.gui.AdbCollectionSession(activity, mailbox, it, autoSave, reviewTask, directChatCapture)
+            com.clawmate.platform.gui.AdbCollectionSession(activity, mailbox, it, autoSave, reviewTask, directChatCapture) {
+                mailbox.close()
+                callMethod("workflowPreviewStopped", it)
+            }
         }
         return try {
             val id = workflowJobs.start {

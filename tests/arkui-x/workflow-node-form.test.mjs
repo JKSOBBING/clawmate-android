@@ -141,7 +141,8 @@ test('changing an action selects the corresponding definition and clears inactiv
 test('switching loop modes writes only the active fields and restores each draft on return', () => {
   const times = { key: 'times', kind: 'number', label: 'Repeat', initial: 3, allowVariable: true };
   const max = { key: 'max_times', kind: 'number', label: 'Maximum', initial: 10, allowVariable: true };
-  const condition = { key: 'break_if', kind: 'object', label: 'Stop if' };
+  const condition = { key: 'break_if', kind: 'natural_condition', label: 'Stop if',
+    initial: { type: 'natural_language', text: '' } };
   const steps = [{ id: 2, type: 'tool', tool_name: 'echo' }];
   const node = { id: 1, type: 'loop', times: 5, steps };
   const { form, changes } = select([times, max, condition], node, 'loop');
@@ -152,19 +153,35 @@ test('switching loop modes writes only the active fields and restores each draft
   form.configureLoop(true);
   assert.deepEqual(visible(), ['max_times', 'break_if']);
   assert.deepEqual(changes.at(-1), {
-    id: 1, type: 'loop', max_times: 10, break_if: { left: '', operator: '==', right: true }, steps
+    id: 1, type: 'loop', max_times: 10, break_if: { type: 'natural_language', text: '' }, steps
   });
   const limit = '$' + '{context.limit}';
-  const output = '$' + '{steps.2.output.response}';
+  const output = '读到榜单第 50 名';
   form.editText(max, 'max_times', limit);
-  form.reset('break_if.left', output);
+  form.editNaturalCondition('break_if', output);
   const conditional = changes.at(-1);
   assert.equal(conditional.max_times, limit);
-  assert.equal(conditional.break_if.left, output);
+  assert.deepEqual(conditional.break_if, { type: 'natural_language', text: output });
 
   form.configureLoop(false);
   assert.deepEqual(visible(), ['times']);
   assert.deepEqual(changes.at(-1), node);
   form.configureLoop(true);
   assert.deepEqual(changes.at(-1), conditional);
+});
+
+test('editing the natural-language field replaces a legacy comparison only after the user enters text', () => {
+  const node = { id: 3, type: 'if', name: '分支',
+    condition: { left: '${steps.2.output.lines}', operator: '>=', right: 50 } };
+  const { form, changes } = select([{ key: 'condition', kind: 'natural_condition', label: '分支条件' }], node, 'if');
+  form.conditionChoices = [{ label: '读取页面文字 #2 · 读取行数', value: '${steps.2.output.lines}' }];
+  assert.equal(form.legacyConditionText('condition'), '读取页面文字的读取行数大于或等于50');
+  assert.equal(form.naturalConditionText('condition'), '');
+  assert.equal(changes.length, 0);
+  form.reset('name', '检查是否采完');
+  assert.deepEqual(changes.at(-1).condition, node.condition);
+  form.editNaturalCondition('condition', '累计读取了至少 50 条热搜');
+  assert.deepEqual(changes.at(-1).condition, { type: 'natural_language', text: '累计读取了至少 50 条热搜' });
+  assert.equal(form.legacyConditionText('condition'), '');
+  assert.equal(form.naturalConditionText('condition'), '累计读取了至少 50 条热搜');
 });

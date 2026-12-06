@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -179,14 +180,14 @@ class WorkflowRunnerTest {
 
     @Test
     fun collectionReceiptPreservesTheExecutorForBothSavedStepTypes() = runBlocking {
-        val simulated = Json.parseToJsonElement("""{"executor":"mika","model_requests":1,"display_id":7}""").jsonObject
+        val simulated = Json.parseToJsonElement("""{"executor":"adb_decider","model_requests":1,"display_id":7}""").jsonObject
         val port = object : WorkflowGuiTask {
             override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome =
                 error("Named collection steps must use the action port")
             override suspend fun action(step: WorkflowStep) = StepOutcome.Success(simulated)
         }
         for (type in listOf("gui_action", "android_accessibility")) {
-            val definition = parse("""{"steps":[{"id":1,"type":"$type","action":"collection_navigate"}]}""")
+            val definition = parse("""{"steps":[{"id":1,"type":"$type","action":"collection_read_pages"}]}""")
             val result = WorkflowRunnerImpl(guiTask = port).run(definition)
             assertEquals(RunStatus.SUCCESS, result.status)
             assertEquals(simulated, result.steps.single().output)
@@ -331,6 +332,109 @@ class WorkflowRunnerTest {
         assertEquals(RunStatus.SUCCESS, result.status)
         // The receipt includes the two chosen leaves and the branch decision.
         assertEquals(listOf("1.then.2", "1.then.3", "1"), result.steps.map { it.stepId })
+    }
+
+    @Test
+    fun `adjacent natural branch uses read receipt without another Decider request`() = runBlocking {
+        val prepared = mutableListOf<Pair<String?, Boolean>>()
+        val port = object : WorkflowGuiTask {
+            override fun prepareReadCondition(text: String?, stopWhenMatched: Boolean) {
+                prepared += text to stopWhenMatched
+            }
+
+            override suspend fun evaluateNaturalCondition(text: String, evidence: JsonObject): WorkflowConditionDecision =
+                error("Condition must reuse the adjacent read receipt")
+
+            override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean) =
+                error("No navigation needed")
+
+            override suspend fun action(step: WorkflowStep) = StepOutcome.Success(buildJsonObject {
+                put("condition_decision", buildJsonObject {
+                    put("state", "matched")
+                    put("reason", "当前页包含目标记录")
+                })
+            })
+        }
+        val result = WorkflowRunnerImpl(guiTask = port).run(parse("""
+            {"steps":[{"id":1,"type":"android_accessibility","action":"collection_read_pages"},
+              {"id":2,"type":"if","condition":{"type":"natural_language","text":"当前页包含目标记录"},
+                "then_steps":[{"id":1,"type":"tool","tool_name":"echo"}],
+                "else_steps":[{"id":1,"type":"tool","tool_name":"nonexistent"}]}]}
+        """))
+        assertEquals(RunStatus.SUCCESS, result.status)
+        assertEquals(listOf("当前页包含目标记录" to false, null to false), prepared)
+        assertEquals(listOf("1", "2.then.1", "2"), result.steps.map { it.stepId })
+        assertEquals(JsonPrimitive("matched"), result.steps.last().output?.get("condition_decision")?.jsonObject?.get("state"))
+    }
+
+    @Test
+    fun `natural loop stops on read checkpoint before its next swipe and saves afterwards`() = runBlocking {
+        val conditionText = "已读到榜单第 50 名"
+        var readCount = 0
+        val actions = mutableListOf<String>()
+        val port = object : WorkflowGuiTask {
+            override fun prepareReadCondition(text: String?, stopWhenMatched: Boolean) {
+                if (text != null) {
+                    assertEquals(conditionText, text)
+                    assertTrue(stopWhenMatched)
+                }
+            }
+
+            override suspend fun evaluateNaturalCondition(text: String, evidence: JsonObject): WorkflowConditionDecision =
+                error("Merged checkpoint must be reused")
+
+            override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean) =
+                error("No navigation needed")
+
+            override suspend fun action(step: WorkflowStep): StepOutcome {
+                actions += requireNotNull(step.action)
+                return StepOutcome.Success(buildJsonObject {
+                    if (step.action == "collection_read_pages") {
+                        readCount++
+                        put("condition_decision", buildJsonObject {
+                            put("state", if (readCount == 2) "matched" else "not_matched")
+                            put("reason", "可见榜单名次")
+                        })
+                    }
+                })
+            }
+        }
+        val result = WorkflowRunnerImpl(guiTask = port).run(parse("""
+            {"steps":[{"id":1,"type":"loop","max_times":5,
+              "break_if":{"type":"natural_language","text":"已读到榜单第 50 名"},
+              "steps":[{"id":1,"type":"if","condition":true,"then_steps":[
+                         {"id":1,"type":"android_accessibility","action":"collection_read_pages"},
+                         {"id":2,"type":"gui_action","action":"swipe","direction":"down"}]}]},
+              {"id":2,"type":"android_accessibility","action":"collection_preview"}]}
+        """))
+        assertEquals(RunStatus.SUCCESS, result.status)
+        assertEquals(listOf("collection_read_pages", "swipe", "collection_read_pages", "collection_preview"), actions)
+        assertEquals(JsonPrimitive(2), result.steps.first { it.type == "loop" }.output?.get("break_iteration"))
+        assertEquals(JsonPrimitive(1), result.steps.last { it.type == "if" }.output?.get("executed_step_count"))
+    }
+
+    @Test
+    fun `unconfirmed natural condition respects continue without selecting either branch`() = runBlocking {
+        val port = object : WorkflowGuiTask {
+            override suspend fun evaluateNaturalCondition(text: String, evidence: JsonObject): WorkflowConditionDecision {
+                assertEquals("已经找到记录", text)
+                assertEquals(JsonPrimitive("success"), evidence["steps"]?.jsonObject?.get("1")?.jsonObject?.get("status"))
+                return WorkflowConditionDecision("unknown", "未看清页面")
+            }
+
+            override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean) =
+                error("No navigation needed")
+        }
+        val result = WorkflowRunnerImpl(guiTask = port).run(parse("""
+            {"steps":[{"id":1,"type":"tool","tool_name":"echo"},
+               {"id":2,"type":"if","on_error":"continue","condition":{"type":"natural_language","text":"已经找到记录"},
+                 "then_steps":[{"id":1,"type":"tool","tool_name":"nonexistent"}],
+                 "else_steps":[{"id":2,"type":"tool","tool_name":"nonexistent"}]},
+               {"id":3,"type":"tool","tool_name":"echo"}]}
+        """))
+        assertEquals(RunStatus.SUCCESS, result.status)
+        assertEquals(listOf("1", "2", "3"), result.steps.map { it.stepId })
+        assertEquals("未看清页面", result.steps[1].detail)
     }
 
     @Test

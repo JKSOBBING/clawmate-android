@@ -1,5 +1,8 @@
 package com.clawmate.app.task.json
 
+import com.clawmate.app.task.runner.NATURAL_WORKFLOW_CONDITION_MAX_CHARS
+import com.clawmate.app.task.runner.isNaturalWorkflowCondition
+import com.clawmate.app.task.runner.naturalConditionText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -43,6 +46,14 @@ object WorkflowEditValidator {
             val type = step["type"] as? JsonPrimitive
             if (type == null || !type.isString || type.content.isBlank()) {
                 return "$location.type 必须是非空字符串"
+            }
+            val condition = when (type.content) {
+                "if" -> step["condition"]
+                "loop" -> step["break_if"]
+                else -> null
+            }
+            if (condition.isNaturalWorkflowCondition() && naturalConditionText(condition) == null) {
+                return "$location 请输入 1 至 $NATURAL_WORKFLOW_CONDITION_MAX_CHARS 字的自然语言条件"
             }
             checkStep?.invoke(step)?.let { return "$location $it" }
             for (branch in listOf("steps", "then_steps", "else_steps")) {

@@ -35,6 +35,7 @@ internal class WeiboBoardAccumulator(private val lastRank: Int = WEIBO_BOARD_SIZ
     private val disputed = mutableSetOf<Int>()
     val size: Int get() = topics.size
     val reachedLastRank: Boolean get() = lastRank in titlesByRank
+    val confirmedRanks: Set<Int> get() = titlesByRank.keys - disputed
     val complete: Boolean get() = disputed.isEmpty() && (1..lastRank).all(titlesByRank::containsKey)
 
     fun append(rows: List<WeiboTopic>): Boolean {
@@ -67,6 +68,7 @@ internal class RankedCollectionRows(private val lastRank: Int, maxEntries: Int) 
     private val rows = WeiboBoardAccumulator(lastRank)
     val size: Int get() = rows.size
     val reachedLastRank: Boolean get() = rows.reachedLastRank
+    val confirmedRanks: Set<Int> get() = rows.confirmedRanks
     val finished: Boolean get() = size >= limit || rows.complete
 
     fun append(entries: List<CollectionEntry>): Boolean = rows.append(entries.mapNotNull { entry ->

@@ -1808,7 +1808,7 @@ export struct TaskPage {
       return {
         id: id,
         type: 'if',
-        condition: { left: '${steps.2.output.response}', operator: 'contains', right: '关键词' },
+        condition: { type: 'natural_language', text: '' },
         then_steps: [],
         else_steps: []
       };
@@ -1818,7 +1818,7 @@ export struct TaskPage {
         id: id,
         type: 'loop',
         max_times: 10,
-        break_if: { left: '${steps.2.output.structured_output.contains_today_chat}', operator: '==', right: false },
+        break_if: { type: 'natural_language', text: '' },
         steps: []
       };
     }
@@ -2192,7 +2192,8 @@ export struct TaskPage {
     if (!condition) {
       return false;
     }
-    return this.conditionValueIsMeaningful(condition.left) || this.conditionValueIsMeaningful(condition.right);
+    return condition.type === 'natural_language' ||
+      this.conditionValueIsMeaningful(condition.left) || this.conditionValueIsMeaningful(condition.right);
   }
 
   private loopUsesBreakCondition(step: WorkflowStep | null): boolean {
@@ -2210,16 +2211,6 @@ export struct TaskPage {
       return step.inputs.question;
     }
     return '请总结当前截图';
-  }
-
-  private valueText(value: WorkflowJsonValue | undefined): string {
-    if (value === undefined || value === null) {
-      return '';
-    }
-    if (typeof value === 'string') {
-      return value;
-    }
-    return ArkJSON.stringify(value);
   }
 
   private nodeLabel(step: WorkflowStep): string {
@@ -2328,7 +2319,7 @@ export struct TaskPage {
     }
     if (step.type === 'loop') {
       if (this.loopUsesBreakCondition(step)) {
-        return '最多 ' + String(step.max_times || 0) + ' 次，满足条件后退出';
+        return '最多 ' + String(step.max_times || 0) + ' 次 · ' + this.selectedConditionSummary(step.break_if);
       }
       return '重复 ' + String(step.times || 0) + ' 次';
     }
@@ -2340,9 +2331,9 @@ export struct TaskPage {
       return '条件未设置';
     }
     if (typeof condition === 'string' || typeof condition === 'boolean') {
-      return String(condition);
+      return '使用已有条件';
     }
-    return this.valueText(condition.left) + ' ' + (condition.operator || '==') + ' ' + this.valueText(condition.right);
+    return condition.type === 'natural_language' ? condition.text?.trim() || '条件未设置' : '使用已有条件';
   }
 
   private nodeColor(step: WorkflowStep, path: string): string {
