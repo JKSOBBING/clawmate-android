@@ -11,10 +11,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * 返回端点本身（用于界面展示主机名）和拼 `/chat/completions` 用的 base。
  */
 object MikaEndpoints {
-    fun experienceProfile(context: android.content.Context): org.json.JSONObject =
-        if (context.packageName == "com.clawmate.adbtrial") {
+    fun experienceProfile(context: android.content.Context): org.json.JSONObject {
+        if (context.packageName !in setOf("com.clawmate.experience", "com.clawmate.adbtrial", "com.clawmate.shared.uitest")) {
+            return org.json.JSONObject()
+        }
+        return try {
             context.assets.open("experience-models.json").bufferedReader().use { org.json.JSONObject(it.readText()) }
-        } else org.json.JSONObject()
+        } catch (_: java.io.FileNotFoundException) {
+            org.json.JSONObject()
+        }
+    }
 
     fun planner(raw: String, origin: String): Pair<HttpUrl, String>? {
         parse(raw)?.let { return it }

@@ -17,6 +17,23 @@ class WorkflowDeciderTest {
         DeciderEntry("购买记录", listOf(0, 220, 999, 400)))
     private fun click(box: String) = """{"action":"click","parameters":{"target_element":"购买记录","bbox":$box}}"""
 
+    @Test fun clickOnlyOperationOmitsModelInputActionsAndNeverDispatchesThem() {
+        val clickOnly = WorkflowDecider.systemPrompt(allowTextInput = false)
+        assertFalse("click_input" in clickOnly)
+        assertFalse("Name: input," in clickOnly)
+        assertTrue("one of click, swipe, press_back, wait, done" in clickOnly)
+        assertEquals("click", collectionNavigationAction("click_input", allowTextInput = false))
+        assertNull(collectionNavigationAction("input", allowTextInput = false))
+        assertEquals("done", collectionNavigationAction("done", allowTextInput = false))
+
+        val withInput = WorkflowDecider.systemPrompt(allowTextInput = true)
+        assertTrue("Name: click_input," in withInput)
+        assertTrue("Name: input," in withInput)
+        assertTrue("one of click, click_input, input, swipe, press_back, wait, done" in withInput)
+        assertEquals("click_input", collectionNavigationAction("click_input", allowTextInput = true))
+        assertEquals("input", collectionNavigationAction("input", allowTextInput = true))
+    }
+
     @Test fun shiftedHttpsModelBoxNeedsAUniqueMatchingLabelAndOverlappingNode() {
         val options = listOf(DeciderEntry("Time", listOf(78,174,922,306)),
             DeciderEntry("Mass", listOf(78,417,922,549)), DeciderEntry("Length", listOf(78,660,922,792)))

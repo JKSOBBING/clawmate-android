@@ -10,6 +10,10 @@ import { applyTaskHomeLayout } from './task-home-source.mjs';
 import { applyTaskEditorShell } from './task-editor-source.mjs';
 import { applyTaskEditorNodes } from './task-editor-nodes-source.mjs';
 import { applyTaskEditorFields } from './task-editor-fields-source.mjs';
+import { applyTaskEditorLoop } from './task-editor-loop-source.mjs';
+import { applyTaskEditorCondition } from './task-editor-condition-source.mjs';
+import { applyTaskEditorAppPicker } from './task-editor-app-picker-source.mjs';
+import { applyTaskRenamePage, applyTaskRenameStorage } from './task-rename-source.mjs';
 import { verifySources, toolchainPaths, checkedPath, checkedPaths } from './bootstrap.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,7 +94,7 @@ const previousAndroidNextPage = previousAndroidToday[1].steps[2];
 previousAndroidNextPage.condition = {
   left: '${loop.last}:' + previousAndroidNextPage.condition.left, operator: '==', right: 'false:true'
 };
-const serialTrialToday = structuredClone(JSON.parse(todayTemplate.raw).steps);
+const serialTrialToday = structuredClone(todayTemplate.prePaletteSteps);
 const serialTrialCapture = serialTrialToday[1];
 serialTrialCapture.break_if.left = '${steps.2.output.structured_output.contains_today_chat}';
 serialTrialCapture.steps[2].condition.left = '${loop.last}:' + serialTrialCapture.break_if.left;
@@ -155,9 +159,9 @@ overlay(wechatParser, applyPatches(read(wechatParser), [
 const wechatTypes = 'utils/wechat/WechatAutoSummaryTypes.ets';
 overlay(wechatTypes, replaceChecked(read(wechatTypes), '  history_mode?: string;\n}', '  history_mode?: string;\n  collection_stop_reason?: string;\n  coverage_complete?: boolean;\n}'));
 overlay('utils/WorkflowTypes.ets', replaceChecked(read('utils/WorkflowTypes.ets'), '  action?: string;\n  x?: number;',
-  '  action?: string;\n  item_limit?: number;\n  page_limit?: number;\n  ready_text?: string;\n  target_text?: string;\n  duration_ms?: number;\n  swipe_basis?: string;\n  x?: number;'));
-overlay('utils/WorkflowStorage.ets', applyPatches(read('utils/WorkflowStorage.ets'), [
-  ["import { AppLogger }", "import { DataManagerStorage } from '../datamanager/DataManagerStorage';\nimport { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';\nimport { AppLogger }"],
+  '  action?: string;\n  operation_mode?: string;\n  allow_text_input?: boolean;\n  item_limit?: number;\n  collection_fields?: WorkflowJsonMap;\n  page_limit?: number;\n  ready_text?: string;\n  target_text?: string;\n  duration_ms?: number;\n  swipe_basis?: string;\n  x?: number;'));
+overlay('utils/WorkflowStorage.ets', applyTaskRenameStorage(applyPatches(read('utils/WorkflowStorage.ets'), [
+  ["import { AppLogger }", "import { DataManagerStorage } from '../datamanager/DataManagerStorage';\nimport { migrateCollectionWorkflow } from '../platform/CollectionWorkflowMigration';\nimport { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';\nimport { AppLogger }"],
   ["  {\n    id: 'default_xiaohongshu_history',", `  {
     id: 'default_xhs_public_notes',
     sceneId: 5,
@@ -237,6 +241,12 @@ ${previousChatPageLimitSteps}
     } catch (error) { return ''; }
   }
 
+  private static normalizeCollectionGraph(taskId: string, raw: string): string {
+    const history = WorkflowStorage.migrateLegacyChatWorkflow(taskId, raw) || raw;
+    return migrateCollectionWorkflow(history, WorkflowStorage.androidWorkflowFallback('default_weibo_hot_search'),
+      WorkflowStorage.androidWorkflowFallback('default_xhs_public_notes'));
+  }
+
   private static prepareSwipeJson(raw: string, workflow: WorkflowDefinition): string {
     return WorkflowSwipeConfig.prepare(workflow) ? stringifyJsonCompat(workflow as Object, 2) : raw;
   }
@@ -281,21 +291,39 @@ ${previousChatPageLimitSteps}
     `    let usesIndex = (WorkflowStorage.isCodeDefinedDefaultTaskId(task.id) && task.isUserModified !== true) ||
       task.configFileName.length === 0;
     try {
-      let currentJson = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
-      let rawJson = WorkflowStorage.migrateLegacyChatWorkflow(task.id, currentJson) || currentJson;
+      let rawJson = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
       let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
       rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow);
       let title = usesIndex ? task.title : WorkflowStorage.titleForWorkflow(workflow);
       let source = usesIndex ? task.source : WorkflowStorage.sourceForWorkflow(workflow);`
   ],
+  ['  static readTaskWorkflowJson(filesDir: string, task: WorkflowTask): string {',
+    `  static readTaskWorkflowJson(filesDir: string, task: WorkflowTask): string {
+    return WorkflowStorage.normalizeCollectionGraph(task.id, WorkflowStorage.readStoredTaskWorkflowJson(filesDir, task));
+  }
+
+  private static readStoredTaskWorkflowJson(filesDir: string, task: WorkflowTask): string {`],
   ['let syncedRecovered = WorkflowStorage.syncCodeDefinedDefaultTasks(filesDir, recovered);',
     `let syncedRecovered = WorkflowStorage.syncTasksFromConfigFiles(filesDir,
             WorkflowStorage.syncCodeDefinedDefaultTasks(filesDir, recovered));`, { all: true, expected: 2 }],
   ['let task = WorkflowStorage.createTaskFromJson(filesDir, sceneId, rawJson, taskId);',
     'let task = WorkflowStorage.createTaskFromJson(filesDir, sceneId, rawJson, taskId, false);'],
+  [
+    `        if (defaultTask) {
+          task = WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);
+        }
+        recovered.push(task);`,
+    `        if (defaultTask) {
+          // A recovered config can be the only copy of a user's edits.
+          task.isUserModified = stringifyJsonCompat(WorkflowStorage.validateWorkflowJson(task.workflowJson, false) as Object) !==
+            stringifyJsonCompat(WorkflowStorage.validateWorkflowJson(defaultTask.workflowJson, false) as Object);
+          task = WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);
+        }
+        recovered.push(task);`],
   [`filesDir: string, sceneId: number, rawJson: string, existingId?: string): WorkflowTask {
     let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);`,
     `filesDir: string, sceneId: number, rawJson: string, existingId?: string, prepareSwipes: boolean = true): WorkflowTask {
+    rawJson = WorkflowStorage.normalizeCollectionGraph(existingId || '', rawJson);
     let workflow = WorkflowStorage.validateWorkflowJson(rawJson, false);
     if (prepareSwipes) { rawJson = WorkflowStorage.prepareSwipeJson(rawJson, workflow); }`],
   ['static createDefaultTasks(filesDir: string): WorkflowTask[] {',
@@ -309,6 +337,7 @@ ${previousChatPageLimitSteps}
   ['      return WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);\n    }\n    return task;',
     `      task = WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);
     }
+    task.workflowJson = WorkflowStorage.normalizeCollectionGraph(task.id, task.workflowJson);
     task.workflowJson = WorkflowStorage.prepareSwipeJson(task.workflowJson, WorkflowStorage.validateWorkflowJson(task.workflowJson, false));
     return task;`],
   [/  static defaultWeixinWorkflow\(\): string \{[^]*?\n  \}/,
@@ -325,7 +354,7 @@ ${previousChatPageLimitSteps}
         WorkflowStorage.nonEmptyOrDefault(storedTask.title, defaultTask.title),
       source: defaultTask.id === 'default_weibo_hot_search' && !userModified ? defaultTask.source :
         WorkflowStorage.nonEmptyOrDefault(storedTask.source, defaultTask.source),`]
-]));
+])));
 const mainTabs = read('pages/main/FloatingMainTabs.ets');
 const navigationConstants = ['TAB_BAR_HEIGHT', 'TAB_BAR_BOTTOM_MARGIN', 'TAB_BAR_SIDE_MARGIN'].map(name => {
   const match = mainTabs.match(new RegExp(`const ${name}: number = \\d+;`));
@@ -1077,7 +1106,9 @@ let taskPage = applyPatches(read('pages/task/TaskPage.ets'), [
   ['.onClick(() => { this.editorOpen = false; })', '.onClick(() => { this.requestCloseEditor(); })']
 ]);
 taskPage = applyTaskHomeLayout(patchCollectionTaskPage(taskPage));
-overlay('pages/task/TaskPage.ets', applyTaskEditorFields(applyTaskEditorNodes(applyTaskEditorShell(taskPage))));
+taskPage = applyTaskEditorFields(applyTaskEditorNodes(applyTaskEditorShell(taskPage)));
+taskPage = applyTaskEditorCondition(applyTaskEditorLoop(taskPage));
+overlay('pages/task/TaskPage.ets', applyTaskRenamePage(applyTaskEditorAppPicker(taskPage)));
 writeJson('entry/src/main/resources/base/profile/main_pages.json', { src: [
   'pages/Index', 'pages/gallery/GalleryPage', 'pages/collection/CollectionGroupDetailPage',
   'pages/collection/PeopleInfoPage', 'pages/collection/PersonInfoPage',

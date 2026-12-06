@@ -3,8 +3,11 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
-def experience = providers.gradleProperty('clawmateExperience').map { it.toBoolean() }.getOrElse(false)
-def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl').getOrElse('').trim()
+def experienceRelease = providers.gradleProperty('clawmateExperienceRelease').map { it.toBoolean() }.getOrElse(false)
+def experience = experienceRelease || providers.gradleProperty('clawmateExperience').map { it.toBoolean() }.getOrElse(false)
+def experienceUpdateUrl = 'https://raw.gitcode.com/januskairos/clawmate-android/raw/main/update.json'
+def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl')
+        .getOrElse(experienceRelease ? experienceUpdateUrl : '').trim()
 if (updateUrl) {
     def endpoint = new URI(updateUrl)
     if (endpoint.scheme != 'https' || !endpoint.host || endpoint.userInfo != null ||
@@ -30,7 +33,7 @@ android {
     }
     buildTypes {
         release {
-            manifestPlaceholders = [clawmateReleaseLabel: '新版ui测试']
+            manifestPlaceholders = [clawmateReleaseLabel: experienceRelease ? 'ClawMate 体验版' : '新版ui测试']
         }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -97,9 +100,13 @@ def addDeciderResources = { variant, endpoint ->
 }
 def debugDecider = providers.gradleProperty('clawmateDebugDeciderOrigin')
 androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
+    if (experienceRelease) {
+        variant.applicationId.set('com.clawmate.experience')
+    }
     variant.outputs.each {
-        it.versionCode.set(16)
-        it.versionName.set('ADB-test.5')
+        // Version codes follow distributed builds, including the beta.3 preview at 28.
+        it.versionCode.set(experienceRelease ? 29 : 16)
+        it.versionName.set(experienceRelease ? 'Clawmate-Android-beta.3' : 'ADB-test.5')
     }
     if (experience) {
         // Pin the upstream Decider (including scheme and port). Private deployment inputs stay out of Git.

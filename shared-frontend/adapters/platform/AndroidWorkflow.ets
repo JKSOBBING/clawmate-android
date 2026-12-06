@@ -8,7 +8,7 @@ import { CollectionReminderService } from '../utils/CollectionReminderService';
 import { ensureCollectionAccess } from './CollectionAccess';
 import { WorkflowVlm, WorkflowVlmRequest } from './WorkflowVlm';
 import { WorkflowSwipeConfig } from './WorkflowSwipeConfig';
-import { CloudChatCompletionOptions } from '../utils/CloudModelClient';
+import { isAndroidScreenStep } from './TaskServices';
 
 interface GuiResult { summary: string; }
 interface GuiOutput {
@@ -31,17 +31,17 @@ interface SharedRunRecord {
   result_screenshot_path?: string; result_screenshot_paths?: string[];
   result?: GuiResult; result_extraction_error?: string;
 }
+
 export class AndroidWorkflow {
-  private static needsMika(steps: WorkflowStep[]): boolean {
+  private static containsStep(steps: WorkflowStep[], matches: (step: WorkflowStep) => boolean): boolean {
     return steps.some((step: WorkflowStep): boolean =>
-      (step.type === 'gui_task' && step.action !== 'collection_open_app' && step.action !== 'collection_model_read') ||
-      AndroidWorkflow.needsMika(step.steps || []) || AndroidWorkflow.needsMika(step.then_steps || []) ||
-      AndroidWorkflow.needsMika(step.else_steps || []));
+      matches(step) || AndroidWorkflow.containsStep(step.steps || [], matches) ||
+      AndroidWorkflow.containsStep(step.then_steps || [], matches) || AndroidWorkflow.containsStep(step.else_steps || [], matches));
   }
 
   static async run(filesDir: string, task: WorkflowTask, cancellation: WorkflowCancellation,
     authorize: () => Promise<void> = async (): Promise<void> => { throw new Error('请在共享任务页确认云端授权'); },
-    interactive: boolean = false, autoSave: boolean = false, reviewStarted: number = 0): Promise<boolean> {
+    _interactive: boolean = false, autoSave: boolean = false, reviewStarted: number = 0): Promise<boolean> {
     let bridge = Bridge.createBridge('ClawMatePlatform');
     let id = '';
     let started = new Date();
@@ -55,7 +55,6 @@ export class AndroidWorkflow {
     try {
       cancellation.throwIfCancelled();
       let raw = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
-      let guiConfig: CloudChatCompletionOptions | null = null;
       let definition = JSON.parse(raw) as WorkflowDefinition;
       let steps = definition.steps || [];
       let wechatCapture = steps[0]?.package_name === 'com.tencent.mm' && /"time_context"\s*:\s*"capture_only"/.test(raw);
@@ -63,24 +62,18 @@ export class AndroidWorkflow {
         task.id === 'default_weixin_chat' ? WorkflowStorage.defaultWeixinWorkflow : undefined;
       const directChatCapture = wechatCapture && template !== undefined && String(definition.context?.['contact_name'] || '').trim().length > 0 &&
         WorkflowSwipeConfig.templateSteps(steps) === JSON.stringify((JSON.parse(template()) as WorkflowDefinition).steps);
-      let localCollection = AndroidWorkflow.needsMika(steps) ||
-        /"type"\s*:\s*"android_accessibility"|"action"\s*:\s*"collection_(open_app|navigate|read_pages|model_read|preview)"/.test(raw);
+      const localCollection = AndroidWorkflow.containsStep(steps, isAndroidScreenStep);
       if (localCollection) {
-        await ensureCollectionAccess(cancellation, true);
-        let destination = '';
-        if (steps[0]?.action === 'xhs_public_notes' &&
-          steps[0].task_description !== '采集当前页的公开笔记摘录，然后向下翻一页，再采集这一页，最后打开预览。') {
-          model = new WorkflowVlm(directChatCapture, localCollection);
-          guiConfig = await model.prepareGui(authorize);
-          destination = guiConfig.baseUrl + '（' + (guiConfig.model || '服务端默认 Decider') + '）';
-        }
+        await ensureCollectionAccess(cancellation);
         cancellation.throwIfCancelled();
-        id = await bridge.callMethod('workflowStartCollection', raw, runName, autoSave, destination, directChatCapture) as string;
+        id = await bridge.callMethod('workflowStartCollection', raw, runName, autoSave, '', directChatCapture) as string;
       } else {
-        id = await bridge.callMethod(interactive ? 'workflowStartInteractive' : 'workflowStart', raw) as string;
+        id = await bridge.callMethod('workflowStart', raw) as string;
       }
       cancellation.setHandler((): void => { model?.cancel(); bridge.callMethod('workflowCancel', id).catch(() => {}); });
-      let deadline = Date.now() + (localCollection ? 665000 : 65000);
+      const containsWait = AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
+        step.type === 'gui_task' && step.action === 'gui_operation' && step.operation_mode === 'wait');
+      const deadline = Date.now() + (localCollection || containsWait ? 665000 : 65000);
       while (Date.now() < deadline) {
         cancellation.throwIfCancelled();
         let poll = JSON.parse(await bridge.callMethod('workflowPoll', id) as string) as ExecutionPoll;
@@ -109,8 +102,6 @@ export class AndroidWorkflow {
           try {
             response = poll.tool.mode === 'planner_config' ? await model.plannerConfig(authorize, (): boolean => cancellation.isCancelled()) :
               poll.tool.mode === 'collection_authorize' ? await model.authorizeCollection(poll.tool, authorize, (): boolean => cancellation.isCancelled()) :
-              guiConfig !== null && poll.tool.mode !== 'gui_result' ?
-                await model.executeGui(id, poll.tool, guiConfig, (): boolean => cancellation.isCancelled()) :
               await model.execute(id, poll.tool, (): boolean => cancellation.isCancelled(), authorize, filesDir, runName);
           }
           catch (failure) { error = (failure as Error).message.slice(0, 500) || '视觉问答失败'; }

@@ -3,13 +3,15 @@ package com.clawmate.app.task.runner
 import com.clawmate.app.task.json.WorkflowJsonParser
 import com.clawmate.app.task.model.WorkflowDefinition
 import com.clawmate.app.task.model.WorkflowStep
-import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -125,6 +127,45 @@ class WorkflowRunnerTest {
             assertEquals(RunStatus.SUCCESS, result.status)
             assertEquals(simulated, result.steps.single().output)
         }
+    }
+
+    @Test
+    fun `rebuilt page collection routes all three nodes to the native action port`() = runBlocking {
+        val definition = parse("""{"steps":[
+            {"id":1,"type":"gui_task","action":"collection_open_app","package_name":"tv.danmaku.bili",
+             "task_description":"我的 → 历史记录","on_error":"stop"},
+            {"id":2,"type":"android_accessibility","action":"collection_read_pages","page_limit":3,
+             "direction":"down","on_error":"stop"},
+            {"id":3,"type":"android_accessibility","action":"collection_preview","on_error":"stop"}]}""")
+        val actions = mutableListOf<WorkflowStep>()
+        val savedText = "已读取的历史记录"
+        val port = object : WorkflowGuiTask {
+            override suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome =
+                error("Collection actions must not use the generic GUI port")
+
+            override suspend fun action(step: WorkflowStep): StepOutcome {
+                actions += step
+                val output = if (step.action == "collection_preview") {
+                    JsonObject(mapOf("saved_summary" to JsonPrimitive(savedText)))
+                } else JsonObject(emptyMap())
+                return StepOutcome.Success(output)
+            }
+        }
+
+        val result = WorkflowRunnerImpl(guiTask = port).run(definition)
+
+        assertEquals(listOf(
+            "gui_task" to "collection_open_app",
+            "android_accessibility" to "collection_read_pages",
+            "android_accessibility" to "collection_preview",
+        ), actions.map { it.type to it.action })
+        assertEquals(JsonPrimitive("tv.danmaku.bili"), actions[0].raw["package_name"])
+        assertEquals(JsonPrimitive("我的 → 历史记录"), actions[0].raw["task_description"])
+        assertEquals(JsonPrimitive(3), actions[1].raw["page_limit"])
+        assertEquals(JsonPrimitive("down"), actions[1].raw["direction"])
+        assertEquals(RunStatus.SUCCESS, result.status)
+        assertEquals(savedText, result.resultSummary)
+        assertEquals(listOf(savedText), result.summaryEntries.map { it.text })
     }
 
     private fun parse(raw: String): WorkflowDefinition {

@@ -4,7 +4,9 @@ import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
 function module(file, name, ports) {
   const source = fs.readFileSync(file, 'utf8').replace(/^import\s+[^;]+;\s*/gm, '');
-  return runInNewContext(stripTypeScriptTypes(source).replace(/^export /gm, '') + `\n${name};`, { setTimeout, clearTimeout, setInterval, clearInterval, ensureCollectionAccess: async () => {}, ...ports });
+  const android = file.endsWith('/AndroidWorkflow.ets') ?
+    { isAndroidScreenStep: module('shared-frontend/adapters/platform/TaskServices.ets', 'isAndroidScreenStep') } : {};
+  return runInNewContext(stripTypeScriptTypes(source).replace(/^export /gm, '') + `\n${name};`, { setTimeout, clearTimeout, setInterval, clearInterval, ensureCollectionAccess: async () => {}, ...android, ...ports });
 }
 const sourceRoot = '.arkui-x-validation/application/project/entry/src/main/ets/';
 const dailyLogMaxEntryId = module(sourceRoot + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId', {});
@@ -575,32 +577,34 @@ await check('actual workflow loop forwards model result, records provenance and 
   await Workflow.run('/fixture',{id:'task',title:'fixture',sceneId:12},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}});
   assert.equal(marked,1); assert.equal(closed,1); assert.ok([...files.values()].every(v=>v.includes('android_workflow_model')));
 });
-await check('interactive Xiaohongshu run binds Decider and forwards a single native action choice', async () => {
+await check('Xiaohongshu uses the default collection entry and authorizes the configured Decider on request', async () => {
   const raw = '{"steps":[{"type":"android_accessibility","action":"xhs_public_notes"}]}';
-  const config = { baseUrl: 'https://vision.invalid', model: 'saved-model', apiKey: 'private-key' };
+  const config = { url: 'https://vision.invalid', model: 'saved-model', key: 'private-key' };
   let authorized = false; let replied = false; let receipt;
   const Workflow = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', { dailyLogMaxEntryId,
     Bridge: { createBridge: () => ({ async callMethod(method, run, request, payload) {
       if (method === 'workflowStartCollection') {
-        assert.equal(authorized, true); assert.equal(run, raw);
+        assert.equal(authorized, false); assert.equal(run, raw);
         assert.match(request, /^android-/); assert.equal(payload, false);
-        assert.equal(arguments[4], 'https://vision.invalid（saved-model）'); return 'native-run';
+        assert.equal(arguments[4], ''); return 'native-run';
       }
       assert.equal(run, 'native-run');
       if (method === 'workflowToolReply') {
-        assert.equal(request, 'choice');
-        assert.equal(JSON.parse(payload).response, '{"action":"read_visible"}');
+        assert.equal(request, 'authorize');
+        assert.equal(authorized, true);
+        assert.deepEqual(JSON.parse(JSON.parse(payload).response), config);
         replied = true; return true;
       }
       assert.equal(method, 'workflowPoll');
       return JSON.stringify(replied ? { v: 1, status: 'done', result: JSON.stringify({
-        status: 'success', message: 'native save', steps: [], resultSummary: ''
-      }) } : { v: 1, status: 'running', tool: { id: 'choice', mode: 'xhs_public_choice' } });
+        status: 'success', message: 'native save', steps: [], resultSummary: '', collectionModelRequests: 1
+      }) } : { v: 1, status: 'running', tool: { id: 'authorize', mode: 'collection_authorize' } });
     } }) },
     WorkflowVlm: class {
-      async prepareGui(authorize) { await authorize(); return config; }
-      async executeGui(run, tool, savedConfig) {
-        assert.equal(savedConfig, config); assert.equal(tool.mode, 'xhs_public_choice'); return '{"action":"read_visible"}';
+      async authorizeCollection(tool, authorize) {
+        assert.equal(tool.mode, 'collection_authorize');
+        await authorize();
+        return JSON.stringify(config);
       }
       cancel() {}
     },
@@ -610,8 +614,9 @@ await check('interactive Xiaohongshu run binds Decider and forwards a single nat
   assert.equal(await Workflow.run('/fixture', { id: 'xhs' }, {
     throwIfCancelled() {}, isCancelled: () => false, setHandler() {}
   }, async () => { authorized = true; }, true), false);
-  assert.equal(receipt.message, 'native save');
+  assert.equal(receipt.message, 'native save · 采集模型请求 1 次');
   assert.equal(receipt.result_summary, '');
+  assert.equal(receipt.collection_model_requests, 1);
 });
 await check('later deterministic summary preserves existing model provenance in an appended log', async () => {
   let saved='';
@@ -644,11 +649,12 @@ await check('cross-midnight captures retain their dates, long evidence and numbe
 });
 await check('a full day log still leaves a terminal receipt for a saved named WeChat capture', async () => {
   const task={id:'default_weixin_today_chat',title:'今日聊天',sceneId:3};
-  const capture={context:{contact_name:'测试'},steps:[{type:'android_accessibility',package_name:'com.tencent.mm',
+  const capture={context:{contact_name:'测试'},steps:[{type:'gui_task',package_name:'com.tencent.mm',
     action:'collection_open_app'}, {type:'tool',inputs:{time_context:'capture_only'}},
-    {type:'gui_action',action:'swipe',direction:'down'}]};
+    {type:'gui_task',action:'gui_operation',operation_mode:'swipe',direction:'down'}]};
   const template=JSON.stringify(capture);
-  Object.assign(capture.steps[2], {start_x:540, start_y:692, end_x:540, end_y:1680, duration_ms:784, swipe_basis:'fixture'});
+  Object.assign(capture.steps[2], {start_x:540, start_y:692, end_x:540, end_y:1680, duration_ms:784,
+    swipe_basis:'v1:1080x2374@480:chat:down'});
   const raw=JSON.stringify(capture);
   const previous=Array.from({length:60},(_,i)=>String(i+1)+'. existing').join('\n\n');
   const result={status:'success',message:'部分采集',resultSummary:'模拟原文',steps:[],

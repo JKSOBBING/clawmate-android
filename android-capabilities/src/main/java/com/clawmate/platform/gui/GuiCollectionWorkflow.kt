@@ -65,7 +65,8 @@ internal data class GuiCollectionWorkflow(
             val pageField = read.raw["page_limit"]
             val pages = if (pageField == null) if (model) GUI_COLLECTION_PAGE_LIMIT else 1 else
                 (pageField as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: 0
-            require(pages in 1..GUI_COLLECTION_PAGE_LIMIT) { "采集页数须为 1 至 $GUI_COLLECTION_PAGE_LIMIT 页" }
+            val maxPages = if (model) GUI_COLLECTION_PAGE_LIMIT else WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT
+            require(pages in 1..maxPages) { "采集页数须为 1 至 $maxPages 页" }
             val direction = when (read.raw["direction"]) {
                 null, JsonPrimitive("down") -> CollectionDirection.DOWN
                 JsonPrimitive("up") -> CollectionDirection.UP

@@ -2,7 +2,8 @@ import { applyPatches } from './source-patches.mjs';
 
 const nodeInteractions = `  private measureTaskEditorViewport(area: Area): void {
     this.taskEditorViewportTop = parseFloat(String(area.globalPosition.y));
-    this.taskEditorViewportHeight = parseFloat(String(area.height));
+    const bottomInset = this.editorOpen ? TASK_EDITOR_BOTTOM_INSET : 0;
+    this.taskEditorViewportHeight = Math.max(0, parseFloat(String(area.height)) - bottomInset);
   }
 
   private measureTaskEditorNode(path: string, area: Area): void {
@@ -35,7 +36,13 @@ const nodeInteractions = `  private measureTaskEditorViewport(area: Area): void 
   }
 
   private taskEditorNodeType(item: FlowRenderItem): string {
-    return item.isPair ? '截图 + Summary' : this.nodeLabel(item.step, item.path);
+    if (item.isPair) { return '截图并总结'; }
+    const step = this.stepByPath(item.path) ?? item.step;
+    if (step.action === 'gui_operation') {
+      if (step.operation_mode === 'swipe') { return '滑动'; }
+      if (step.operation_mode === 'wait') { return '等待'; }
+    }
+    return this.nodeLabel(step, item.path);
   }
 
   private taskEditorNodeSummary(item: FlowRenderItem): string {
@@ -52,29 +59,89 @@ const nodeInteractions = `  private measureTaskEditorViewport(area: Area): void 
     if (item.isPair && item.summary) {
       return this.summaryQuestion(item.summary);
     }
-    if (item.step.action === 'collection_open_app') {
-      const label = this.taskEditorAppLabel(item.step.package_name || '');
-      const description = (item.step.task_description || '').trim();
+    const step = this.stepByPath(item.path) ?? item.step;
+    if (step.action === 'gui_operation' && step.operation_mode === 'wait') {
+      return String(step.seconds ?? 1) + ' 秒';
+    }
+    if (step.action === 'gui_operation' && step.operation_mode === 'swipe') {
+      const direction = SWIPE_OPTIONS.find((option: SegmentOption): boolean => option.value === (step.direction || 'down'));
+      const duration = step.duration_ms === undefined ? '' : ' · ' + String(step.duration_ms) + ' 毫秒';
+      return (direction ? '向' + direction.label : '') + duration;
+    }
+    if (step.action === 'collection_open_app') {
+      const label = this.taskEditorAppLabel(step.package_name || '');
+      const description = (step.task_description || '').trim();
       const path = description.match(/^请打开「([^」]+)」。?$/);
       const entry = path ? path[1] : description;
       if (label && entry) { return label + ' · ' + entry; }
       return label || entry || '选择目标应用';
     }
-    if (item.step.action === 'collection_model_read' && item.step.page_limit !== undefined) {
-      return '最多 ' + String(item.step.page_limit) + ' 页 · ' + this.nodeSummary(item.step, item.path);
+    if (step.action === 'collection_model_read' && step.page_limit !== undefined) {
+      return '最多 ' + String(step.page_limit) + ' 页 · ' + this.nodeSummary(step, item.path);
     }
-    if (item.step.action === 'collection_read_pages' && (item.step.direction === 'up' || item.step.direction === 'down')) {
-      return (item.step.direction === 'up' ? '向上翻页 · ' : '向下翻页 · ') + this.nodeSummary(item.step, item.path);
+    if (step.action === 'collection_read_pages') {
+      const selected = this.selectedPath === item.path;
+      const pages = selected ? this.collectionPageLimit : (step.page_limit ?? 1);
+      const direction = selected ? this.collectionDirection : step.direction;
+      const itemLimit = (step.item_limit ?? 0) > 0 ? ' · 最多 ' + String(step.item_limit) + ' 条' : '';
+      const count = '最多 ' + String(pages) + ' 页' + itemLimit;
+      if (direction === 'up' || direction === 'down') {
+        return (direction === 'up' ? '向上翻页 · ' : '向下翻页 · ') + count;
+      }
+      return count;
     }
-    return this.nodeSummary(item.step, item.path);
+    return this.nodeSummary(step, item.path);
   }
 
   private taskEditorNodeIcon(item: FlowRenderItem): Resource {
-    if (item.step.type === 'loop') { return $r('sys.symbol.clock_arrow_2_circlepath'); }
-    if (item.isPair || item.step.type === 'tool' || item.step.type === 'if') {
-      return $r('sys.symbol.rectangle_stack');
+    const step = this.stepByPath(item.path) ?? item.step;
+    if (item.isPair) { return $r('sys.symbol.camera_aperture'); }
+    if (step.type === 'if') { return $r('sys.symbol.arrow_triangle_divide'); }
+    if (step.type === 'loop') { return $r('sys.symbol.arrow_2_circlepath'); }
+    if (step.type === 'tool') { return $r('sys.symbol.doc_text'); }
+    switch (step.action) {
+      case 'collection_open_app':
+      case 'weibo_open_board':
+      case 'app_start':
+        return $r('sys.symbol.arrow_right_and_square');
+      case 'gui_operation':
+        if (step.operation_mode === 'swipe') { return $r('sys.symbol.arrow_up_and_down_square_portrait'); }
+        if (step.operation_mode === 'wait') { return $r('sys.symbol.clock'); }
+        return $r('sys.symbol.hand_tap');
+      case 'click':
+        return $r('sys.symbol.hand_tap');
+      case 'collection_navigate':
+        return $r('sys.symbol.arrow_bounce_right');
+      case 'collection_read_pages':
+        return $r('sys.symbol.doc_plaintext');
+      case 'collection_model_read':
+        return $r('sys.symbol.eye');
+      case 'collection_preview':
+      case 'weibo_preview':
+        return $r('sys.symbol.archivebox');
+      case 'weibo_select_hot':
+        return $r('sys.symbol.square_grid_2x2');
+      case 'weibo_read_hot':
+        return $r('sys.symbol.list_bullet');
+      case 'xhs_public_notes':
+        return $r('sys.symbol.magnifyingglass');
+      case 'screenshot':
+        return $r('sys.symbol.camera');
+      case 'input':
+      case 'keyevent':
+        return $r('sys.symbol.keyboard');
+      case 'swipe':
+      case 'swipe_with_coords':
+        return $r('sys.symbol.arrow_up_and_down_square_portrait');
+      case 'sleep':
+        return $r('sys.symbol.clock');
+      case 'app_stop':
+        return $r('sys.symbol.stop_circle');
     }
-    return $r('sys.symbol.chevron_right');
+    if (step.type === 'gui_task') {
+      return this.isOpenAppStep(step, item.path) ? $r('sys.symbol.arrow_right_and_square') : $r('sys.symbol.hand_tap');
+    }
+    return $r('sys.symbol.square_dashed');
   }
 
   private taskEditorCanDrag(path: string): boolean {

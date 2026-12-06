@@ -458,16 +458,20 @@ class PlatformBridge(private val activity: StageActivity) :
             recentChat -> 5
             else -> 1
         })
-        val session = mika ?: (collectionRun ?: "android-" + System.currentTimeMillis()).takeIf { interactive }?.let {
+        val reviewTask = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+            .joinToString("") { b -> "%02x".format(b) }
+        val adb = collectionRun?.let {
+            com.clawmate.platform.gui.AdbCollectionSession(activity, mailbox, it, autoSave, reviewTask, directChatCapture, parallelHistory)
+        }
+        val session: com.clawmate.app.task.runner.WorkflowGuiTask? = mika ?: adb ?: ("android-" + System.currentTimeMillis()).takeIf { interactive }?.let {
             com.clawmate.platform.gui.MikaWorkflowSession(activity, "", "", "", null, it, mailbox, autoSave, destination,
-                java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString("") { b -> "%02x".format(b) },
-                directChatCapture, parallelHistory, readChatDates = directChatCapture && !recentChat)
+                reviewTask, directChatCapture, parallelHistory, readChatDates = directChatCapture && !recentChat)
         }
         return try {
             val id = workflowJobs.start {
                 try {
                     SharedNativeWork.runWorkflow(raw, mailbox, session)
-                } finally { session?.close(); mailbox.close() }
+                } finally { (session as? java.io.Closeable)?.close(); mailbox.close() }
             }
             workflowModels.keys.filter { it != id }.forEach { workflowModels.remove(it)?.close() }
             workflowModels[id] = mailbox
@@ -742,6 +746,7 @@ class PlatformBridge(private val activity: StageActivity) :
         true
     }
     fun guiWirelessAutoSetup(): String = onUi { (activity as SharedActivity).openChatWirelessSetup() }
+    fun guiWirelessTaskSetup(): String = onUi { (activity as SharedActivity).openChatWirelessSetup(taskSetup = true) }
     fun guiWirelessSetupResult(ticket: String): String = onUi { (activity as SharedActivity).takeChatWirelessResult(ticket) }
     fun guiControlOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity);true }
     fun guiCollectionOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity, collectOnly = true);true }

@@ -9,6 +9,10 @@ import { taskTargetPackage } from '../../platform/TaskTargetApp';`],
 const ALL_TASK_SCENES = -1;`],
     [`  @State tasks: WorkflowTask[] = [];`, `  @State tasks: WorkflowTask[] = [];
   @State private taskHomeSceneId: number = ALL_TASK_SCENES;
+  @State private taskHomeInfoOpen: boolean = false;
+  @State private taskHomeInfoName: string = '';
+  @State private taskHomeInfoSceneId: number = ALL_TASK_SCENES;
+  private taskHomeInfoTaskId: string = '';
   @State private taskAppsChecked: boolean = false;
   @State private taskHomeUnavailableIds: string[] = [];
   @StorageProp('taskAppsRevision') @Watch('onTaskAppsChanged') private taskAppsRevision: number = 0;
@@ -95,6 +99,58 @@ const ALL_TASK_SCENES = -1;`],
     return task.lastRun === '尚未执行' ? task.lastRun : taskStatusLabel(task.lastStatus) + ' · ' + task.lastRun;
   }
 
+  private openTaskHomeInfo(task: WorkflowTask): void {
+    if (this.batchPreparing || this.isTaskExecutionBusy()) { return; }
+    this.taskHomeInfoTaskId = task.id;
+    this.taskHomeInfoName = task.title;
+    this.taskHomeInfoSceneId = task.sceneId;
+    this.taskHomeInfoOpen = true;
+  }
+
+  private taskHomeInfoHasChanges(): boolean {
+    const task = this.findTask(this.taskHomeInfoTaskId);
+    return task !== null && (task.title !== this.taskHomeInfoName.trim() || task.sceneId !== this.taskHomeInfoSceneId);
+  }
+
+  private saveTaskHomeInfo(): void {
+    if (this.batchPreparing || this.isTaskExecutionBusy() || this.taskHomeInfoName.trim().length === 0) { return; }
+    try {
+      this.flushTaskContextDrafts();
+      this.tasks = WorkflowStorage.updateTaskInfo(this.filesDir, this.taskHomeInfoTaskId, this.taskHomeInfoName,
+        this.taskHomeInfoSceneId);
+      this.taskHomeInfoOpen = false;
+      this.invalidateFileStats();
+      showToastSafely('任务信息已保存', 1500);
+    } catch (error) {
+      showToastSafely('保存任务信息失败：' + (error as Error).message, 2200);
+    }
+  }
+
+  private runTaskHomeInfoAction(action: (task: WorkflowTask) => void): void {
+    if (this.batchPreparing || this.isTaskExecutionBusy() || this.taskHomeInfoHasChanges()) { return; }
+    const task = this.findTask(this.taskHomeInfoTaskId);
+    if (!task) {
+      showToastSafely('任务已不存在，请刷新后重试', 1800);
+      return;
+    }
+    this.taskHomeInfoOpen = false;
+    action(task);
+  }
+
+  private taskHomeInfoMenu(): MenuElement[] {
+    return [
+      { value: '编辑 JSON', action: (): void => {
+        this.runTaskHomeInfoAction((task: WorkflowTask): void => { this.openEditEditor(task.id, 'json'); });
+      } },
+      { value: '复制任务', action: (): void => {
+        this.runTaskHomeInfoAction((task: WorkflowTask): void => { this.copyWorkflowTask(task); });
+      } },
+      { value: '删除任务', action: (): void => {
+        this.runTaskHomeInfoAction((task: WorkflowTask): void => { this.deleteWorkflowTask(task); });
+      } },
+    ];
+  }
+
   private taskContextMap(`],
     [/^  private openConfigView\([\s\S]*?(?=^  private closeConfigView\()/m, `  private openConfigView(taskId: string = ''): boolean {
     if (this.isTaskExecutionBusy()) { return false; }
@@ -163,6 +219,57 @@ const ALL_TASK_SCENES = -1;`],
     .margin({ bottom: 10 })
   }
 
+  @Builder private TaskHomeInfoContact(task: WorkflowTask | null) {
+    if (task && this.taskHasContext(task)) {
+      this.TaskContextPanel(task)
+    }
+  }
+
+  @Builder private TaskHomeInfoContents() {
+    Column({ space: 8 }) {
+      Text('任务名称').fontSize(13).fontColor($r('app.color.ui_text_secondary'))
+      TextInput({ text: this.taskHomeInfoName, placeholder: '输入任务名称' })
+        .width('100%').height(44).fontSize(15).borderRadius(10)
+        .fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_placeholder'))
+        .caretColor($r('app.color.ui_accent_blue')).backgroundColor($r('app.color.ui_surface_soft'))
+        .enterKeyType(EnterKeyType.Done).accessibilityText('任务名称')
+        .onChange((value: string): void => { this.taskHomeInfoName = value; })
+      Text('任务分类').fontSize(13).fontColor($r('app.color.ui_text_secondary')).margin({ top: 3 })
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(workflowSceneConfigs(), (scene: WorkflowSceneConfig): void => {
+          Button(scene.label, { type: ButtonType.Normal }).height(44).padding({ left: 9, right: 9 })
+            .fontSize(13).borderRadius(9).margin({ right: 6, bottom: 6 })
+            .fontColor(this.taskHomeInfoSceneId === scene.sceneId ?
+              $r('app.color.ui_text_on_fill') : $r('app.color.ui_text_primary'))
+            .backgroundColor(this.taskHomeInfoSceneId === scene.sceneId ?
+              $r('app.color.ui_accent_blue') : $r('app.color.ui_surface_soft'))
+            .accessibilityText(scene.label + (this.taskHomeInfoSceneId === scene.sceneId ? '，已选中' : ''))
+            .onClick((): void => { this.taskHomeInfoSceneId = scene.sceneId; })
+        }, (scene: WorkflowSceneConfig): string => scene.tabId)
+      }.width('100%')
+      this.TaskHomeInfoContact(this.findTask(this.taskHomeInfoTaskId))
+      Row({ space: 8 }) {
+        Button('更多任务操作', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
+          .fontSize(13).fontColor($r('app.color.ui_text_secondary')).backgroundColor(Color.Transparent)
+          .enabled(!this.taskHomeInfoHasChanges() && !this.isTaskExecutionBusy() && !this.batchPreparing)
+          .bindMenu(this.taskHomeInfoMenu())
+        Blank().layoutWeight(1)
+        Button('保存', { type: ButtonType.Capsule }).height(44).constraintSize({ minWidth: 64 })
+          .fontSize(14).fontColor($r('app.color.ui_text_on_fill')).backgroundColor($r('app.color.ui_accent_blue'))
+          .enabled(this.taskHomeInfoName.trim().length > 0 && !this.isTaskExecutionBusy() && !this.batchPreparing)
+          .onClick((): void => { this.saveTaskHomeInfo(); })
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder private TaskHomeInfoDialog() {
+    TaskSettingsDialog({
+      title: '任务信息',
+      onClose: (): void => { this.taskHomeInfoOpen = false; },
+      contentBuilder: (): void => { this.TaskHomeInfoContents(); }
+    })
+  }
+
   @Builder TaskHomeCard(task: WorkflowTask) {
     Column({ space: 8 }) {
       Row() {
@@ -187,8 +294,9 @@ const ALL_TASK_SCENES = -1;`],
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
       .width('100%').padding(0).backgroundColor(Color.Transparent)
-      .enabled(!this.isTaskExecutionBusy()).accessibilityText('任务详情，' + task.title + '，' + this.taskHomeStatus(task))
-      .onClick((): void => { this.openConfigView(task.id); })
+      .enabled(!this.isTaskExecutionBusy() && !this.batchPreparing)
+      .accessibilityText('任务信息，' + task.title + '，' + this.taskHomeStatus(task))
+      .onClick((): void => { this.openTaskHomeInfo(task); })
 
       Divider().strokeWidth(0.5).color($r('app.color.ui_border'))
 
@@ -317,6 +425,9 @@ const ALL_TASK_SCENES = -1;`],
           .onClick((): void => { this.openTaskHomeCreate(); })
       }
       .width('92%').constraintSize({ maxWidth: 720 }).height(APP_HEADER_HEIGHT)
+      .bindContentCover($$$$this.taskHomeInfoOpen, this.TaskHomeInfoDialog(), {
+        modalTransition: ModalTransition.NONE, enableSafeArea: true
+      })
     }
   }
 

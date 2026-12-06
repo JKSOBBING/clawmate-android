@@ -25,8 +25,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 internal const val GUI_COLLECTION_PAGE_LIMIT = 3
+internal const val WORKFLOW_TEXT_COLLECTION_PAGE_LIMIT = 10
 internal enum class CollectionDirection {
     DOWN, UP;
 
@@ -49,6 +51,7 @@ internal data class GuiCollection(
     val reviewDay: String = "",
     val reviewTask: String = "",
     val reviewIds: Map<String, String> = emptyMap(),
+    val items: List<JsonObject> = emptyList(),
 ) {
     fun previewLines(): List<String> = weibo?.lead?.let {
         listOf("第 1 名 · ${it.title}\n公开内容摘录 · ${it.excerpt}") + lines
@@ -240,7 +243,10 @@ internal object GuiCollectionHistory {
         fun heading(s: String) = incoming.sourcePackage == "com.tencent.mm" && (s.startsWith("会话名称：") || s.startsWith("会话类型："))
         val added = incoming.lines.distinct().filter { (incoming.reviewIds[it] ?: it) !in seen && !heading(it) }.toSet()
         if (added.isEmpty()) return records to 0
-        return (listOf(incoming.copy(lines = incoming.lines.distinct().filter { it in added || heading(it) }, reviewIds = incoming.reviewIds.filterKeys(added::contains))) + records) to added.size
+        val lines = incoming.lines.distinct().filter { it in added || heading(it) }
+        val indexedItems = incoming.lines.zip(incoming.items).toMap()
+        val items = if (indexedItems.keys.containsAll(lines)) lines.map(indexedItems::getValue) else emptyList()
+        return (listOf(incoming.copy(lines = lines, reviewIds = incoming.reviewIds.filterKeys(added::contains), items = items)) + records) to added.size
     }
 
     internal fun distinctCaptures(records: List<GuiCollection>, zone: java.time.ZoneId): List<GuiCollection> =

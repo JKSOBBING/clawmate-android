@@ -3,6 +3,7 @@ package com.clawmate.platform.gui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.IBinder
 import android.util.Size
 import android.text.TextUtils
 import android.view.Gravity
@@ -30,8 +31,9 @@ internal class MikaDisplayCard(
     private val state: MikaPreviewState,
     recordable: Boolean,
     steer: (() -> Unit)?,
+    token: IBinder? = null,
     stop: () -> Unit,
-) : DockedPanelWindow(context, "ClawMate 虚拟屏预览", "展开虚拟屏", recordable) {
+) : DockedPanelWindow(context, "ClawMate 虚拟屏预览", "展开虚拟屏", recordable, token) {
     private var aspect = display.width.toFloat() / display.height
     private var framesJob: Job? = null
     private val image = ImageView(context).apply {

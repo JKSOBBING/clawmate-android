@@ -36,8 +36,10 @@ import kotlinx.coroutines.withContext
 class WirelessPairingActivity : Activity() {
     companion object {
         const val EXTRA_AUTO_SETUP = "wireless_auto_setup"
+        const val EXTRA_TASK_SETUP = "wireless_task_setup"
         const val EXTRA_TICKET = "wireless_chat_ticket"
     }
+    private val taskSetup get() = intent.getBooleanExtra(EXTRA_TASK_SETUP, false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var content: LinearLayout
     private lateinit var stateText: TextView
@@ -48,6 +50,7 @@ class WirelessPairingActivity : Activity() {
     private lateinit var pairButton: Button
     private lateinit var connectButton: Button
     private lateinit var forgetButton: Button
+    private lateinit var automatic: LinearLayout
     private lateinit var autoButton: Button
     private lateinit var pairAgainButton: Button
     private lateinit var manualButton: Button
@@ -80,19 +83,21 @@ class WirelessPairingActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
-        val automatic = card()
-        label(automatic, "自动配置", heading = true)
-        label(automatic, "在系统「无线调试」点「使用配对码配对设备」。ClawMate 会自动读取配对码和端口。")
-        autoButton = button(automatic, "自动读取并连接", ActionStyle.Primary) {
-            confirmAutoSetup(pairAgain = visibleState?.helperAvailable == true)
+        automatic = card()
+        label(automatic, if (taskSetup) "使用已保存的配对" else "自动配置", heading = true)
+        if (!taskSetup) {
+            label(automatic, "在系统「无线调试」点「使用配对码配对设备」。ClawMate 会自动读取配对码和端口。")
+        }
+        autoButton = button(automatic, if (taskSetup) "自动重连后台屏" else "自动读取并连接", ActionStyle.Primary) {
+            confirmAutoSetup(pairAgain = !taskSetup && visibleState?.helperAvailable == true)
         }
         pairAgainButton = button(automatic, "重新自动配对", ActionStyle.Secondary) { confirmAutoSetup(pairAgain = true) }
 
         val options = card()
-        manualButton = button(options, "手动连接", ActionStyle.Secondary) {}
+        manualButton = button(options, if (taskSetup) "收起手动连接" else "手动连接", ActionStyle.Secondary) {}
         val manual = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
+            visibility = if (taskSetup) View.VISIBLE else View.GONE
         }
         options.addView(manual)
         manualButton.setOnClickListener {
@@ -143,7 +148,7 @@ class WirelessPairingActivity : Activity() {
                 }.show()
         }
         if (savedInstanceState?.getBoolean("autoDialogOpen") ?: intent.getBooleanExtra(EXTRA_AUTO_SETUP, false)) {
-            confirmAutoSetup(pairAgain = savedInstanceState?.getBoolean("dialogPairAgain") == true)
+            confirmAutoSetup(pairAgain = !taskSetup && savedInstanceState?.getBoolean("dialogPairAgain") == true)
         }
     }
 
@@ -162,6 +167,10 @@ class WirelessPairingActivity : Activity() {
             return
         }
         val needsPairing = pairAgain || !state.paired
+        if (taskSetup && needsPairing) {
+            refresh(state)
+            return
+        }
         val accessibilityRequired = needsPairing && GuiControlService.connected == null
         val debuggingOff = !needsPairing && WirelessDisplayPairing.wirelessDebuggingEnabled(this) == false
         val explanation = when {
@@ -263,13 +272,15 @@ class WirelessPairingActivity : Activity() {
             showFeedback("无线助手已断开，可以自动重连。")
         }
         visibleState = state
+        automatic.visibility = if (taskSetup && !state.paired) View.GONE else View.VISIBLE
         autoButton.text = when {
+            taskSetup -> "自动重连后台屏"
             state.helperAvailable && state.paired -> "重新自动配对"
             state.helperAvailable || !state.paired -> "自动读取并连接"
             else -> "自动重连后台屏"
         }
         autoButton.isEnabled = !busy && state.supported
-        pairAgainButton.visibility = if (state.paired && !state.helperAvailable) View.VISIBLE else View.GONE
+        pairAgainButton.visibility = if (!taskSetup && state.paired && !state.helperAvailable) View.VISIBLE else View.GONE
         pairAgainButton.isEnabled = !busy && state.supported
         stateText.text = when {
             !state.supported -> "后台屏助手需要 Android 14 或更高版本"

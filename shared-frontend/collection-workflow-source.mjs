@@ -3,8 +3,8 @@ import { applyPatches } from './source-patches.mjs';
 const actions = [
   ['collection_open_app', '打开应用', '在虚拟屏打开应用并按入口路径定位页面'],
   ['collection_navigate', '定位页面', '在当前应用内进入指定页面'],
-  ['collection_read_pages', '读取页面', '从当前页面读取可见文字'],
-  ['collection_preview', '保存采集', '将采集结果写入本机记录'],
+  ['collection_read_pages', '读取页面文字', '从当前页面读取可见文字'],
+  ['collection_preview', '保存采集', '将页面文字保存到本机采集记录'],
   ['weibo_open_board', '打开微博榜单', '打开微博客户端的榜单页面'],
   ['weibo_select_hot', '切换热搜标签', '进入公开榜单'],
   ['weibo_read_hot', '读取热搜', '读取可见标题和热度'],
@@ -24,6 +24,25 @@ const pageTemplates = [
   ['default_xiaohongshu_history', 'com.xingin.xhs', '请打开「我 → 浏览记录」。'],
   ['default_ctrip_order', 'ctrip.android.view', '请打开「我的 → 待付款 → 全部」。']
 ];
+
+function upgradeBundledPageNodes(steps) {
+  for (const step of steps) {
+    if (step.type === 'android_accessibility' && step.action === 'collection_open_app') {
+      step.type = 'gui_task';
+    } else if (step.type === 'gui_action' && (step.action === 'swipe' || step.action === 'sleep')) {
+      const wait = step.action === 'sleep';
+      step.type = 'gui_task';
+      step.action = 'gui_operation';
+      step.operation_mode = wait ? 'wait' : 'swipe';
+      step.task_description = wait ? '等待聊天画面更新。' : '向下拖动聊天记录，显示更早的消息。';
+      step.name ??= '';
+      step.on_error ??= 'stop';
+    }
+    for (const branch of [step.steps, step.then_steps, step.else_steps]) {
+      if (branch) upgradeBundledPageNodes(branch);
+    }
+  }
+}
 
 export function androidPageTemplates(readLockedWorkflow) {
   return pageTemplates.map(([id, packageName, instructions, pages = 3, direction = 'down']) => {
@@ -75,8 +94,11 @@ export function androidPageTemplates(readLockedWorkflow) {
         delete capture.steps[1].inputs.json_schema.continue_history;
         nextPage.condition = { left: '${loop.last}:' + nextPage.condition.left, operator: '==', right: 'false:true' };
       }
-      return { id, raw: JSON.stringify(workflow, null, 2), legacySteps: previousSteps, fixedSwipeSteps, previousPageLimitSteps };
+      const prePaletteSteps = structuredClone(workflow.steps);
+      upgradeBundledPageNodes(workflow.steps);
+      return { id, raw: JSON.stringify(workflow, null, 2), prePaletteSteps, legacySteps: previousSteps, fixedSwipeSteps, previousPageLimitSteps };
     }
+    upgradeBundledPageNodes(workflow.steps);
     return { id, raw: JSON.stringify(workflow, null, 2), legacySteps: null };
   });
 }
@@ -120,8 +142,14 @@ interface WorkflowNodeTemplate {`],
     ["    this.nodeNameDraft = step.name || '';", "    this.nodeNameDraft = step.name || '';\n    this.collectionPageLimit = step.page_limit ?? 1;\n    this.collectionDirection = step.direction || 'down';"],
     ["return { id: id, type: 'gui_task', task_description: '打开目标应用', on_error: 'stop' };",
       "return { id: id, type: 'gui_task', action: 'collection_open_app', on_error: 'stop' };"],
-    ["return { id: id, type: 'gui_task', task_description: '描述需要智能体完成的界面操作', on_error: 'stop' };",
-      "return { id: id, type: 'gui_task', action: 'gui_operation', task_description: '', on_error: 'stop' };"],
+    ["return { id: id, type: 'gui_task', task_description: '描述需要智能体完成的界面操作', on_error: 'stop' };", `return { id: id, type: 'gui_task', action: 'gui_operation', task_description: '', on_error: 'stop' };
+    }
+    if (templateKey === 'collection_read_pages') {
+      return { id: id, type: 'android_accessibility', action: 'collection_read_pages',
+        page_limit: 3, direction: 'down', on_error: 'stop' };
+    }
+    if (templateKey === 'collection_preview') {
+      return { id: id, type: 'android_accessibility', action: 'collection_preview', on_error: 'stop' };`],
     ["    if (step.type === 'gui_task') {\n      if (this.isOpenAppStep(step, path)) {\n        let appName",
       "    if (step.type === 'gui_task' && !this.isModelCollectionStep(step)) {\n      if (this.isOpenAppStep(step, path)) {\n        let appName"],
     ["  private nodeLabel(step: WorkflowStep, path: string): string {", `  private nodeLabel(step: WorkflowStep, path: string): string {
@@ -206,7 +234,7 @@ ${summaries}
           Button(this.selectedStep()?.package_name || '加载已安装的应用').fontSize(12)
             .onClick(() => { this.chooseCollectionApp(); })
         }
-        this.FieldLabel('虚拟屏入口路径')
+        this.FieldLabel('打开后进入的页面')
         TextInput({ placeholder: '例如 我的 → 订单', text: this.selectedStep()?.task_description || '' })
           .maxLength(180).backgroundColor(AppTheme.inputBackground())
           .onChange((value: string) => { this.updateSelectedStringField('task_description', value); })

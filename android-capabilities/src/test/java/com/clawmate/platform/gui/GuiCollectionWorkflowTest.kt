@@ -55,6 +55,31 @@ class GuiCollectionWorkflowTest {
         assertEquals(2, plan.pages)
         assertEquals(null, plan.preview)
         assertThrows(IllegalArgumentException::class.java) { validate(graph.replace("保留标题\\n最多五条", "")) }
+        assertThrows(IllegalArgumentException::class.java) { validate(graph.replace("\"page_limit\":2", "\"page_limit\":4")) }
+    }
+
+    @Test fun nativePageReadingAllowsTenWithoutRaisingTheModelFallbackLimit() {
+        assertEquals(10, validate(raw.replace("\"page_limit\":3", "\"page_limit\":10")).pages)
+        val read = GuiCollectionWorkflow.READ
+        val model = GuiCollectionWorkflow.MODEL_READ
+        for (target in listOf(AccountCollectionPage.BILI.pkg, AccountCollectionPage.ELE.pkg)) {
+            assertEquals(1, VirtualWorkflowCollection.readPageLimit(read, "", target, false))
+            assertEquals(10, VirtualWorkflowCollection.readPageLimit(read, "10", target, false))
+            assertThrows(IllegalArgumentException::class.java) {
+                VirtualWorkflowCollection.readPageLimit(read, "11", target, false)
+            }
+            assertEquals(3, VirtualWorkflowCollection.readPageLimit(model, "3", target, true))
+            assertThrows(IllegalArgumentException::class.java) {
+                VirtualWorkflowCollection.readPageLimit(model, "4", target, true)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            VirtualWorkflowCollection.readPageLimit(model, "4", AccountCollectionPage.BILI.pkg, false)
+        }
+        assertEquals(7, VirtualWorkflowCollection.readPageLimit(model, "7", AccountCollectionPage.ELE.pkg, false))
+        assertThrows(IllegalArgumentException::class.java) {
+            VirtualWorkflowCollection.readPageLimit(model, "8", AccountCollectionPage.ELE.pkg, false)
+        }
     }
 
     @Test fun screenRepliesCannotIntroduceAnActionOrContinueBeyondThePageLimit() {
@@ -74,7 +99,7 @@ class GuiCollectionWorkflowTest {
         for (invalid in listOf(
             raw.replace("com.tencent.mm", "https://invalid.example"),
             raw.replace(""""page_limit":3""", """"page_limit":"3""""),
-            raw.replace(""""page_limit":3""", """"page_limit":4"""),
+            raw.replace(""""page_limit":3""", """"page_limit":11"""),
             raw.replace(""""direction":"up"""", """"direction":"left""""),
             raw.replace(""""page_limit":3""", """"page_limit":3,"package_name":"com.other.app""""),
             raw.replace("collection_preview", "collection_read_pages"),

@@ -74,6 +74,7 @@ class FileWorkflowDailyLogSink(private val baseDir: File) : WorkflowDailyLogSink
 fun interface WorkflowGuiTask {
     fun prepareStep(description: String, next: WorkflowStep?, useExperience: Boolean) {}
     suspend fun execute(step: WorkflowStep, goal: String, openOnly: Boolean): StepOutcome
+    fun handlesAction(action: String): Boolean = action in setOf("screenshot", "swipe", "swipe_with_coords")
     suspend fun action(step: WorkflowStep): StepOutcome = StepOutcome.Unsupported("当前 GUI 端口未实现独立动作")
 }
 
@@ -326,6 +327,10 @@ class WorkflowRunnerImpl(
                 if (value is JsonPrimitive && value.isString) JsonPrimitive(WorkflowVariableResolver.resolve(value.content) { session.lookup(it) }) else value
             }.toMutableMap()
             session.context["contact_name"]?.let { raw["contact_name"] = it }
+            raw.remove("_verified_collection_summary")
+            if (step.action == "collection_preview") collectionSummary(session)?.let {
+                raw["_verified_collection_summary"] = it
+            }
             val result = guiTask?.action(step.copy(raw = JsonObject(raw))) ?: StepOutcome.Unsupported("此采集需要虚拟屏")
             if (result is StepOutcome.Success) {
                 stringOf(result.output["saved_summary"])?.takeIf { it.isNotBlank() }?.let { replaceSummary(session, it) }
@@ -333,12 +338,39 @@ class WorkflowRunnerImpl(
             return result
         }
         return when (step.type) {
-            "gui_task" -> executeGuiTask(session, step, deadlineNanos)
+            "gui_task" -> if (step.action == "gui_operation") executeOperation(session, step, deadlineNanos)
+                else executeGuiTask(session, step, deadlineNanos)
             "gui_action" -> executeGuiAction(session, step, deadlineNanos)
             "tool" -> executeTool(session, step, deadlineNanos)
             "loop" -> executeLoop(session, step, deadlineNanos)
             "if" -> executeIf(session, step, deadlineNanos)
             else -> StepOutcome.Unsupported("unknown step type '${step.type}' cannot be executed by this bounded runner.")
+        }
+    }
+
+    private fun collectionSummary(session: Session): JsonObject? {
+        for (result in session.results.asReversed()) {
+            if (result.output?.get("action") in setOf(JsonPrimitive("collection_read_pages"), JsonPrimitive("collection_model_read"),
+                    JsonPrimitive("collection_preview"))) return null
+            if (result.type == "tool" && result.status == RunStatus.SUCCESS &&
+                result.output?.get("tool_name") == JsonPrimitive("vlm_qa")) {
+                val fields = result.output["structured_output"] as? JsonObject ?: continue
+                if (stringOf(fields["topic_title"]).orEmpty().isNotBlank() && stringOf(fields["summary"]).orEmpty().isNotBlank()) return fields
+            }
+        }
+        return null
+    }
+
+    private suspend fun executeOperation(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
+        return when (stringOf(step.raw["operation_mode"]).orEmpty()) {
+            "", "model" -> executeGuiTask(session, step, deadlineNanos)
+            "swipe" -> executeGuiAction(session, step.copy(type = "gui_action", action = "swipe"), deadlineNanos)
+            "wait" -> {
+                val seconds = step.seconds ?: 1L
+                require(seconds in 0..600) { "等待时长须为 0 至 600 秒" }
+                executeGuiAction(session, step.copy(type = "gui_action", action = "sleep", seconds = seconds), deadlineNanos)
+            }
+            else -> StepOutcome.Failure("不支持的操作界面模式")
         }
     }
 
@@ -350,12 +382,22 @@ class WorkflowRunnerImpl(
         val goal = WorkflowVariableResolver.resolve(step.taskDescription.orEmpty()) { expression ->
             session.lookup(expression)
         }.trim()
+        if (goal.isEmpty() && (step.raw["target_id"] != null || step.raw["ready_id"] != null)) {
+            return StepOutcome.Failure("旧定位节点只有资源 ID，请在操作界面补充可见入口和到达描述")
+        }
         if (goal.length !in 1..1000 || goal.contains("\${")) return StepOutcome.Failure("GUI 任务描述为空、过长或含未解析变量")
         if (step.maxSteps != null && step.maxSteps !in 1..Int.MAX_VALUE.toLong()) return StepOutcome.Failure("max_steps 必须为正整数")
         val openOnly = step === session.openingStep
         val captureDay = runDateProvider()
+        val ready = stringOf(step.raw["ready_text"])?.let {
+            WorkflowVariableResolver.resolve(it) { expression -> session.lookup(expression) }
+        }
+        val resolved = if (ready == null) step else {
+            if (ready.contains("\${")) return StepOutcome.Failure("GUI 到达标志含未解析变量")
+            step.copy(raw = JsonObject(step.raw + ("ready_text" to JsonPrimitive(ready))))
+        }
         val result = try {
-            withTimeout(((deadline - nowNanos()) / 1_000_000L).coerceAtLeast(1)) { port.execute(step, goal, openOnly) }
+            withTimeout(((deadline - nowNanos()) / 1_000_000L).coerceAtLeast(1)) { port.execute(resolved, goal, openOnly) }
         } catch (timeout: TimeoutCancellationException) { return StepOutcome.Failure("GUI 工作流已超时") }
         if (!openOnly && result is StepOutcome.Success && boolOf(step.raw["extract_result"]) == true) {
             val output = result.output
@@ -404,14 +446,14 @@ class WorkflowRunnerImpl(
 
     private suspend fun executeGuiAction(session: Session, step: WorkflowStep, deadlineNanos: Long): StepOutcome {
         val action = step.action ?: return StepOutcome.Unsupported("gui_action without an action field.")
-        return when (action) {
+        return when {
             // `sleep` is a deterministic non-GUI op: bounded real delay.
-            "sleep" -> {
+            action == "sleep" -> {
                 val millis = (step.seconds ?: 1L).coerceAtLeast(0L) * 1000L
                 if (awaitDeadlineSleep(millis, deadlineNanos)) StepOutcome.Success(JsonObject(emptyMap()))
                 else { session.limitExceeded = true; StepOutcome.Failure("等待步骤超出工作流时限") }
             }
-            "screenshot", "swipe", "swipe_with_coords" -> if (guiTask == null) executeConfiguredGui(step, action) else {
+            guiTask != null && guiTask.handlesAction(action) -> {
                 val resolved = step.raw.mapValues { (_, value) ->
                     if (value is JsonPrimitive && value.isString) JsonPrimitive(WorkflowVariableResolver.resolve(value.content) { session.lookup(it) })
                     else value

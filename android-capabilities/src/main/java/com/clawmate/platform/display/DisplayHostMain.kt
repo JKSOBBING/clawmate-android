@@ -2,6 +2,7 @@ package com.clawmate.platform.display
 
 import android.content.AttributionSource
 import android.app.ActivityOptions
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ProviderInfo
@@ -231,6 +232,22 @@ private class DisplayHost(
     }
 
     @Synchronized
+    private fun typeAscii(displayId: Int, value: String): Boolean {
+        enforceOwner()
+        if (display?.display?.displayId != displayId || displayId <= 0 || !fitsDisplayText(value)) return false
+        val encoded = value.replace(" ", "%s")
+        val process = ProcessBuilder("/system/bin/input", "-d", displayId.toString(), "text", encoded)
+            .redirectErrorStream(true).start()
+        val accepted = try {
+            process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0
+        } finally {
+            process.destroyForcibly()
+        }
+        android.util.Log.i("ClawMateAdbInput", "display=$displayId action=text accepted=$accepted")
+        return accepted
+    }
+
+    @Synchronized
     override fun pressKey(displayId: Int, keyCode: Int): Boolean {
         enforceOwner()
         if (display?.display?.displayId != displayId || displayId <= 0 ||
@@ -260,6 +277,48 @@ private class DisplayHost(
             "KEYCODE_CTRL_LEFT", "KEYCODE_A").redirectErrorStream(true).start()
         return try { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }
         finally { process.destroy() }
+    }
+
+    @Synchronized
+    override fun observedActivity(displayId: Int): String? = observe(displayId)?.token
+
+    @Synchronized
+    override fun touchVerified(displayId: Int, activity: String, x1: Int, y1: Int, x2: Int, y2: Int,
+        durationMs: Int,
+    ): Boolean {
+        val window = observe(displayId) ?: return false
+        if (window.token != activity || !window.bounds.contains(x1, y1) || !window.bounds.contains(x2, y2)) return false
+        return touch(displayId, x1, y1, x2, y2, durationMs)
+    }
+
+    @Synchronized
+    override fun typeAsciiVerified(displayId: Int, activity: String, value: String): Boolean =
+        observe(displayId)?.token == activity && typeAscii(displayId, value)
+
+    @Synchronized
+    override fun pressKeyVerified(displayId: Int, activity: String, keyCode: Int): Boolean =
+        (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_PASTE) &&
+            observe(displayId)?.token == activity && pressKey(displayId, keyCode)
+
+    @Synchronized
+    override fun selectEditorTextVerified(displayId: Int, activity: String): Boolean =
+        observe(displayId)?.token == activity && selectEditorText(displayId)
+
+    @Synchronized
+    override fun seekListBoundaryVerified(displayId: Int, activity: String, last: Boolean): Boolean =
+        observe(displayId)?.token == activity && seekListBoundary(displayId, last)
+
+    private fun observe(displayId: Int): DisplayCollectionTasks.Observation? {
+        enforceOwner()
+        if (displayId <= 0 || display?.display?.displayId != displayId) return null
+        // Restore the shell process identity only after authenticating the UI app's Binder call.
+        val identity = Binder.clearCallingIdentity()
+        return try {
+            if (shell.getSystemService(KeyguardManager::class.java).isKeyguardLocked) null
+            else tasks?.observe()
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
     }
 
     @Synchronized

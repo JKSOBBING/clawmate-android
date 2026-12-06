@@ -3,13 +3,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { runInNewContext } from 'node:vm';
+import { androidPageTemplates } from './collection-workflow-source.mjs';
 
 const generated = '.arkui-x-validation/application/project/entry/src/main/ets/';
 function module(file, names, ports = {}) {
   const source = fs.readFileSync(file, 'utf8').replace(/^import\s+[^;]+;\s*/gm, '')
     .replace(/^export\s*\{[^}]+\}(?:\s*from[^;]+)?;\s*/gm, '');
+  const android = file.endsWith('/AndroidWorkflow.ets') ?
+    module('shared-frontend/adapters/platform/TaskServices.ets', 'isAndroidScreenStep') : {};
   return runInNewContext(stripTypeScriptTypes(source).replace(/^export /gm, '') + `\n({${names}});`,
-    { setTimeout, clearTimeout, console, ensureCollectionAccess: async () => {}, ...ports });
+    { setTimeout, clearTimeout, console, ensureCollectionAccess: async () => {}, ...android, ...ports });
 }
 let passed = 0;
 async function check(name, task) { await task(); passed++; console.log('PASS ' + name); }
@@ -208,12 +211,12 @@ const { taskServiceLabel } = module('shared-frontend/adapters/platform/TaskServi
 await check('task service labels reflect local, visual and nested automatic GUI steps', () => {
   assert.equal(taskServiceLabel([{ type: 'gui_action', action: 'sleep' }, { type: 'tool', tool_name: 'summary' }]), '本机工作流');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'vlm_qa' }]), '视觉问答 · 发送前确认');
-  assert.equal(taskServiceLabel([{ type: 'gui_task' }, { type: 'loop', steps: [{ type: 'gui_action', action: 'screenshot' }, { type: 'gui_action', action: 'swipe', direction: 'down' }] }]), 'Mika 虚拟屏');
-  assert.equal(taskServiceLabel([{ type: 'if', else_steps: [{ type: 'loop', steps: [{ type: 'gui_task' }] }] }]), 'Mika 虚拟屏');
+  assert.equal(taskServiceLabel([{ type: 'gui_task' }, { type: 'loop', steps: [{ type: 'gui_action', action: 'screenshot' }, { type: 'gui_action', action: 'swipe', direction: 'down' }] }]), 'ADB 后台屏 · Decider');
+  assert.equal(taskServiceLabel([{ type: 'if', else_steps: [{ type: 'loop', steps: [{ type: 'gui_action', action: 'click' }] }] }]), 'ADB 后台屏 · Decider');
   assert.equal(taskServiceLabel([{ type: 'tool', tool_name: 'python' }]), '含待适配步骤');
-  assert.equal(taskServiceLabel([{ type: 'android_accessibility' }]), '虚拟屏采集');
+  assert.equal(taskServiceLabel([{ type: 'android_accessibility' }]), 'ADB 后台屏 · Decider');
   assert.equal(taskServiceLabel([{ type: 'gui_task', action: 'collection_open_app' },
-    { type: 'gui_task', action: 'collection_model_read' }]), '虚拟屏采集 · 按需调用 Mika');
+    { type: 'gui_task', action: 'collection_model_read' }]), 'ADB 后台屏 · Decider');
 });
 
 await check('review includes every enabled task from the configuration list', () => {
@@ -357,12 +360,37 @@ await check('all task cards use the same interactive workflow entry in phone mod
   assert.deepEqual(calls, ['pc']);
 });
 
-await check('all twelve bundled workflows use the shared accessibility runner and graph nodes', async () => {
+await check('all twelve bundled workflows recursively use the seven node-library choices', async () => {
   const resources = generated.replace(/ets\/$/, 'resources/rawfile/workflows/configs/');
   const files = fs.readdirSync(resources).filter(name => /^default_.*\.json$/.test(name));
   assert.equal(files.length, 12);
+  const audit = (steps, path) => {
+    assert.equal(new Set(steps.map(step => String(step.id))).size, steps.length, `${path} sibling IDs`);
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const where = `${path}.${step.id}`;
+      if (step.type === 'gui_action' && step.action === 'screenshot') {
+        const summary = steps[++i];
+        assert.equal(summary?.type, 'tool', where);
+        assert.equal(summary.tool_name, 'vlm_qa', where);
+        assert.equal(summary.inputs.mode, 'summary', where);
+        assert.equal(summary.inputs.image, '${steps.' + step.id + '.output.image_b64}', where);
+      } else if (step.type === 'gui_task') {
+        assert.ok(['collection_open_app', 'gui_operation'].includes(step.action), where);
+        assert.ok([undefined, 'model', 'wait', 'swipe'].includes(step.operation_mode), where);
+      } else if (step.type === 'android_accessibility') {
+        assert.ok(['collection_read_pages', 'collection_preview'].includes(step.action), where);
+      } else {
+        assert.ok(['if', 'loop'].includes(step.type), `${where}: ${step.type}/${step.action}`);
+      }
+      for (const branch of ['steps', 'then_steps', 'else_steps']) {
+        if (step[branch]) audit(step[branch], `${where}.${branch}`);
+      }
+    }
+  };
   for (const file of files) {
     const { steps } = JSON.parse(fs.readFileSync(resources + file, 'utf8'));
+    audit(steps, file);
     if (file.startsWith('default_weixin_')) {
       const prompts = module('.arkui-x-validation/reference/entry/src/main/ets/utils/WechatSummaryPrompt.ets',
         'WECHAT_SUMMARY_PROMPT,WECHAT_TODAY_SUMMARY_PROMPT');
@@ -374,14 +402,14 @@ await check('all twelve bundled workflows use the shared accessibility runner an
       assert.equal(firstPage.action, 'screenshot');
       assert.equal(readPage.tool_name, 'vlm_qa');
       assert.equal(nextPage.type, 'if');
-      const [swipe] = nextPage.then_steps;
-      assert.equal(swipe.action, 'swipe');
+      const [swipe, wait] = nextPage.then_steps;
+      assert.equal(swipe.action, 'gui_operation');
+      assert.equal(swipe.operation_mode, 'swipe');
       assert.equal(swipe.direction, 'down', file + ' must drag downward to read older messages');
       assert.ok(['start_x','start_y','end_x','end_y'].every(key => !(key in swipe)), file);
-      assert.deepEqual(nextPage.then_steps.slice(1).map(step => [step.action, step.seconds]), [['sleep', 1]], file);
+      assert.deepEqual([wait?.action, wait?.operation_mode, wait?.seconds], ['gui_operation', 'wait', 1], file);
       continue;
     }
-    assert.ok(steps.every(step => step.type === 'android_accessibility'), file);
     if (file !== 'default_weibo_hot_search.json' && file !== 'default_xhs_public_notes.json') {
       assert.deepEqual(steps.map(step => step.action), ['collection_open_app', 'collection_read_pages', 'collection_preview'], file);
       assert.match(steps[0].package_name, /^[\w.]+$/);
@@ -392,27 +420,56 @@ await check('all twelve bundled workflows use the shared accessibility runner an
   const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
   const library = page.match(/const NODE_TEMPLATES:[^\n]+\n([\s\S]*?)\n\];/);
   assert.ok(library);
-  assert.deepEqual([...library[1].matchAll(/key: '([^']+)'/g)].map(match => match[1]),
-    ['open_app', 'gui_task', 'shot_summary', 'if', 'for_loop', 'until_loop']);
+  assert.deepEqual([...library[1].matchAll(/key: '([^']+)', label: '([^']+)', group: '([^']+)'/g)].map(match => match.slice(1)), [
+    ['open_app', '打开应用', '操作应用'], ['gui_task', '操作界面', '操作应用'],
+    ['collection_read_pages', '读取页面文字', '采集与保存'], ['shot_summary', '截图并总结', '采集与保存'],
+    ['collection_preview', '保存采集', '采集与保存'], ['if', '条件分支', '流程控制'], ['for_loop', '循环', '流程控制'],
+  ]);
   const create = page.match(/^  private (createTemplateStep\([\s\S]*?^  \})/m);
   assert.ok(create);
   const createStep = runInNewContext(stripTypeScriptTypes('({' + create[1] + '}).createTemplateStep'));
-  const steps = [createStep('open_app', 1, ''), createStep('gui_task', 2, '')];
-  assert.ok(steps.every(step => step.type === 'gui_task'));
-  assert.equal(steps[0].action, 'collection_open_app');
-  assert.equal(steps[1].action, 'collection_model_read');
-  assert.equal(steps[1].task_description, '');
-  assert.ok(page.includes('采集提示词（Prompt）'));
+  const collection = ['open_app', 'collection_read_pages', 'collection_preview'].map((key, index) => createStep(key, index + 1, ''));
+  const bundledBili = JSON.parse(fs.readFileSync(resources + 'default_bilibili_history.json', 'utf8')).steps;
+  assert.deepEqual(collection.map(step => step.action), bundledBili.map(step => step.action));
+  assert.deepEqual(collection.map(step => step.type), ['gui_task', 'android_accessibility', 'android_accessibility']);
+  assert.equal(collection[1].page_limit, bundledBili[1].page_limit);
+  assert.equal(collection[1].direction, bundledBili[1].direction);
+  assert.match(page, /min: 1, max: 10, step: 1, style: SliderStyle\.OutSet/);
+  assert.ok(page.includes("this.TaskEditorCollectionText('打开后进入的页面'"));
+  const taskCard = page.match(/^  @Builder TaskHomeCard\([\s\S]*?^  \}/m);
+  assert.match(taskCard?.[0] || '', /this\.openTaskHomeInfo\(task(?:\.id)?\)/);
+  assert.match(taskCard?.[0] || '', /this\.openTaskHomeEdit\(task\.id\)/);
+  const actionBar = page.match(/^  @Builder private TaskEditorActionBar\([\s\S]*?^  \}/m);
+  assert.match(actionBar?.[0] || '', /app\.media\.clawmate_secretary/);
+  assert.ok(!actionBar[0].includes("'编辑任务'"));
+  assert.match(actionBar[0], /Button\('保存'/);
+  const operation = createStep('gui_task', 1, '');
+  assert.equal(operation.action, 'gui_operation');
+  assert.equal(operation.task_description, '');
+  assert.ok(page.includes('采集要求'));
+  assert.ok(page.includes("ForEach(['固定次数', '条件成立时停止']"));
+  assert.equal(createStep('for_loop', 1, '').times, 3);
   const editor = page.match(/^  private (updateCollectionPages\(pages: number\): void \{[\s\S]*?^  \})/m);
   assert.ok(editor);
   const update = runInNewContext(stripTypeScriptTypes('({' + editor[1] + '}).updateCollectionPages'));
-  const step = steps[1];
-  assert.equal(step.page_limit, 3);
+  const step = { id: 3, type: 'gui_task', action: 'collection_model_read', page_limit: 3, direction: 'up', task_description: '示例提示词' };
   let changed = false;
   update.call({ selectedStep: () => step, markWorkflowChanged: () => { changed = true; } }, 2);
   assert.equal(step.page_limit, 2);
+  assert.equal(step.direction, 'up');
+  assert.equal(step.task_description, '示例提示词');
   assert.equal(changed, true);
-  const picker = page.match(/^  private (async chooseCollectionApp\(\): Promise<void> \{[\s\S]*?^  \})/m);
+  const details = page.match(/^  private (taskEditorNodeDetails\([\s\S]*?^  \})/m);
+  assert.ok(details);
+  const describe = runInNewContext(stripTypeScriptTypes('({' + details[1] + '}).taskEditorNodeDetails'));
+  const path = 'root:1';
+  const savedRead = { ...collection[1], page_limit: 2, direction: 'up' };
+  const summaryView = { selectedPath: '', stepByPath: () => savedRead };
+  assert.equal(describe.call(summaryView, { path, step: collection[1] }), '向上翻页 · 最多 2 页');
+  const savedOpen = { ...collection[0], package_name: 'tv.danmaku.bili' };
+  assert.equal(describe.call({ ...summaryView, stepByPath: () => savedOpen,
+    taskEditorAppLabel: () => '哔哩哔哩' }, { path, step: collection[0] }), '哔哩哔哩');
+  const picker = page.match(/^  private (async chooseCollectionApp\(reportErrors: boolean = true\): Promise<void> \{[\s\S]*?^  \})/m);
   assert.ok(picker);
   const pick = runInNewContext(stripTypeScriptTypes('({' + picker[1] + '}).chooseCollectionApp'), {
     ArkJSON: JSON, Bridge: { createBridge: () => ({ async callMethod(name) {
@@ -420,16 +477,68 @@ await check('all twelve bundled workflows use the shared accessibility runner an
       return '[{"label":"示例应用","packageName":"com.example.fixture"}]';
     } }) }
   });
-  const view = { editorOpen: true, selectedStep: () => steps[0] };
+  const view = { editorOpen: true, taskEditorAppListRequest: 0, selectedStep: () => collection[0] };
   await pick.call(view);
   assert.equal(view.collectionApps[0].packageName, 'com.example.fixture');
 });
 
 const { WorkflowSwipeConfig } = module('shared-frontend/adapters/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');
 
+await check('editing task information keeps task identity, steps, and previous run', () => {
+  const storage = fs.readFileSync(generated + 'utils/WorkflowStorage.ets', 'utf8');
+  const methods = ['renameTask', 'updateTaskInfo', 'workflowJsonWithDescription', 'replaceTaskInList'].map(name => {
+    const match = storage.match(new RegExp('^  (?:private )?(static ' + name + '\\([^]*?^  \\})', 'm'));
+    assert.ok(match, name);
+    return match[1];
+  });
+  const Storage = runInNewContext(stripTypeScriptTypes('class WorkflowStorage { ' + methods.join('\n') +
+    ' }; WorkflowStorage'), { stringifyJsonCompat: JSON.stringify, workflowSceneConfigs: () => [{ sceneId: 2 }, { sceneId: 4 }] });
+  const steps = [{ id: 7, type: 'gui_task', action: 'collection_model_read', page_limit: 2, direction: 'up' }];
+  const previous = { id: 'task_fixture', sceneId: 2, title: '旧任务名', enabled: false, lastStatus: '已完成',
+    configFileName: 'task_fixture.json', workflowJson: JSON.stringify({ metadata: { name: 'source', description: '旧任务名' }, steps }) };
+  const other = { id: 'other' };
+  let writtenTask;
+  let writtenIndex;
+  Object.assign(Storage, {
+    loadTasks: () => [structuredClone(previous), other],
+    readTaskWorkflowJson: (_dir, task) => task.workflowJson,
+    validateWorkflowJson: JSON.parse,
+    prepareTaskForUpsert: (_dir, task) => task,
+    iconForScene: sceneId => 'icon-' + sceneId,
+    colorForScene: sceneId => 'color-' + sceneId,
+    writeConfig: (_dir, task) => { writtenTask = task; },
+    writeTaskIndex: (_dir, tasks) => { writtenIndex = tasks; },
+  });
+  assert.throws(() => Storage.renameTask('/fixture', previous.id, '  '), /请输入任务名称/);
+  assert.throws(() => Storage.renameTask('/fixture', 'missing', '新任务名'), /任务已不存在/);
+  const next = Storage.renameTask('/fixture', previous.id, '  新任务名  ');
+  const { title, workflowJson, ...unchanged } = writtenTask;
+  const { title: _previousTitle, workflowJson: _previousJson, ...expected } = previous;
+  assert.equal(title, '新任务名');
+  assert.deepEqual(unchanged, expected);
+  assert.deepEqual(JSON.parse(workflowJson), { metadata: { name: 'source', description: '新任务名' }, steps });
+  assert.equal(next, writtenIndex);
+  assert.equal(next[1], other);
+  writtenTask = undefined;
+  const moved = Storage.updateTaskInfo('/fixture', previous.id, previous.title, 4);
+  assert.equal(moved, writtenIndex);
+  assert.equal(moved[0].id, previous.id);
+  assert.equal(moved[0].sceneId, 4);
+  assert.equal(moved[0].workflowJson, previous.workflowJson);
+  assert.equal(writtenTask, undefined);
+  assert.throws(() => Storage.updateTaskInfo('/fixture', previous.id, previous.title, 100), /有效的任务分类/);
+  const writes = [];
+  Storage.writeConfig = (_dir, task) => { writes.push(task.workflowJson); };
+  Storage.writeTaskIndex = () => { throw new Error('index write failed'); };
+  assert.throws(() => Storage.updateTaskInfo('/fixture', previous.id, '新任务名', 4), /index write failed/);
+  assert.equal(JSON.parse(writes[0]).metadata.description, '新任务名');
+  assert.equal(writes[1], previous.workflowJson);
+});
+
 await check('upgrading a legacy WeChat task keeps its contact and rejects replacing edited steps', () => {
   const storage = fs.readFileSync(generated + 'utils/WorkflowStorage.ets', 'utf8');
-  const methods = ['legacyChatSteps', 'previousChatPageLimitSteps', 'androidWorkflowFallback', 'migrateLegacyChatWorkflow'].map(name => {
+  const methods = ['legacyChatSteps', 'previousChatPageLimitSteps', 'androidWorkflowFallback', 'migrateLegacyChatWorkflow',
+    'normalizeCollectionGraph'].map(name => {
     const match = storage.match(new RegExp('^  private (static ' + name + '\\([^]*?^  \\})', 'm'));
     assert.ok(match, name);
     return match[1];
@@ -437,9 +546,12 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   const Storage = runInNewContext(stripTypeScriptTypes('class WorkflowStorage { ' + methods.join('\n') +
     ' static validateWorkflowJson(raw: string) { return JSON.parse(raw); } }; WorkflowStorage'), {
     stringifyJsonCompat: JSON.stringify, WorkflowSwipeConfig,
+    ...module('shared-frontend/adapters/platform/CollectionWorkflowMigration.ets', 'migrateCollectionWorkflow'),
     DataManagerStorage: class { sha256Text(value) { return createHash('sha256').update(value).digest('hex'); } }
   });
-  const sourceConfig = id => JSON.parse(fs.readFileSync('.arkui-x-validation/reference/entry/src/main/resources/rawfile/workflows/configs/' + id + '.json', 'utf8'));
+  const sourceRaw = id => fs.readFileSync('.arkui-x-validation/reference/entry/src/main/resources/rawfile/workflows/configs/' + id + '.json', 'utf8');
+  const sourceConfig = id => JSON.parse(sourceRaw(id));
+  const normalize = (id, workflow) => JSON.parse(Storage.normalizeCollectionGraph(id, JSON.stringify(workflow)));
   const withFixedSwipe = (workflow, id) => {
     const previous = structuredClone(workflow);
     previous.steps = JSON.parse(Storage.previousChatPageLimitSteps(id));
@@ -450,7 +562,7 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   const graph = sourceConfig(id);
   graph.steps = JSON.parse(Storage.legacyChatSteps(id));
   graph.context.contact_name = '已有联系人';
-  const migrated = JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(graph)));
+  const migrated = normalize(id, graph);
   assert.equal(migrated.context.contact_name, '已有联系人');
   const capture = migrated.steps[1];
   assert.equal(migrated.steps[0].package_name, 'com.tencent.mm');
@@ -468,23 +580,29 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   const priorNext = priorAndroid.steps[1].steps[2];
   priorNext.condition = { left: '${loop.last}:' + priorNext.condition.left, operator: '==', right: 'false:true' };
   priorAndroid.context.contact_name = '从上一版升级';
-  const migratedAndroidToday = JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(priorAndroid), false));
+  assert.notEqual(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(priorAndroid), false), '');
+  const migratedAndroidToday = normalize(id, priorAndroid);
   assert.equal(migratedAndroidToday.context.contact_name, '从上一版升级');
   assert.deepEqual(migratedAndroidToday.steps, migrated.steps);
   const serialTrial = structuredClone(migrated);
+  serialTrial.steps = androidPageTemplates(sourceRaw).find(template => template.id === id).prePaletteSteps;
   const serialCapture = serialTrial.steps[1];
   serialCapture.break_if.left = serialCapture.break_if.left.replace('continue_history', 'contains_today_chat');
   serialCapture.steps[2].condition.left = '${loop.last}:' + serialCapture.break_if.left;
-  assert.deepEqual(JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(serialTrial), false)), migrated);
+  assert.notEqual(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(serialTrial), false), '');
+  assert.deepEqual(normalize(id, serialTrial), migrated);
   const fixedToday = withFixedSwipe(migrated, id);
-  assert.deepEqual(JSON.parse(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(fixedToday))), migrated);
+  assert.deepEqual(normalize(id, fixedToday), migrated);
   fixedToday.steps[1].steps[2].then_steps[0].end_y -= 40;
   assert.equal(Storage.migrateLegacyChatWorkflow(id, JSON.stringify(fixedToday)), '');
+  const editedSwipe = normalize(id, fixedToday).steps[1].steps[2].then_steps[0];
+  assert.equal(editedSwipe.operation_mode, 'swipe');
+  assert.equal(editedSwipe.end_y, fixedToday.steps[1].steps[2].then_steps[0].end_y);
   const oldToday = withFixedSwipe(migrated, id);
   oldToday.steps[1].max_times=5;
   delete oldToday.steps[1].steps[1].inputs.json_schema.continue_history;
   for(const cond of [oldToday.steps[1].break_if,oldToday.steps[1].steps[2].condition]) cond.left=capture.break_if.left.replace('continue_history','contains_today_chat');
-  const restored=JSON.parse(Storage.migrateLegacyChatWorkflow(id,JSON.stringify(oldToday)));
+  const restored=normalize(id, oldToday);
   assert.equal(restored.context.contact_name,oldToday.context.contact_name);
   assert.equal(restored.steps[1].max_times,5);
   oldToday.steps[1].max_times=4;
@@ -498,26 +616,28 @@ await check('upgrading a legacy WeChat task keeps its contact and rejects replac
   recent.steps[1].times = 5;
   delete recent.steps[1].steps[1].inputs.blocking;
   delete recent.steps[1].steps[1].inputs.json_schema;
-  const upgraded = JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(recent)));
+  const upgraded = normalize(recentId, recent);
   assert.equal(upgraded.steps[1].times, 5);
   assert.match(upgraded.metadata.description, /近5页/);
   assert.equal(upgraded.context.contact_name, '测试联系人');
   assert.equal(upgraded.steps[1].steps[1].inputs.blocking, undefined);
   assert.equal(upgraded.steps[1].steps[1].inputs.json_schema, undefined);
   const previousAndroid = withFixedSwipe(upgraded, recentId);
-  assert.deepEqual(JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(previousAndroid))), upgraded);
+  assert.deepEqual(normalize(recentId, previousAndroid), upgraded);
   previousAndroid.steps[1].steps[1].inputs.blocking = true;
   previousAndroid.steps[1].steps[1].inputs.json_schema = { summary: { type: 'string' } };
-  const migratedAndroid = JSON.parse(Storage.migrateLegacyChatWorkflow(recentId, JSON.stringify(previousAndroid)));
+  const migratedAndroid = normalize(recentId, previousAndroid);
   assert.deepEqual(migratedAndroid, upgraded);
   for (const [taskId, key] of [[recentId, 'times'], [id, 'max_times']]) {
     const saved = JSON.parse(Storage.androidWorkflowFallback(taskId));
     saved.steps = JSON.parse(Storage.previousChatPageLimitSteps(taskId));
     saved.context.contact_name = '保留联系人';
     if (taskId === recentId) saved.metadata.description = '收集指定微信用户近3页的聊天记录';
-    const values = { start_x: 540, start_y: 692, end_x: 540, end_y: 1680, duration_ms: 820, swipe_basis: 'fixture' };
+    const values = { start_x: 540, start_y: 692, end_x: 540, end_y: 1680, duration_ms: 820,
+      swipe_basis: 'v1:1080x2374@480:chat:down' };
     Object.assign(saved.steps[1].steps[2].then_steps[0], values);
-    const updated = JSON.parse(Storage.migrateLegacyChatWorkflow(taskId, JSON.stringify(saved), false));
+    assert.notEqual(Storage.migrateLegacyChatWorkflow(taskId, JSON.stringify(saved), false), '');
+    const updated = normalize(taskId, saved);
     assert.equal(updated.context.contact_name, '保留联系人');
     assert.equal(updated.steps[1][key], 5);
     const swipe = updated.steps[1].steps[2].then_steps[0];
@@ -540,6 +660,7 @@ await check('task creation and legacy loading persist device gestures for subseq
   const newStorage = () => {
     const { WorkflowStorage } = module(generated + 'utils/WorkflowStorage.ets', 'WorkflowStorage', {
       WorkflowSwipeConfig, parseJsonCompat: JSON.parse, stringifyJsonCompat: (data, space) => JSON.stringify(data, null, space),
+      ...module('shared-frontend/adapters/platform/CollectionWorkflowMigration.ets', 'migrateCollectionWorkflow'),
       fs: { accessSync: path => files.has(path) }
     });
     WorkflowStorage.ensureWorkspace = () => {};
@@ -559,6 +680,7 @@ await check('task creation and legacy loading persist device gestures for subseq
   assert.equal(files.get(path), original.workflowJson);
   assert.deepEqual(params(swipe(files.get(path))), [540, 692, 540, 1680, 784]);
   const legacy = JSON.parse(storage.defaultWeixinWorkflow());
+  legacy.steps = JSON.parse(storage.previousChatPageLimitSteps(id));
   legacy.context.contact_name = '已有联系人';
   legacy.metadata.description = '收集指定微信用户近3页的聊天记录';
   legacy.steps[1].times = 3;
@@ -589,31 +711,49 @@ await check('task creation and legacy loading persist device gestures for subseq
 
   const custom = storage.createTaskFromJson(workDir, 5, JSON.stringify({ steps: [
     { id: 1, type: 'gui_action', action: 'swipe', direction: 'left' },
-    { id: 2, type: 'gui_action', action: 'swipe_with_coords', start_x: 13, start_y: 23, end_x: 40, end_y: 20 }
+    { id: 2, type: 'gui_action', action: 'swipe_with_coords', start_x: 13, start_y: 23, end_x: 40, end_y: 20 },
+    { id: 3, type: 'if', then_steps: [
+      { id: 7, type: 'gui_action', action: 'swipe_with_coords', start_x: 40, start_y: 20, end_x: 120, end_y: 160,
+        duration_ms: 900, swipe_basis: 'custom' }
+    ] }
   ] }), 'custom-swipe');
   storage.upsertTask(workDir, custom);
   const customSaved = JSON.parse(files.get(storage.configPath(workDir, custom.configFileName))).steps;
   assert.deepEqual(params(customSaved[0]), [539, 800, 180, 800, 550]);
   assert.deepEqual(params(customSaved[1]), [13, 23, 40, 20, undefined]);
+  assert.deepEqual(params(customSaved[2].then_steps[0]), [40, 20, 120, 160, 900]);
+  const storedCustom = readTask(newStorage());
+  assert.ok(storedCustom);
+  const reloadedCustom = newStorage().loadTasks(workDir).find(task => task.id === custom.id);
+  assert.deepEqual(params(JSON.parse(reloadedCustom.workflowJson).steps[2].then_steps[0]), [40, 20, 120, 160, 900]);
 });
 
-await check('the generated Weibo graph exposes an editable read limit and the four native actions', () => {
+await check('Weibo and Xiaohongshu express their reading limits and output with library nodes', () => {
   const resources = generated.replace(/ets\/$/, 'resources/rawfile/workflows/configs/');
   const graph = JSON.parse(fs.readFileSync(resources + 'default_weibo_hot_search.json', 'utf8'));
-  assert.deepEqual(graph.steps.map(step => step.action), ['weibo_open_board', 'weibo_select_hot', 'weibo_read_hot', 'weibo_preview']);
-  assert.ok(graph.steps.every(step => step.type === 'android_accessibility'));
-  assert.equal(graph.steps[2].item_limit, 0);
+  assert.deepEqual(graph.steps.map(step => step.action ?? step.type),
+    ['collection_open_app', 'gui_operation', 'collection_read_pages', 'if', 'collection_preview']);
+  const read = graph.steps[2];
+  assert.equal(read.item_limit, 0);
+  assert.deepEqual(read.collection_fields, { rank: { type: 'integer' }, title: { type: 'string' }, heat: { type: 'string' } });
+  assert.equal(graph.steps[3].condition.left, '${steps.' + read.id + '.output.first_ranked_title}');
+  const xhs = JSON.parse(fs.readFileSync(resources + 'default_xhs_public_notes.json', 'utf8')).steps;
+  assert.deepEqual(xhs.map(step => step.action),
+    ['collection_open_app', 'gui_operation', 'gui_operation', 'collection_read_pages', 'collection_preview']);
+  assert.equal(xhs[1].name, '打开搜索栏');
+  assert.equal(xhs[1].allow_text_input, false);
+  assert.match(xhs[1].task_description, /点击顶部可见的搜索框或放大镜/);
+  assert.match(xhs[1].ready_text, /可编辑的搜索输入框/);
+  assert.equal(xhs[2].name, '输入关键词并搜索');
+  assert.match(xhs[2].task_description, /click_input.*上海城市漫步.*搜索按钮提交/);
+  assert.match(xhs[2].ready_text, /上海城市漫步.*公开笔记搜索结果/);
+  assert.match(xhs[2].ready_text, /结果分类和公开笔记卡片.*推荐词和搜索历史均不算到达/);
+  assert.deepEqual([xhs[3].page_limit, xhs[3].item_limit], [2, 15]);
   const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
-  const method = page.match(/^  private (updateWeiboItemLimit\(limit: number\): void \{[\s\S]*?^  \})/m);
-  assert.ok(method);
-  const update = runInNewContext(stripTypeScriptTypes('({' + method[1] + '}).updateWeiboItemLimit'));
-  let changes = 0;
-  update.call({ selectedStep: () => graph.steps[2], markWorkflowChanged: () => changes++ }, 1);
-  assert.equal(graph.steps[2].item_limit, 1);
-  assert.equal(changes, 1);
+  for (const label of ['采集要求', '条数上限', '结构化字段']) assert.ok(page.includes(label), label);
 });
 
-await check('ordinary nested gui_task uses the authorized Mika host and preserves its failure', async () => {
+await check('nested GUI task uses the ADB collection entry and preserves its failure', async () => {
   const raw = JSON.stringify({ steps: [{ type: 'if', then_steps: [{ type: 'gui_task', task_description: '从屏幕读取文字' }] }] });
   const calls = [];
   const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
@@ -640,30 +780,45 @@ await check('ordinary nested gui_task uses the authorized Mika host and preserve
   assert.deepEqual(calls, ['workflowStartCollection', 'workflowPoll']);
 });
 
-await check('virtual collection in a nested branch needs no model configuration and records the native request count', async () => {
-  const raw = JSON.stringify({ steps: [{ type: 'if', then_steps: [
-    { type: 'gui_action', action: 'collection_open_app' }, { type: 'gui_action', action: 'collection_read_pages' }
-  ] }] });
+await check('typed screen steps use ADB across nested branches and local steps skip wireless setup', async () => {
+  let raw = '';
   const calls = [];
   let record;
   const { AndroidWorkflow } = module('shared-frontend/adapters/platform/AndroidWorkflow.ets', 'AndroidWorkflow', {
     ...module(generated + 'utils/DailyLogEntryIdentity.ets', 'dailyLogMaxEntryId,dailyLogEntryBlocks'),
+    ensureCollectionAccess: async () => { calls.push('wireless'); },
     WorkflowStorage: { updateTaskRun() {}, readTaskWorkflowJson: () => raw, runsDir: () => '/fixture' },
     DataManagerFacade: class { storage = { ensureDir() {}, writeJsonAtomic(path, value) { record = value; } }; ensureReady() {} },
     Bridge: { createBridge: () => ({ async callMethod(name) {
       calls.push(name);
-      if (name === 'workflowStartCollection') return 'local-run';
+      if (name === 'workflowStartCollection' || name === 'workflowStart') return 'local-run';
       assert.equal(name, 'workflowPoll');
       return JSON.stringify({ v: 1, status: 'done', result: JSON.stringify({
-        status: 'success', message: 'done', steps: [], resultSummary: '', collectionModelRequests: 0
+        status: 'success', message: 'done', steps: [], resultSummary: '', collectionModelRequests: 2
       }) });
     } }) }
   });
-  await AndroidWorkflow.run('/fixture', { id: 'virtual' }, { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} },
-    () => assert.fail('local step requested cloud authorization'), false);
-  assert.deepEqual(calls, ['workflowStartCollection', 'workflowPoll']);
-  assert.equal(record.collection_model_requests, 0);
-  assert.equal(record.source_kind, 'android_workflow');
+  const cancellation = { throwIfCancelled() {}, isCancelled: () => false, setHandler() {} };
+  for (const step of [
+    { type: 'gui_task', action: 'collection_open_app' },
+    { type: 'gui_task', action: 'gui_operation', operation_mode: 'swipe', direction: 'down' },
+    ...['collection_read_pages', 'screenshot', 'swipe', 'swipe_with_coords', 'click', 'click_input', 'input', 'press_back', 'keyevent']
+      .map(action => ({ type: 'gui_action', action }))
+  ]) {
+    raw = JSON.stringify({ steps: [{ type: 'if', else_steps: [{ type: 'loop', steps: [step] }] }] });
+    calls.length = 0;
+    await AndroidWorkflow.run('/fixture', { id: 'virtual' }, cancellation);
+    assert.deepEqual(calls, ['wireless', 'workflowStartCollection', 'workflowPoll'], step.action);
+    assert.equal(record.collection_model_requests, 2);
+    assert.equal(record.source_kind, 'android_workflow_model');
+  }
+  raw = JSON.stringify({
+    context: { type: 'android_accessibility', action: 'collection_read_pages' },
+    steps: [{ type: 'gui_task', action: 'gui_operation', operation_mode: 'wait', seconds: 1 }, { type: 'tool', tool_name: 'echo' }]
+  });
+  calls.length = 0;
+  await AndroidWorkflow.run('/fixture', { id: 'local' }, cancellation);
+  assert.deepEqual(calls, ['workflowStart', 'workflowPoll']);
 });
 
 await check('stock recent and today WeChat tasks save directly while customized workflows retain their own result handling', async () => {
@@ -1073,34 +1228,40 @@ await check('revocation and timeouts cannot deliver a later non-streaming respon
   await assert.rejects(client.requestCancellable({ request: () => new Promise(() => {}), destroy() {} },
     'https://fixture.invalid', {}, 5), /超时/);
 });
-await check('collection setup offers only missing services and rechecks after the system returns', async () => {
-  async function run(connected, helperAvailable, virtual, choices, supported = true) {
-    const dialogs = [], opened = [];
+await check('collection pairs or reconnects the wireless helper without accessibility and rechecks when setup returns', async () => {
+  async function run({ helperAvailable = false, wirelessPaired = false, choices = [1], supported = true,
+    setupResult = 'ready' } = {}) {
+    const dialogs = [], calls = [];
+    let resultPolls = 0;
     const cancel = { stopped: false, cancel() { this.stopped = true; }, throwIfCancelled() { if (this.stopped) throw Error('cancelled'); } };
     const { ensureCollectionAccess } = module('shared-frontend/adapters/platform/CollectionAccess.ets', 'ensureCollectionAccess', {
       $r: value => value, setTimeout: callback => callback(),
       promptAction: { async showDialog(options) { dialogs.push(Array.from(options.buttons, b => b.text)); return {index: choices.shift()}; } },
       Bridge: {createBridge: () => ({async callMethod(method, ticket) {
+        calls.push(method);
         switch (method) {
-          case 'guiControlStatus': return JSON.stringify({connected, helperAvailable, supported});
-          case 'guiTaskAccessibility': case 'guiWirelessAutoSetup': opened.push(method); return 'ticket';
-          case 'guiTaskAccessibilityResult': assert.equal(ticket, 'ticket'); connected = true; return 'ready';
-          case 'guiWirelessSetupResult': assert.equal(ticket, 'ticket'); helperAvailable = true; return 'ready';
+          case 'guiControlStatus': return JSON.stringify({connected: false, helperAvailable, supported, wirelessPaired});
+          case 'guiWirelessTaskSetup': return 'ticket';
+          case 'guiWirelessSetupResult':
+            assert.equal(ticket, 'ticket');
+            if (resultPolls++ === 0) { return 'waiting'; }
+            helperAvailable = setupResult === 'ready';
+            return setupResult;
           default: throw Error(method);
         }
       }})}
     });
-    await ensureCollectionAccess(cancel, virtual);
-    return {dialogs, opened};
+    await ensureCollectionAccess(cancel);
+    return {dialogs, calls};
   }
-  assert.deepEqual((await run(true, true, true, [])).dialogs, []);
-  assert.deepEqual((await run(true, false, false, [])).dialogs, []);
-  const both = await run(false, false, true, [2, 1]);
-  assert.deepEqual(both.dialogs, [['取消任务','开启无障碍','连接无线助手'], ['取消任务','开启无障碍']]);
-  assert.deepEqual(both.opened, ['guiWirelessAutoSetup','guiTaskAccessibility']);
-  assert.deepEqual((await run(true, false, true, [1])).opened, ['guiWirelessAutoSetup']);
-  await assert.rejects(run(false, false, true, [0]), /cancelled/);
-  await assert.rejects(run(false, false, true, [], false), /Android 14/);
+  assert.deepEqual(await run({helperAvailable: true}), {dialogs: [], calls: ['guiControlStatus']});
+  const expected = ['guiControlStatus', 'guiWirelessTaskSetup', 'guiWirelessSetupResult',
+    'guiWirelessSetupResult', 'guiControlStatus'];
+  assert.deepEqual(await run(), {dialogs: [['取消任务', '手动配对']], calls: expected});
+  assert.deepEqual(await run({wirelessPaired: true}), {dialogs: [['取消任务', '连接无线助手']], calls: expected});
+  await assert.rejects(run({choices: [0]}), /cancelled/);
+  await assert.rejects(run({setupResult: 'disconnected'}), /cancelled/);
+  await assert.rejects(run({supported: false}), /Android 14/);
 });
 await check('WeChat topic and capture-day groups retain conversation boundaries and reopen from the index', async () => {
   const data = generated + 'datamanager/';

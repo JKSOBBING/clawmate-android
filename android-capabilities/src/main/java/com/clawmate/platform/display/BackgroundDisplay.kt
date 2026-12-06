@@ -44,6 +44,18 @@ class BackgroundDisplay private constructor(val id: Int, private val host: IDisp
 
     internal fun seekListBoundary(last: Boolean): Boolean = host.seekListBoundary(id, last)
     internal fun selectEditorText(): Boolean = host.selectEditorText(id)
+    /** The token identifies the task, window and activity, followed by '|left,top,right,bottom'. */
+    internal fun observedActivity(): String? = host.observedActivity(id)
+
+    internal fun touchVerified(activity: String, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Int): Boolean =
+        host.touchVerified(id, activity, from.first, from.second, to.first, to.second, durationMs)
+
+    internal fun typeAsciiVerified(activity: String, value: String): Boolean = host.typeAsciiVerified(id, activity, value)
+    internal fun pressKeyVerified(activity: String, keyCode: Int): Boolean = host.pressKeyVerified(id, activity, keyCode)
+    internal fun selectEditorTextVerified(activity: String): Boolean = host.selectEditorTextVerified(id, activity)
+    internal fun seekListBoundaryVerified(activity: String, last: Boolean): Boolean =
+        host.seekListBoundaryVerified(id, activity, last)
+
     fun relaunch(packageName: String): Boolean = host.relaunch(id, packageName)
     fun reopenLink(): Boolean = host.reopenLink(id)
 
@@ -112,3 +124,6 @@ class BackgroundDisplayProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }
+
+internal fun fitsDisplayText(value: String): Boolean =
+    value.length in 1..128 && value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in " ._+@-" }

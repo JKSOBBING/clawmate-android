@@ -4,6 +4,7 @@ import { APP_HEADER_HEIGHT } from './AppHeader';
 @Component
 export struct FrostedPage {
   @Prop pageBackgroundColor: string = '#FFFFFF';
+  @Prop hideHeader: boolean = false;
   scrollers: Scroller[] = [];
   @BuilderParam headerBuilder: () => void = this.EmptyContent;
   @BuilderParam contentBuilder: () => void = this.EmptyContent;
@@ -25,6 +26,7 @@ export struct FrostedPage {
       backgroundColor: AppTheme.pageBackground(this.pageBackgroundColor),
       backgroundBlurStyle: BlurStyle.COMPONENT_THIN
     })
+    .hideTitleBar(this.hideHeader)
     .hideBackButton(true)
     .hideToolBar(true)
     .mode(NavigationMode.Stack)

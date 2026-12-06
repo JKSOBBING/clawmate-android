@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.os.IBinder
 import android.util.Size
 import android.view.Gravity
 import android.view.View
@@ -15,14 +16,22 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** The logo owns a fixed window. Only the panel underneath it is clipped during a transition. */
-internal abstract class DockedPanelWindow(context: Context, title: String, logoLabel: String, private val recordable: Boolean = false) : FrameLayout(context) {
+internal abstract class DockedPanelWindow(
+    context: Context,
+    title: String,
+    logoLabel: String,
+    private val recordable: Boolean = false,
+    private val ownerToken: IBinder? = null,
+) : FrameLayout(context) {
     protected val style = GuiCollectionStyle(context)
     private val manager = context.getSystemService(WindowManager::class.java)
     private val anchor = FloatingPosition(context, moved = ::placePanel)
     protected val logo = floatingLogo(context, logoLabel)
     private val size = style.dp(48)
-    private fun params(name: String) = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+    private fun params(name: String) = WindowManager.LayoutParams(size, size,
+        if (ownerToken == null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (recordable) 0 else WindowManager.LayoutParams.FLAG_SECURE), PixelFormat.TRANSLUCENT).apply {
+        token = ownerToken
         this.title = name
         if (android.os.Build.VERSION.SDK_INT >= 34) setCanPlayMoveAnimation(false)
     }
