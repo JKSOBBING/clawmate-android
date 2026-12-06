@@ -1,8 +1,8 @@
 {
   "packageName": "com.clawmate.experience",
-  "versionCode": 18,
-  "versionName": "Clawmate-Android-beta.2-test",
-  "notes": "微信采集测试版。「近 5 页聊天」并行读图与翻页，按页序保存。「今天的聊天」逐页核对日期，并兼容非标准读图结果。",
-  "downloadUrl": "https://gitcode.com/januskairos/clawmate-android/releases/download/Clawmate-Android-beta.2-test/Clawmate-Android-beta.2-test-wechat.apk",
-  "size": 256903774
+  "versionCode": 30,
+  "versionName": "Clawmate-Android-beta.3",
+  "notes": "虚拟屏采用无边框画面和半透明悬浮控件。大屏显示图标和文字，小屏显示纯图标。隐藏后收回 ClawMate Logo，点击可恢复。",
+  "downloadUrl": "https://github.com/JKSOBBING/clawmate-android/releases/download/Clawmate-Android-beta.3-v30/Clawmate-Android-beta.3-v30.apk",
+  "size": 257019039
 }
