@@ -1,10 +1,17 @@
 # 安卓应用内更新
 
-体验版启动时检查版本。发现新版会显示版本和发布说明。点「立即更新」后，ClawMate 下载 APK，核对包名、版本号和签名，再打开 Android 安装界面。首次可能需要开启「允许来自此来源」，返回 ClawMate 后会继续安装流程。由 Android 显示最后的安装确认。
+Release 版启动时检查版本。发现新版会显示版本和发布说明。点「立即更新」后，ClawMate 下载 APK，核对包名、版本号和签名，再打开 Android 安装界面。首次可能需要开启「允许来自此来源」，返回 ClawMate 后会继续安装流程。由 Android 显示最后的安装确认。
 
 ## 默认更新地址
 
-体验版从 GitCode `main` 分支读取 `update.json`。发版时先发布签名 APK，再更新清单中的 `packageName`、`versionCode`、`versionName`、`notes`、`downloadUrl` 和 `size`。`size` 填 APK 的实际字节数，`versionCode` 必须高于已分发的版本。构建时可以用 `-PclawmateAndroidUpdateUrl` 指定其他 HTTPS 更新地址。 [体验版更新清单](https://raw.gitcode.com/januskairos/clawmate-android/raw/main/update.json)
+两条分发渠道从 GitCode `main` 分支读取固定清单。每次发布在同一路径更新版本信息。
+
+- 体验版 `com.clawmate.experience` 使用 `update.json`。用 `-PclawmateExperienceVersionCode` 设置内部版本号，用 `-PclawmateExperienceBetaSequence` 设置 beta 序号。 [体验版更新清单](https://raw.gitcode.com/januskairos/clawmate-android/raw/main/update.json)
+- 标准 Release `com.clawmate.app` 使用 `updates/release.json`。用 `-PclawmateReleaseVersionCode` 和 `-PclawmateReleaseVersionName` 设置版本。首次提供可升级版本前，清单以 `versionCode: 0` 表示暂无更新。 [标准 Release 更新清单](https://raw.gitcode.com/januskairos/clawmate-android/raw/main/updates/release.json)
+
+发版时先用该渠道原有证书签名并发布 APK，验证公开下载后，再更新对应清单的 `packageName`、`versionCode`、`versionName`、`notes`、`downloadUrl` 和 `size`。`size` 填 APK 的实际字节数，`versionCode` 必须高于同一包名下所有已分发的版本。最后用仍安装旧版的手机验证启动提示、下载和系统覆盖安装。
+
+自建渠道或调试包可以通过 `-PclawmateAndroidUpdateUrl` 指定专用 HTTPS 清单。Release 的空白设置会使用该包名的默认清单。历史上未内置更新地址的安装包，需要先用对应包名和签名的新版手动覆盖安装一次。
 
 ## 使用蒲公英作为更新服务
 

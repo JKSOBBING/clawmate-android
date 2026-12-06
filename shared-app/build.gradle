@@ -8,11 +8,14 @@ def experience = providers.gradleProperty('clawmateExperience').map { it.toBoole
 def betaSequence = providers.gradleProperty('clawmateExperienceBetaSequence').map { it.toInteger() }.getOrElse(3)
 def experienceVersionCode = providers.gradleProperty('clawmateExperienceVersionCode')
         .map { it.toInteger() }.getOrElse(27 + betaSequence)
-def defaultExperienceUpdateUrl = 'https://raw.gitcode.com/januskairos/clawmate-android/raw/main/update.json'
-def updateUrl = providers.gradleProperty('clawmateAndroidUpdateUrl')
-        .getOrElse(experience ? defaultExperienceUpdateUrl : '').trim()
-if (updateUrl) {
-    def endpoint = new URI(updateUrl)
+def releaseVersionCode = providers.gradleProperty('clawmateReleaseVersionCode').map { it.toInteger() }.getOrElse(3)
+def releaseVersionName = providers.gradleProperty('clawmateReleaseVersionName').getOrElse('1.1.0-rc.1')
+def updateFeedRoot = 'https://raw.gitcode.com/januskairos/clawmate-android/raw/main'
+def updateOverride = providers.gradleProperty('clawmateAndroidUpdateUrl').getOrElse('').trim()
+def releaseUpdatePath = experience ? 'update.json' : 'updates/release.json'
+def releaseUpdateUrl = updateOverride ?: "${updateFeedRoot}/${releaseUpdatePath}"
+if (updateOverride) {
+    def endpoint = new URI(updateOverride)
     if (endpoint.scheme != 'https' || !endpoint.host || endpoint.userInfo != null ||
             endpoint.query != null || endpoint.fragment != null) {
         throw new GradleException('clawmateAndroidUpdateUrl must be an HTTPS URL without credentials, query or fragment')
@@ -31,8 +34,13 @@ android {
         versionCode 2
         versionName '0.3-integrated'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        buildConfigField 'String', 'ANDROID_UPDATE_URL', groovy.json.JsonOutput.toJson(updateUrl)
+        buildConfigField 'String', 'ANDROID_UPDATE_URL', groovy.json.JsonOutput.toJson(updateOverride)
         ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes {
+        release {
+            buildConfigField 'String', 'ANDROID_UPDATE_URL', groovy.json.JsonOutput.toJson(releaseUpdateUrl)
+        }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = '17' }
@@ -129,8 +137,8 @@ def debugDecider = providers.gradleProperty('clawmateDebugDeciderOrigin')
 androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
     variant.applicationId.set(experience ? 'com.clawmate.experience' : 'com.clawmate.app')
     variant.outputs.each {
-        it.versionCode.set(experience ? experienceVersionCode : 3)
-        it.versionName.set(experience ? "Clawmate-Android-beta.${betaSequence}" : '1.1.0-rc.1')
+        it.versionCode.set(experience ? experienceVersionCode : releaseVersionCode)
+        it.versionName.set(experience ? "Clawmate-Android-beta.${betaSequence}" : releaseVersionName)
     }
     if (experience) {
         addExperienceModels(variant)
