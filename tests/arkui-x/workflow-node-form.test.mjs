@@ -10,12 +10,18 @@ function read(file) {
 }
 
 const values = read('utils/WorkflowFormValues.ets').replace(/^export /gm, '');
-const form = read('components/WorkflowNodeForm.ets').split('  @Builder SmallButton')[0]
-  .replace('@Component\nexport struct', 'class')
+const swipeConfig = read('platform/WorkflowSwipeConfig.ets').replace(/^export /gm, '');
+// Execute only the state and validation methods of the form in this source harness.
+const formSource = read('components/WorkflowNodeForm.ets');
+const formStart = formSource.indexOf('export struct WorkflowNodeForm {');
+const formEnd = formSource.indexOf('  @Builder SmallButton', formStart);
+assert.ok(formStart >= 0 && formEnd > formStart);
+const form = formSource.slice(formStart, formEnd)
+  .replace('export struct', 'class')
   .replace(/@(?:Prop|State)\s+|@Watch\('[^']+'\)\s+/g, '');
 const schemas = new Map();
 const { WorkflowNodeForm, formNeedsJson } = runInArkUIContext(
-  stripTypeScriptTypes(values + '\n' + form + '\n}\n({WorkflowNodeForm, formNeedsJson});'),
+  stripTypeScriptTypes(values + '\n' + swipeConfig + '\n' + form + '\n}\n({WorkflowNodeForm, formNeedsJson});'),
   { ArkJSON: JSON, WorkflowFormCatalog: { fieldsFor: type => schemas.get(type) ?? [] } });
 
 const releaseForm = new URL('../../.arkui-x-validation/application/project/entry/build/default/cache/default/' +
@@ -36,9 +42,9 @@ test('the compiled ArkUI release component can render basic and advanced fields 
     assert.deepEqual(instance.visibleFields(true), [fields[1]]);
   });
 
-function select(fields, node) {
+function select(fields, node, type = String(schemas.size)) {
   const form = new WorkflowNodeForm();
-  form.schemaType = String(schemas.size);
+  form.schemaType = type;
   schemas.set(form.schemaType, fields);
   form.nodeJson = JSON.stringify(node);
   const changes = [];
@@ -52,6 +58,23 @@ function select(fields, node) {
   form.aboutToAppear();
   return { form, changes, errors };
 }
+
+test('fixed swipes retain manual edits and rebuild generated coordinates when the direction changes', () => {
+  const node = { action: 'gui_operation', operation_mode: 'swipe', direction: 'down',
+    swipe_basis: 'v1:1080x2374@480:window:down', start_x: 540, start_y: 600, end_x: 540, end_y: 1780,
+    duration_ms: 900 };
+  const manualDuration = select([], node);
+  manualDuration.form.setValue('duration_ms', 700);
+  assert.equal(manualDuration.changes.at(-1).swipe_basis, node.swipe_basis + ':duration');
+  manualDuration.form.setValue('direction', 'right');
+  assert.deepEqual(manualDuration.changes.at(-1), { action: 'gui_operation', operation_mode: 'swipe',
+    direction: 'right', duration_ms: 700 });
+  const manualCoordinate = select([], node);
+  manualCoordinate.form.setValue('start_x', 400);
+  assert.equal(manualCoordinate.changes.at(-1).swipe_basis, undefined);
+  assert.equal(manualCoordinate.changes.at(-1).start_x, 400);
+  assert.equal(manualCoordinate.changes.at(-1).end_x, 540);
+});
 
 test('opening a form leaves legacy and omitted fields intact; resetting differs from an explicit empty list', () => {
   const value = { future: { settings: [1, 'x'] }, arrival: { all: [{ text: '订单' }] } };
@@ -113,4 +136,35 @@ test('changing an action selects the corresponding definition and clears inactiv
   form.nodeJson = '{"action":"first","inputs":{"value":2}}';
   form.selectNode();
   assert.equal(form.textValue(first.fields[0], 'inputs.value'), '2');
+});
+
+test('switching loop modes writes only the active fields and restores each draft on return', () => {
+  const times = { key: 'times', kind: 'number', label: 'Repeat', initial: 3, allowVariable: true };
+  const max = { key: 'max_times', kind: 'number', label: 'Maximum', initial: 10, allowVariable: true };
+  const condition = { key: 'break_if', kind: 'object', label: 'Stop if' };
+  const steps = [{ id: 2, type: 'tool', tool_name: 'echo' }];
+  const node = { id: 1, type: 'loop', times: 5, steps };
+  const { form, changes } = select([times, max, condition], node, 'loop');
+  const visible = () => Array.from(form.visibleFields(false), field => field.key);
+
+  assert.equal(changes.length, 0);
+  assert.deepEqual(visible(), ['times']);
+  form.configureLoop(true);
+  assert.deepEqual(visible(), ['max_times', 'break_if']);
+  assert.deepEqual(changes.at(-1), {
+    id: 1, type: 'loop', max_times: 10, break_if: { left: '', operator: '==', right: true }, steps
+  });
+  const limit = '$' + '{context.limit}';
+  const output = '$' + '{steps.2.output.response}';
+  form.editText(max, 'max_times', limit);
+  form.reset('break_if.left', output);
+  const conditional = changes.at(-1);
+  assert.equal(conditional.max_times, limit);
+  assert.equal(conditional.break_if.left, output);
+
+  form.configureLoop(false);
+  assert.deepEqual(visible(), ['times']);
+  assert.deepEqual(changes.at(-1), node);
+  form.configureLoop(true);
+  assert.deepEqual(changes.at(-1), conditional);
 });

@@ -1,11 +1,13 @@
 import { common } from '@kit.AbilityKit';
 import { showToastSafely } from '../utils/PromptSafe';
 import { SelfHdcTaskSettings } from '../utils/selfhdc/SelfHdcTaskSettings';
+import { TaskSettingsDialog } from './TaskSettingsDialog';
 
 @Component
 export struct TaskDeviceControlPanel {
   @Prop mode: string = 'phone';
   @Prop busy: boolean = false;
+  @State private dialogOpen: boolean = false;
   onModeChanged: (mode: string) => void = (_mode: string): void => {};
   private filesDir: string = '';
 
@@ -13,41 +15,66 @@ export struct TaskDeviceControlPanel {
     this.filesDir = (getContext(this) as common.UIAbilityContext).filesDir;
   }
 
-  private save(mode: string): boolean {
-    try {
-      SelfHdcTaskSettings.saveMode(this.filesDir, mode);
-      return true;
-    } catch (e) { showToastSafely('连接配置保存失败：' + (e as Error).message, 2200); return false; }
-  }
-
   private select(mode: string): void {
-    if (this.busy || !this.save(mode)) { return; }
-    this.onModeChanged(mode);
+    if (this.busy) { return; }
+    if (this.mode !== mode) {
+      try { SelfHdcTaskSettings.saveMode(this.filesDir, mode); }
+      catch (error) {
+        showToastSafely('连接配置保存失败：' + (error as Error).message, 2200);
+        return;
+      }
+      this.onModeChanged(mode);
+    }
+    this.dialogOpen = false;
   }
 
   @Builder ModeOption(label: string, value: string) {
     Button({ type: ButtonType.Normal }) {
-      Text(label).fontSize(14)
-        .fontWeight(this.mode === value ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(this.mode === value ? $r('app.color.ui_text_primary') : $r('app.color.ui_text_secondary'))
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Row({ space: 12 }) {
+        Text(label).fontSize(15).layoutWeight(1)
+          .fontWeight(this.mode === value ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor($r('app.color.ui_text_primary'))
+        if (this.mode === value) {
+          Text('✓').fontSize(15).fontColor($r('app.color.ui_accent_blue'))
+        }
+      }.width('100%')
     }
-    .layoutWeight(1).height(36).padding({ left: 8, right: 8 }).borderRadius(10)
-    .backgroundColor(this.mode === value ? $r('app.color.ui_surface') : Color.Transparent)
+    .width('100%').height(46).padding({ left: 12, right: 12 }).borderRadius(10)
+    .backgroundColor(this.mode === value ? $r('app.color.ui_surface_soft') : Color.Transparent)
     .enabled(!this.busy).accessibilityText(label + (this.mode === value ? '，已选择' : ''))
     .onClick((): void => { this.select(value); })
   }
 
+  @Builder ModeOptions() {
+    Column({ space: 4 }) {
+      this.ModeOption('手机自己控制', 'phone')
+      this.ModeOption('电脑控制', 'pc')
+    }.width('100%')
+  }
+
+  @Builder ModeDialog() {
+    TaskSettingsDialog({
+      title: '控制方式',
+      onClose: (): void => { this.dialogOpen = false; },
+      contentBuilder: (): void => { this.ModeOptions(); }
+    })
+  }
+
   build() {
-    Column({ space: 12 }) {
-      Row({ space: 14 }) {
-        Image($r('app.media.settings_phone')).width(24).height(24).objectFit(ImageFit.Contain)
-        Text('控制方式').fontSize(17).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
-      }.width('100%')
-      Row({ space: 4 }) {
-        this.ModeOption('手机自己控制', 'phone')
-        this.ModeOption('电脑控制', 'pc')
-      }.width('100%').padding(4).borderRadius(14).backgroundColor($r('app.color.ui_surface_soft'))
-    }.width('100%').padding({ left: 18, right: 18, top: 16, bottom: 16 })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        Image($r('app.media.settings_phone')).width(16).height(16).objectFit(ImageFit.Contain)
+        Text(this.mode === 'pc' ? '电脑控制' : '手机控制').fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ui_text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('▾').fontSize(12).fontColor($r('app.color.ui_text_secondary'))
+      }
+    }
+    .width('100%').height(48).padding({ left: 6, right: 6 })
+    .borderRadius(15).backgroundColor(Color.Transparent).enabled(!this.busy)
+    .accessibilityText(this.mode === 'pc' ? '控制方式，电脑控制' : '控制方式，手机控制')
+    .onClick((): void => { this.dialogOpen = true; })
+    .bindContentCover($$this.dialogOpen, this.ModeDialog(), {
+      modalTransition: ModalTransition.NONE, enableSafeArea: true
+    })
   }
 }

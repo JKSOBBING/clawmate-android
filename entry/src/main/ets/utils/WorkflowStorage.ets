@@ -727,6 +727,9 @@ export class WorkflowStorage {
         let task = WorkflowStorage.createTaskFromJson(filesDir, sceneId, rawJson, taskId, false);
         task.configFileName = files[i].name;
         if (defaultTask) {
+          const recoveredGraph = WorkflowStorage.validateWorkflowJson(task.workflowJson, false);
+          const bundledGraph = WorkflowStorage.validateWorkflowJson(defaultTask.workflowJson, false);
+          task.isUserModified = !WorkflowStorage.sameJsonValue(recoveredGraph as Object, bundledGraph as Object);
           task = WorkflowStorage.mergeStoredStateIntoDefaultTask(defaultTask, task);
         }
         recovered.push(task);

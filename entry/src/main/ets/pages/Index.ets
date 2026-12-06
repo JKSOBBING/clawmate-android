@@ -92,7 +92,7 @@ struct Index {
   @State homeReviewRequested: boolean = false;
   @State secretaryDesk: HomeSecretaryDesk = new HomeSecretaryDesk();
   @State collectionSecretaryNote: string = '';
-  @State configViewOpen: boolean = false;
+  @State taskEditorOpen: boolean = false;
   // Codex tab state lives here so switching tabs keeps its screen, settings sheet and
   // history drawer; CodexPage owns everything else internally.
   @State codexScreen: number = 0;
@@ -206,7 +206,7 @@ struct Index {
       AppStorage.setOrCreate('androidHomeBackRequested', Date.now()); return true;
     }
     if (this.tab === MainTabIndex.Mine && this.settingsSection >= 0) { this.settingsSection = -1; return true; }
-    if (this.tab === MainTabIndex.Task && this.configViewOpen) {
+    if (this.tab === MainTabIndex.Task && this.taskEditorOpen) {
       AppStorage.setOrCreate('androidWorkflowBackRequested', Date.now()); return true;
     }
     // Codex keeps its own sheets; close them before leaving the tab.
@@ -492,7 +492,7 @@ struct Index {
     this.persistChat(); this.saveSettings();
     await router.pushUrl({ url: 'pages/settings/MemorySyncPage' });
   }
-  private async syncTaskCollections(): Promise<void> {
+  private async syncTaskCollections(): Promise<boolean> {
     if (this.facade === null) { throw new Error('汇总尚未就绪，请重试'); }
     if (AppStorage.get<boolean>('androidMemorySyncBusy') === true) { throw new Error('正在整理资料，请稍后重试'); }
     AppStorage.setOrCreate('androidMemorySyncBusy', true);
@@ -505,7 +505,10 @@ struct Index {
         const choice = await promptAction.showDialog({ alignment: DialogAlignment.Center, backgroundColor: $r('app.color.ui_surface'), shadow: ShadowStyle.OUTER_DEFAULT_MD,  title: '同步采集结果',
           message: '生成画像会将待整理的采集日志、相关历史证据和已有的画像摘要发送至 ' + target.baseUrl + '（' + target.model + '）。结果保存在本机。',
           buttons: [{ text: '稍后', color: $r('app.color.ui_text_secondary') }, { text: '生成画像', color: $r('app.color.ui_accent_blue') }] });
-        if (choice.index !== 1) { throw new Error('采集结果已保留，可稍后同步'); }
+        if (choice.index !== 1) {
+          showToastSafely('采集结果已保留，可稍后同步', 2500);
+          return false;
+        }
         await this.authorizeCloud();
         const ensure = (): void => {
           const current = this.cloudOptions();
@@ -522,6 +525,7 @@ struct Index {
       let result = await run.refresh(this.context().filesDir, config, undefined, true);
       this.reloadData();
       showToastSafely('采集结果已同步到汇总，当前可检索 ' + result.eventCount + ' 条记录', 2600);
+      return true;
     } finally { this.taskMemorySync = null; AppStorage.setOrCreate('androidMemorySyncBusy', false); }
   }
   private async testCloudService(): Promise<void> {
@@ -1511,7 +1515,8 @@ struct Index {
             screen: $codexScreen, taskSettingsOpen: $codexTaskSettingsOpen, historyOpen: $codexHistoryOpen })
         }.expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP]).tabBar(NavigationStyle.tabBarStyle(3))
         TabContent() {
-          TaskPage({ taskScene: $taskScene, configViewOpen: $configViewOpen, homeReviewRequested: $homeReviewRequested, active: this.tab === MainTabIndex.Task,
+          TaskPage({ taskScene: $taskScene, editorOpen: $taskEditorOpen,
+            homeReviewRequested: $homeReviewRequested, active: this.tab === MainTabIndex.Task,
             onEnsureDesktopCompanion: async (): Promise<boolean> => {
               showToastSafely(ANDROID_PC_TASK_PENDING, 3000); return false;
             },
@@ -1520,7 +1525,7 @@ struct Index {
               return await AndroidWorkflow.run(this.context().filesDir, task, cancellation,
                 async (): Promise<void> => { await this.authorizeCloud(); }, interactive, autoSave, reviewStarted);
             },
-            onSyncCollectedTasks: async (): Promise<void> => { await this.syncTaskCollections(); }
+            onSyncCollectedTasks: (): Promise<boolean> => this.syncTaskCollections()
           })
         }.expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP]).tabBar(NavigationStyle.tabBarStyle(4))
         TabContent() { this.Settings() }.expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP]).tabBar(NavigationStyle.tabBarStyle(5))
@@ -1535,7 +1540,9 @@ struct Index {
     } else if (this.onboarding) {
       FirstLaunchOnboarding({ onComplete: (): void => { this.completeOnboarding(); } })
     } else {
-      MainNavigation({ selectedIndex: $tab, showBar: !this.drawer && this.keyboardHeight <= 0,
+      MainNavigation({ selectedIndex: $tab,
+        showBar: !this.drawer && this.keyboardHeight <= 0 && !(this.tab === MainTabIndex.Task && this.taskEditorOpen),
+        navigationLocked: this.tab === MainTabIndex.Task && this.taskEditorOpen,
         pageBackgroundColor: mainTabBackgroundColor(this.tab, this.messages.length > 0),
         contentBuilder: (): void => { this.MainTabContents(); } })
     }

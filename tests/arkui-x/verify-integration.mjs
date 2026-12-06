@@ -232,26 +232,35 @@ await check('task service labels reflect local, visual and nested automatic GUI 
     { type: 'gui_task', action: 'collection_model_read' }]), 'ADB 后台屏 · Decider');
 });
 
-await check('review includes every enabled task from the configuration list', () => {
+await check('task cards apply scene and app filters while review includes every enabled task', () => {
   const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
-  const methods = ['tasksForScene', 'enabledTasks', 'enabledTaskCount'].map(name => {
-    const match = page.match(new RegExp(`^  private (${name}\\([^\\n]*?\\{(?:[^\\n]+\\}|\\n[\\s\\S]*?^  \\}))`, 'm'));
+  const methods = ['taskHomeTasks', 'tasksForScene', 'enabledTasks', 'enabledTaskCount'].map(name => {
+    const match = page.match(new RegExp('^  private (' + name + '\\([^]*?^  \\})', 'm'));
     assert.ok(match, name);
     return match[1];
   });
   const view = runInNewContext(stripTypeScriptTypes('({' + methods.join(',\n') + '})'), {
-    workflowSceneConfigs: () => [{ sceneId: 5 }]
+    ALL_TASK_SCENES: -1,
+    workflowSceneConfigs: () => [{ sceneId: 5 }, { sceneId: 6 }]
   });
-  view.tasks = [
-    { id: 'default_xiaohongshu_history', sceneId: 5, enabled: true },
-    { id: 'default_xhs_public_notes', sceneId: 5, enabled: true },
-    { id: 'custom', sceneId: 5, enabled: false }
-  ];
-  assert.deepEqual(Array.from(view.tasksForScene(5), task => task.id), ['default_xiaohongshu_history', 'default_xhs_public_notes', 'custom']);
-  assert.deepEqual(Array.from(view.enabledTasks(), task => task.id), ['default_xiaohongshu_history', 'default_xhs_public_notes']);
-  assert.equal(view.enabledTaskCount(), 2);
-  assert.equal(view.tasks.length, 3);
-  assert.match(page, /return this\.tasksForScene\(this\.taskScene\);/);
+  Object.assign(view, {
+    taskHomeSceneId: 5,
+    taskHomeUnavailableIds: ['default_xhs_public_notes'],
+    tasks: [
+      { id: 'default_xiaohongshu_history', sceneId: 5, enabled: true },
+      { id: 'default_xhs_public_notes', sceneId: 5, enabled: true },
+      { id: 'custom', sceneId: 5, enabled: false },
+      { id: 'another-scene', sceneId: 6, enabled: true }
+    ]
+  });
+  assert.deepEqual(Array.from(view.taskHomeTasks(), task => task.id), ['default_xiaohongshu_history', 'custom']);
+  view.taskHomeSceneId = -1;
+  assert.deepEqual(Array.from(view.taskHomeTasks(), task => task.id),
+    ['default_xiaohongshu_history', 'custom', 'another-scene']);
+  assert.deepEqual(Array.from(view.enabledTasks(), task => task.id),
+    ['default_xiaohongshu_history', 'default_xhs_public_notes', 'another-scene']);
+  assert.equal(view.enabledTaskCount(), 3);
+  assert.match(page, /ForEach\s*\(\s*this\.taskHomeTasks\(\)/);
 });
 
 await check('gallery domain details appear before indexing and occur once after indexing', () => {
@@ -510,6 +519,53 @@ await check('the graph editor creates library nodes and preserves saved node fie
   assert.deepEqual(JSON.parse(JSON.stringify(pair[1].inputs)), { ...summary.inputs, question:'新提示词' });
   assert.match(page, /WorkflowNodeForm\(\{[\s\S]*?schemaType: this.selectedStep\(\)!.type/);
   assert.match(page, /workflowValidateEditor/);
+});
+
+await check('the task editor opens directly and owns navigation until closed', () => {
+  const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets', 'utf8');
+  const methods = ['openTaskHomeCreate', 'openTaskHomeEdit'].map(name => {
+    const method = page.match(new RegExp('^  private (' + name + '\\([^]*?^  \\})', 'm'));
+    assert.ok(method, name);
+    return method[1];
+  });
+  const view = runInNewContext(stripTypeScriptTypes('({' + methods.join(',\n') + '})'), { ALL_TASK_SCENES: -1 });
+  const opened = [];
+  Object.assign(view, {
+    taskHomeSceneId: 5, taskScene: 0, isTaskExecutionBusy: () => false,
+    openCreateEditor: () => opened.push('new'),
+    openEditEditor: taskId => opened.push(taskId)
+  });
+  view.openTaskHomeCreate();
+  view.openTaskHomeEdit('fixture-task');
+  assert.deepEqual(opened, ['new', 'fixture-task']);
+
+  assert.doesNotMatch(page, /\bopenConfigView\s*\(|\bCreatePanel\s*\(|title:\s*['"]配置任务['"]/);
+  assert.match(page, /if\s*\(\s*this\.editorOpen\s*\)\s*\{\s*this\.(?:EditorPanel|TaskEditorPage)\s*\(/);
+  assert.match(page, /\bthis\.TaskEditorActionBar\s*\(|\bTaskEditorActionBar\s*\(\s*\{/);
+  assert.match(page, /this\.openTaskEditorPalette\s*\(/);
+  assert.match(page, /\.bind(?:ContentCover|Sheet)\s*\([^;]*?this\.EditorPaletteDialog\s*\(/);
+  assert.match(page, /NODE_TEMPLATES\s*\.filter\s*\([^;]*?\.group\b/);
+  const settings = fs.readFileSync(generated + 'pages/settings/SettingsCenterPage.ets', 'utf8');
+  assert.match(settings, /router\.pushUrl\s*\(\s*\{\s*url:\s*['"]pages\/task\/WorkflowFileViewer['"]/);
+  const viewer = fs.readFileSync(generated + 'pages/task/WorkflowFileViewer.ets', 'utf8');
+  for (const category of ['config', 'daily', 'run']) {
+    assert.match(viewer, new RegExp("CategoryTab\\s*\\(\\s*['\"]" + category + "['\"]"));
+  }
+
+  const index = fs.readFileSync(generated + 'pages/Index.ets', 'utf8');
+  assert.match(index, /TaskPage\s*\(\s*\{[^}]*?editorOpen:\s*\$taskEditorOpen\b/);
+  const mainNavigation = index.match(/MainNavigation\s*\(\s*\{([\s\S]*?)^\s*contentBuilder:/m);
+  assert.ok(mainNavigation);
+  const flags = mainNavigation[1].match(/^\s*showBar:\s*([^,]+),\s*navigationLocked:\s*([^,]+),/m);
+  assert.ok(flags, 'MainNavigation exposes both editor navigation flags');
+  const navigation = runInNewContext(
+    '(function () { return [' + flags[1] + ', ' + flags[2] + ']; })',
+    { MainTabIndex: { Task: 4 } }
+  );
+  const state = { tab: 4, drawer: false, keyboardHeight: 0, taskEditorOpen: true };
+  assert.deepEqual(Array.from(navigation.call(state)), [false, true]);
+  assert.deepEqual(Array.from(navigation.call({ ...state, taskEditorOpen: false })), [true, false]);
+  assert.deepEqual(Array.from(navigation.call({ ...state, tab: 0 })), [true, false]);
 });
 
 const { WorkflowSwipeConfig } = module('entry/src/main/ets/platform/WorkflowSwipeConfig.ets', 'WorkflowSwipeConfig');

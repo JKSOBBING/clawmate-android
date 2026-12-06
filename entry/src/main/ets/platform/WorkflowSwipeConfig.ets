@@ -90,7 +90,7 @@ export class WorkflowSwipeConfig {
     return value !== undefined && Number.isInteger(value) && value >= min && value <= max;
   }
 
-  private static isGeneratedBasis(basis?: string): boolean {
+  static isGeneratedBasis(basis?: string): boolean {
     return basis !== undefined && /^v1:\d+x\d+@\d+:(chat|window):(up|down|left|right)(:duration)?$/.test(basis);
   }
 

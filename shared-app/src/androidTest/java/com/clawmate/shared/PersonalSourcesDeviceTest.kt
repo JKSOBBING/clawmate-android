@@ -103,7 +103,7 @@ class PersonalSourcesDeviceTest {
             "domain" -> listOf("汇总", "全部领域", "差旅")
             "hdc" -> listOf("我的", "手机控制", "无线连接助手")
             "codex" -> listOf("Codex", "创建连接")
-            "task" -> listOf("任务", "手机自己控制")
+            "task" -> listOf("任务", "手机控制")
             "privacy" -> listOf("我的", "个人与隐私", "隐私政策")
             else -> error("Unknown release check")
         }

@@ -1,6 +1,9 @@
 import Bridge from '@arkui-x.bridge';
 import { JSON as ArkJSON } from '@kit.ArkTS';
 import { AppTheme } from '../utils/AppTheme';
+import { TaskSettingsDialog } from './TaskSettingsDialog';
+import { WorkflowConditionChoice } from '../utils/WorkflowConditionChoices';
+import { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';
 import { WorkflowFormCatalog, WorkflowFormField, WorkflowFormOption } from '../utils/WorkflowFormCatalog';
 import { formDisplayValue, formFieldVisible, formNeedsJson, initialFormValue, parseFormCoordinates,
   parseFormNumber, readFormValue, writeFormValue } from '../utils/WorkflowFormValues';
@@ -15,10 +18,67 @@ const REGION_LABELS: string[] = ['左', '上', '右', '下'];
 const INTERVAL_LABELS: string[] = ['最小', '最大'];
 
 @Component
+struct FormInstalledAppIcon {
+  @Prop @Watch('onPackageChanged') packageName: string = '';
+  @Prop iconSize: number = 38;
+  @Prop loadImmediately: boolean = false;
+  @State private uri: string = '';
+  private requestedPackage: string = '';
+  private request: number = 0;
+  private visible: boolean = false;
+
+  aboutToAppear(): void { if (this.loadImmediately) { this.loadIcon(); } }
+  aboutToDisappear(): void {
+    this.request++;
+    this.visible = false;
+    this.requestedPackage = '';
+  }
+
+  private onPackageChanged(): void {
+    this.request++;
+    this.requestedPackage = '';
+    this.uri = '';
+    if (this.loadImmediately || this.visible) { this.loadIcon(); }
+  }
+
+  private async loadIcon(): Promise<void> {
+    const packageName = this.packageName;
+    if (!packageName || this.requestedPackage === packageName) { return; }
+    this.requestedPackage = packageName;
+    const request = ++this.request;
+    try {
+      const uri = await Bridge.createBridge('ClawMatePlatform').callMethod('taskAppIcon', packageName) as string;
+      if (request === this.request) { this.uri = uri || ''; }
+    } catch (_error) {
+      // Keep the placeholder when Android cannot load this app's icon.
+    }
+  }
+
+  build() {
+    Stack() {
+      if (this.uri) {
+        Image(this.uri).width('100%').height('100%').borderRadius(9).objectFit(ImageFit.Contain)
+          .onError((): void => { this.uri = ''; })
+      } else {
+        SymbolGlyph($r('sys.symbol.rectangle_stack')).fontSize(18)
+          .fontColor([$r('app.color.ui_accent_blue')])
+      }
+    }
+    .width(this.iconSize).height(this.iconSize).flexShrink(0).borderRadius(9)
+    .backgroundColor($r('app.color.ui_surface_soft')).accessibilityLevel('no')
+    .onVisibleAreaChange([0.0], (visible: boolean): void => {
+      this.visible = visible;
+      if (visible) { this.loadIcon(); }
+    })
+  }
+}
+
+@Component
 export struct WorkflowNodeForm {
   @Prop schemaType: string = '';
   @Prop @Watch('acceptNode') nodeJson: string = '{}';
   @Prop @Watch('selectNode') bindingKey: string = '';
+  @Prop conditionChoices: WorkflowConditionChoice[] = [];
   onNodeChange: (json: string) => void = (_json: string): void => {};
   onValidityChange: (message: string) => void = (_message: string): void => {};
 
@@ -29,23 +89,36 @@ export struct WorkflowNodeForm {
   @State private openGroups: string[] = [];
   @State private apps: InstalledApp[] = [];
   @State private appPicker: string = '';
+  @State private appPickerOpen: boolean = false;
   @State private appMessage: string = '';
+  @State private manualPackagePath: string = '';
+  @State private numericTextPath: string = '';
+  private appRequest: number = 0;
+  private fixedLoopTimes?: WorkflowJsonValue;
+  private conditionalLoopTimes?: WorkflowJsonValue;
+  private loopExitCondition?: WorkflowJsonValue;
   private lastJson: string = '';
 
   aboutToAppear(): void { this.selectNode(); }
+  aboutToDisappear(): void { this.appRequest++; }
 
   private formFields(): WorkflowFormField[] { return WorkflowFormCatalog.fieldsFor(this.schemaType); }
 
   private selectNode(): void {
     this.advanced = false;
     this.openGroups = [];
-    this.appPicker = '';
-    this.appMessage = '';
+    this.closeAppPicker();
+    this.manualPackagePath = '';
+    this.numericTextPath = '';
+    this.fixedLoopTimes = undefined;
+    this.conditionalLoopTimes = undefined;
+    this.loopExitCondition = undefined;
     this.lastJson = '';
     this.values = {};
     this.drafts = {};
     this.errors = {};
     this.acceptNode();
+    if (this.schemaType === 'loop' && this.has('break_if')) { this.openGroups = ['break_if']; }
   }
 
   private acceptNode(): void {
@@ -59,7 +132,53 @@ export struct WorkflowNodeForm {
 
   private visibleFields(advanced: boolean): WorkflowFormField[] {
     return this.formFields().filter((field: WorkflowFormField): boolean =>
-      (field.advanced === true) === advanced && formFieldVisible(field, this.values));
+      (field.advanced === true) === advanced && formFieldVisible(field, this.values) &&
+      this.editorFieldVisible(field.key));
+  }
+
+  private editorFieldVisible(key: string): boolean {
+    if (this.schemaType === 'loop') {
+      if (key === 'times') { return !this.isConditionalLoop(); }
+      if (key === 'max_times' || key === 'break_if') { return this.isConditionalLoop(); }
+    }
+    const mode = this.value('operation_mode');
+    if (this.schemaType === 'gui_task' && this.value('action') === 'gui_operation' &&
+      (mode === 'swipe' || mode === 'wait')) {
+      return key !== 'task_description' && key !== 'allow_text_input' && key !== 'ready_text';
+    }
+    return true;
+  }
+
+  private isConditionalLoop(): boolean { return this.has('max_times') || this.has('break_if'); }
+
+  private configureLoop(conditional: boolean): void {
+    if (conditional === this.isConditionalLoop()) { return; }
+    const times = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'times');
+    const max = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'max_times');
+    if (!times || !max) { return; }
+    if (conditional) {
+      this.fixedLoopTimes = this.value('times');
+      this.values = writeFormValue(this.values, 'times', undefined);
+      this.values = writeFormValue(this.values, 'max_times', this.conditionalLoopTimes ?? initialFormValue(max));
+      const initialCondition: WorkflowJsonMap = {};
+      initialCondition['left'] = '';
+      initialCondition['operator'] = '==';
+      initialCondition['right'] = true;
+      this.values = writeFormValue(this.values, 'break_if', this.loopExitCondition ?? initialCondition);
+      this.openGroups = ['break_if'];
+    } else {
+      this.conditionalLoopTimes = this.value('max_times');
+      this.loopExitCondition = this.value('break_if');
+      this.values = writeFormValue(this.values, 'max_times', undefined);
+      this.values = writeFormValue(this.values, 'break_if', undefined);
+      this.values = writeFormValue(this.values, 'times', this.fixedLoopTimes ?? initialFormValue(times));
+      this.openGroups = [];
+    }
+    for (const key of ['times', 'max_times', 'break_if']) {
+      this.drafts = this.copyExcept(this.drafts, key);
+      this.errors = this.copyExcept(this.errors, key);
+    }
+    this.publishValues();
   }
 
   private fieldKey(field: WorkflowFormField): string {
@@ -109,6 +228,7 @@ export struct WorkflowNodeForm {
 
   private activePath(path: string): boolean {
     const keys = path.split('.');
+    if (!this.editorFieldVisible(keys[0])) { return false; }
     let fields = this.formFields();
     let field: WorkflowFormField | undefined;
     for (const key of keys) {
@@ -129,14 +249,41 @@ export struct WorkflowNodeForm {
   private setValue(path: string, value: WorkflowJsonValue | undefined, clearErrors: boolean = true): void {
     const previous = this.values;
     this.values = writeFormValue(previous, path, value);
+    this.updateGeneratedSwipe(path, value, previous);
     for (const field of this.formFields()) {
       if (field.when?.key === path && formFieldVisible(field, previous) !== formFieldVisible(field, this.values)) {
         this.drafts = this.copyExcept(this.drafts, field.key);
         this.errors = this.copyExcept(this.errors, field.key);
       }
     }
-    this.lastJson = ArkJSON.stringify(this.values);
     if (clearErrors) { this.errors = this.copyExcept(this.errors, path); }
+    this.publishValues();
+  }
+
+  private updateGeneratedSwipe(path: string, value: WorkflowJsonValue | undefined, previous: WorkflowJsonMap): void {
+    const basis = previous['swipe_basis'];
+    if (previous['action'] !== 'gui_operation' || previous['operation_mode'] !== 'swipe' ||
+      typeof basis !== 'string' || !WorkflowSwipeConfig.isGeneratedBasis(basis) ||
+      previous[path] === value) { return; }
+    const coordinates = ['start_x', 'start_y', 'end_x', 'end_y'];
+    if (path === 'direction') {
+      const derivedFields = coordinates.concat('swipe_basis');
+      if (!basis.endsWith(':duration')) { derivedFields.push('duration_ms'); }
+      for (const key of derivedFields) {
+        this.values = writeFormValue(this.values, key, undefined);
+        this.drafts = this.copyExcept(this.drafts, key);
+        this.errors = this.copyExcept(this.errors, key);
+      }
+    } else if (path === 'duration_ms') {
+      const automatic = basis.replace(/:duration$/, '');
+      this.values = writeFormValue(this.values, 'swipe_basis', value === undefined ? automatic : automatic + ':duration');
+    } else if (coordinates.includes(path)) {
+      this.values = writeFormValue(this.values, 'swipe_basis', undefined);
+    }
+  }
+
+  private publishValues(): void {
+    this.lastJson = ArkJSON.stringify(this.values);
     this.reportErrors();
     this.onNodeChange(this.lastJson);
   }
@@ -229,18 +376,54 @@ export struct WorkflowNodeForm {
 
   private async chooseApp(path: string): Promise<void> {
     this.appPicker = path;
+    this.appPickerOpen = true;
     this.appMessage = '';
-    if (this.apps.length) { return; }
-    const binding = this.bindingKey;
-    this.appMessage = '正在读取应用列表';
+    const request = ++this.appRequest;
     try {
       const raw = await Bridge.createBridge('ClawMatePlatform').callMethod('guiCollectionApps') as string;
-      if (binding !== this.bindingKey || this.appPicker !== path) { return; }
+      if (request !== this.appRequest) { return; }
       this.apps = ArkJSON.parse(raw) as InstalledApp[];
       this.appMessage = this.apps.length ? '' : '没有可选择的应用，可直接输入包名';
     } catch (_error) {
-      if (binding === this.bindingKey && this.appPicker === path) { this.appMessage = '读取失败，可直接输入包名'; }
+      if (request === this.appRequest) {
+        this.apps = [];
+        this.appMessage = '读取失败，可直接输入包名';
+      }
     }
+  }
+
+  private closeAppPicker(): void {
+    this.appRequest++;
+    this.appPickerOpen = false;
+    this.appPicker = '';
+    this.appMessage = '';
+  }
+
+  private choosePackage(app: InstalledApp): void {
+    const path = this.appPicker;
+    if (!this.appPickerOpen || !this.activePath(path)) { return; }
+    this.closeAppPicker();
+    this.reset(path, app.packageName);
+  }
+
+  private packageName(path: string): string {
+    const value = this.value(path);
+    return typeof value === 'string' ? value : '';
+  }
+
+  private packageLabel(path: string): string {
+    const name = this.packageName(path);
+    return this.apps.find((app: InstalledApp): boolean => app.packageName === name)?.label || name || '选择已安装的应用';
+  }
+
+  private isSelectedOption(field: WorkflowFormField, path: string, option: WorkflowFormOption): boolean {
+    return (this.value(path) ?? field.initial) === option.value;
+  }
+
+  private fixedPageLimit(field: WorkflowFormField, path: string): number {
+    const value = this.value(path);
+    const initial = typeof field.initial === 'number' ? field.initial : field.min ?? 1;
+    return Math.min(field.max ?? initial, Math.max(field.min ?? initial, typeof value === 'number' ? value : initial));
   }
 
   @Builder SmallButton(label: string | (() => string), tap: () => void) {
@@ -255,24 +438,152 @@ export struct WorkflowNodeForm {
         .width('100%').height(88).fontSize(14).fontColor(AppTheme.text('#1E2633'))
         .backgroundColor(AppTheme.inputBackground()).onChange((raw: string) => { this.editText(field, path, raw); })
     } else {
-      TextInput({ text: this.textValue(field, path), placeholder: field.allowVariable ? '整数或工作流变量' : '' })
+      TextInput({ text: this.textValue(field, path), placeholder: field.allowVariable ? '整数或工作流变量' :
+        (path === 'seconds' || path === 'duration_ms') && typeof field.initial === 'number' ? String(field.initial) : '' })
         .width('100%').height(38).fontSize(14).fontColor(AppTheme.text('#1E2633'))
         .backgroundColor(AppTheme.inputBackground()).onChange((raw: string) => { this.editText(field, path, raw); })
     }
   }
 
   @Builder AppEditor(field: WorkflowFormField, path: string) {
-    this.TextEditor(field, path)
-    if (this.appPicker === path && this.apps.length) {
-      Select(this.apps.map((app: InstalledApp): SelectOption => ({ value: app.label + ' · ' + app.packageName })))
-        .value('选择已安装的应用').onSelect((index: number) => {
-          if (this.apps[index]) { this.reset(path, this.apps[index].packageName); }
-        })
-    } else {
-      this.SmallButton('选择已安装的应用', () => { void this.chooseApp(path); })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        FormInstalledAppIcon({ packageName: this.packageName(path), iconSize: 30, loadImmediately: true })
+        Text(this.packageLabel(path)).fontSize(13).fontColor($r('app.color.ui_text_primary'))
+          .layoutWeight(1).textAlign(TextAlign.Start).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.ui_text_secondary')])
+      }.width('100%')
     }
-    if (this.appPicker === path && this.appMessage) {
-      Text(this.appMessage).fontSize(12).fontColor(AppTheme.text('#687385'))
+    .width('100%').height(48).padding({ left: 8, right: 10 }).borderRadius(8)
+    .backgroundColor($r('app.color.ui_surface_soft')).accessibilityText(field.label + '，' + this.packageLabel(path))
+    .onClick((): void => { this.chooseApp(path); })
+    .bindContentCover($$this.appPickerOpen, this.AppPickerDialog(), {
+      modalTransition: ModalTransition.NONE,
+      enableSafeArea: true,
+      onWillDismiss: (action: DismissContentCoverAction): void => { action.dismiss(); this.closeAppPicker(); }
+    })
+    this.SmallButton(this.manualPackagePath === path ? '收起手动输入' : '手动输入包名', () => {
+      this.manualPackagePath = this.manualPackagePath === path ? '' : path;
+    })
+    if (this.manualPackagePath === path) { this.TextEditor(field, path) }
+  }
+
+  @Builder private AppPickerDialog() {
+    TaskSettingsDialog({
+      title: '选择应用',
+      onClose: (): void => { this.closeAppPicker(); },
+      contentBuilder: (): void => { this.AppPickerContents(); }
+    })
+  }
+
+  @Builder private AppPickerContents() {
+    Column({ space: 8 }) {
+      if (this.apps.length > 0) {
+        Grid() {
+          ForEach(this.apps, (app: InstalledApp): void => {
+            GridItem() {
+              this.AppTile(app, app.packageName === this.packageName(this.appPicker))
+            }
+          }, (app: InstalledApp): string => app.packageName)
+        }.width('100%').height(Math.min(358, Math.ceil(this.apps.length / 4) * 84))
+          .columnsTemplate('1fr 1fr 1fr 1fr').columnsGap(4).rowsGap(4).scrollBar(BarState.Auto)
+      } else {
+        Text(this.appMessage || '正在读取已安装应用').fontSize(13).fontColor($r('app.color.ui_text_secondary'))
+          .width('100%').height(44).textAlign(TextAlign.Center)
+        if (this.appMessage) {
+          this.SmallButton('重新读取', () => { void this.chooseApp(this.appPicker); })
+        }
+      }
+    }.width('100%')
+  }
+
+  @Builder private AppTile(app: InstalledApp, selected: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 3 }) {
+        FormInstalledAppIcon({ packageName: app.packageName })
+        Text(app.label || app.packageName).width('100%').fontSize(12).textAlign(TextAlign.Center)
+          .fontColor($r('app.color.ui_text_primary')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%')
+    }
+    .width('100%').height(80).padding({ left: 2, right: 2, top: 4, bottom: 4 }).borderRadius(10)
+    .backgroundColor(selected ? $r('app.color.ui_surface_soft') : Color.Transparent)
+    .border({ width: 1, color: selected ? $r('app.color.ui_accent_blue') : Color.Transparent })
+    .accessibilityText((app.label || app.packageName) + (selected ? '，已选择' : ''))
+    .onClick((): void => { this.choosePackage(app); })
+  }
+
+  @Builder private OperationChoices(field: WorkflowFormField, path: string) {
+    Row({ space: 6 }) {
+      ForEach(field.options ?? [], (option: WorkflowFormOption): void => {
+        Button(option.label, { type: ButtonType.Normal }).layoutWeight(1).height(44)
+          .padding({ left: 6, right: 6 }).fontSize(13).borderRadius(8)
+          .fontColor(this.isSelectedOption(field, path, option) ?
+            $r('app.color.ui_text_on_fill') : $r('app.color.ui_text_primary'))
+          .backgroundColor(this.isSelectedOption(field, path, option) ?
+            $r('app.color.ui_accent_blue') : $r('app.color.ui_surface_soft'))
+          .accessibilityText(option.label + (this.isSelectedOption(field, path, option) ? '，已选中' : ''))
+          .onClick((): void => {
+            if (!this.isSelectedOption(field, path, option)) { this.reset(path, option.value); }
+          })
+      }, (option: WorkflowFormOption): string => option.value)
+    }.width('100%')
+  }
+
+  @Builder private LoopModeChoices() {
+    Text('循环方式').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppTheme.text('#1E2633'))
+    Row({ space: 6 }) {
+      ForEach(['固定次数', '条件成立时停止'], (label: string, index: number): void => {
+        Button(label, { type: ButtonType.Normal }).layoutWeight(1).height(44)
+          .padding({ left: 6, right: 6 }).fontSize(13).borderRadius(8)
+          .fontColor((index === 1) === this.isConditionalLoop() ?
+            $r('app.color.ui_text_on_fill') : $r('app.color.ui_text_primary'))
+          .backgroundColor((index === 1) === this.isConditionalLoop() ?
+            $r('app.color.ui_accent_blue') : $r('app.color.ui_surface_soft'))
+          .accessibilityText(label + ((index === 1) === this.isConditionalLoop() ? '，已选中' : ''))
+          .onClick((): void => { this.configureLoop(index === 1); })
+      }, (label: string): string => label)
+    }.width('100%')
+  }
+
+  @Builder private ConditionOutputPicker(path: string) {
+    Select(this.conditionChoices.map((option: WorkflowConditionChoice): SelectOption => ({ value: option.label })))
+      .width('100%').value(this.conditionChoices.find((option: WorkflowConditionChoice): boolean =>
+        option.value === this.value(path))?.label ?? '选择已完成步骤的输出')
+      .accessibilityText('引用步骤输出')
+      .onSelect((index: number): void => {
+        const option = this.conditionChoices[index];
+        if (option) { this.reset(path, option.value); }
+      })
+  }
+
+  @Builder private ReadPageLimit(field: WorkflowFormField, path: string) {
+    if (field.allowVariable && (this.numericTextPath === path || typeof this.value(path) === 'string')) {
+      this.TextEditor(field, path)
+      this.SmallButton('使用页数滑块', () => {
+        if (typeof this.value(path) === 'string') { this.reset(path, this.fixedPageLimit(field, path)); }
+        this.numericTextPath = '';
+      })
+    } else {
+      Text(String(this.fixedPageLimit(field, path)) + ' 页').width('100%').textAlign(TextAlign.End)
+        .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_accent_blue'))
+      Slider({ value: this.fixedPageLimit(field, path), min: field.min, max: field.max, step: 1, style: SliderStyle.OutSet })
+        .width('100%').height(44).showSteps(true).trackThickness(5)
+        .trackColor($r('app.color.ui_surface_muted')).selectedColor($r('app.color.ui_accent_blue'))
+        .blockColor($r('app.color.ui_accent_blue')).accessibilityText(field.label)
+        .onChange((value: number, mode: SliderChangeMode): void => {
+          const pages = Math.round(value);
+          if (mode !== SliderChangeMode.Begin && pages !== this.fixedPageLimit(field, path)) {
+            this.reset(path, pages);
+          }
+        })
+      Row() {
+        Text(String(field.min) + ' 页').fontSize(12).fontColor($r('app.color.ui_text_secondary'))
+        Blank().layoutWeight(1)
+        Text(String(field.max) + ' 页').fontSize(12).fontColor($r('app.color.ui_text_secondary'))
+      }.width('100%')
+      if (field.allowVariable) {
+        this.SmallButton('输入页数或变量', () => { this.numericTextPath = path; })
+      }
     }
   }
 
@@ -336,6 +647,9 @@ export struct WorkflowNodeForm {
         }.width('100%')
       }
       if (field.hint) { Text(field.hint).fontSize(12).fontColor(AppTheme.text('#687385')) }
+      if (!field.readOnly && this.conditionChoices.length > 0 && (path === 'condition.left' || path === 'break_if.left')) {
+        this.ConditionOutputPicker(path)
+      }
       if (field.readOnly) {
         Text(formDisplayValue(this.value(path), false) || '—').fontSize(14).fontColor(AppTheme.text('#687385'))
       } else if (!this.has(path) && (field.kind === 'object' || field.kind === 'array' ||
@@ -358,6 +672,12 @@ export struct WorkflowNodeForm {
       } else if (field.kind === 'boolean') {
         Toggle({ type: ToggleType.Switch, isOn: this.value(path) === true })
           .accessibilityText(field.label).onChange((value: boolean) => { this.setValue(path, value); })
+      } else if (field.kind === 'select' && (field.key === 'operation_mode' ||
+        field.key === 'direction' && this.value('operation_mode') === 'swipe')) {
+        this.OperationChoices(field, path)
+      } else if (field.kind === 'number' && field.key === 'page_limit' &&
+        this.value('action') === 'collection_read_pages' && field.min !== undefined && field.max !== undefined) {
+        this.ReadPageLimit(field, path)
       } else if (field.kind === 'select') {
         Select((field.options ?? []).map((entry: WorkflowFormOption): SelectOption => ({ value: entry.label })))
           .value(field.options?.find((entry: WorkflowFormOption): boolean => entry.value === this.value(path))?.label ??
@@ -380,6 +700,7 @@ export struct WorkflowNodeForm {
       if (this.visibleFields(true).length) {
         this.SmallButton(() => this.advancedTitle(), () => { this.advanced = !this.advanced; })
       }
+      if (this.schemaType === 'loop') { this.LoopModeChoices() }
       ForEach(this.visibleFields(false), (field: WorkflowFormField) => {
         this.Field(field, field.key, false)
       }, (field: WorkflowFormField) => this.bindingKey + '.' + this.fieldKey(field))
