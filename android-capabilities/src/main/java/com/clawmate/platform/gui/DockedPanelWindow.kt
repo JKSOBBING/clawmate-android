@@ -15,10 +15,11 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** The logo owns a fixed window. Only the panel underneath it is clipped during a transition. */
+/** The logo and panel have separate windows so the panel can expand and collapse at the dock. */
 internal abstract class DockedPanelWindow(
     context: Context, title: String, logoLabel: String, private val recordable: Boolean = false,
     private val ownerToken: IBinder? = null,
+    private val showLogoWhenExpanded: Boolean = true,
 ) : FrameLayout(context) {
     protected val style = GuiCollectionStyle(context)
     private val manager = context.getSystemService(WindowManager::class.java)
@@ -35,7 +36,7 @@ internal abstract class DockedPanelWindow(
     private val handleParams = params("${title}图标")
     private val panelParams = params(title)
     protected abstract val panelView: View
-    protected abstract val panelHeader: View
+    protected open val panelHeader: View? = null
     protected abstract fun panelSize(available: Size): Size
     protected var expanded = false
         private set
@@ -71,6 +72,13 @@ internal abstract class DockedPanelWindow(
     protected fun expand(value: Boolean, animate: Boolean = true) {
         if (expanded == value) return
         expanded = value
+        if (!showLogoWhenExpanded) {
+            logo.visibility = if (expanded) View.INVISIBLE else View.VISIBLE
+            handleParams.flags = if (expanded) handleParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                else handleParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            handleParams.alpha = if (expanded) 0f else 1f
+            if (isAttachedToWindow) manager.updateViewLayout(this, handleParams)
+        }
         animator?.cancel()
         onExpansionChanged()
         if (!isAttachedToWindow) return
@@ -94,8 +102,10 @@ internal abstract class DockedPanelWindow(
         val available = Size(screen.width.coerceAtLeast(1), screen.height.coerceAtLeast(1))
         val desired = panelSize(available)
         val width = desired.width.coerceIn(1, available.width)
-        // At the bottom, move both together just enough to keep the header and controls usable.
-        val minHeight = minOf(desired.height, style.dp(176), available.height)
+        // A headerless preview keeps its aspect ratio even when docked near the bottom.
+        val header = panelHeader
+        val heightLimit = if (header == null) available.height else style.dp(176)
+        val minHeight = minOf(desired.height, available.height, heightLimit)
         val y = handleParams.y.coerceIn(0, available.height - minHeight)
         if (y != handleParams.y) {
             handleParams.y = y
@@ -106,7 +116,7 @@ internal abstract class DockedPanelWindow(
         val gravity = handleParams.gravity
         val right = gravity and Gravity.HORIZONTAL_GRAVITY_MASK == Gravity.RIGHT
         val clearance = size + style.dp(2)
-        panelHeader.setPadding(if (right) 0 else clearance, 0, if (right) clearance else 0, 0)
+        header?.setPadding(if (right) 0 else clearance, 0, if (right) clearance else 0, 0)
         if (!panelAdded || panelParams.width != width || panelParams.height != height ||
             panelParams.gravity != gravity || panelParams.x != x || panelParams.y != y) {
             panelParams.width = width
