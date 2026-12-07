@@ -46,6 +46,8 @@ internal data class WorkflowVisualObservation(
     val ocrIssue: String? = null,
 )
 
+internal const val EDITOR_WINDOW_CHANGED = "editor_window_changed"
+
 internal class WorkflowObservationFailure(
     val reason: String,
     message: String = when (reason) {
@@ -77,6 +79,11 @@ internal class AdbWorkflowScreenPort(
     private var observationId = 0
     private var snapshotId = 0
     private var frameFloor = display.launchedAtNanos
+    private var heldFrame: HeldFrame? = null
+    private var lastFrameIssue: String? = null
+
+    internal var lastStandaloneScreenshotReused = false
+        private set
 
     override val lastObservedWindow: Int? get() = observationId.takeIf { lastViewport != null }
 
@@ -85,6 +92,20 @@ internal class AdbWorkflowScreenPort(
         val height: Int get() = bounds.height()
         fun toDisplay(point: Pair<Int, Int>) = point.first + bounds.left to point.second + bounds.top
     }
+
+    private enum class StillFrameAction { NavigationClick, SeekBoundary, PageSwipe }
+
+    private class HeldFrame(
+        val view: Viewport,
+        val timestamp: Long,
+        val action: StillFrameAction,
+        val acceptedAt: Long,
+    ) {
+        var reported = false
+    }
+
+    private data class CapturedFrame(val image: Bitmap, val held: HeldFrame? = null)
+    private data class EncodedFrame(val bytes: ByteArray, val reused: Boolean)
 
     private data class Region(val left: Int, val top: Int, val right: Int, val bottom: Int) {
         fun pixels(width: Int, height: Int) = Rect(
@@ -98,7 +119,13 @@ internal class AdbWorkflowScreenPort(
     private fun displayUsable() =
         display.connected && !activity.isFinishing && !activity.isDestroyed && keyguard?.isKeyguardLocked == false
 
-    private suspend fun viewport(): Viewport? = withContext(Dispatchers.IO) {
+    private suspend fun viewport(): Viewport? {
+        val current = readViewport()
+        if (heldFrame?.let { it.view != current } == true) discardHeldFrame("window_changed")
+        return current
+    }
+
+    private suspend fun readViewport(): Viewport? = withContext(Dispatchers.IO) {
         if (!displayUsable()) return@withContext null
         val hostActivity = runCatching { display.observedActivity() }.getOrNull() ?: return@withContext null
         val component = hostActivity.substringBefore('|').substringAfter(':', "")
@@ -128,11 +155,17 @@ internal class AdbWorkflowScreenPort(
         check(awaitViewport() != null) { "后台屏没有当前任务授权的应用窗口" }
     }
 
+    internal suspend fun checkCollectionObservationWindow(window: Int?) {
+        if (window == null || workflowViewport() == null || lastObservedWindow != window) {
+            throw WorkflowObservationFailure("window_changed")
+        }
+    }
+
     override suspend fun snapshot(): ScreenSnapshot {
         val current = awaitViewport()
         rememberViewport(current)
         val screen = snapshotFor(current)
-        if (collectingImages()) observeImage(current?.let { encode(it, Bitmap.CompressFormat.JPEG) })
+        if (collectingImages()) observeImage(current?.let { encode(it, Bitmap.CompressFormat.JPEG)?.bytes })
         return screen
     }
 
@@ -153,11 +186,15 @@ internal class AdbWorkflowScreenPort(
         )
     }
 
-    private suspend fun frame(view: Viewport, timeoutMs: Long = 1_500): Bitmap? {
+    private suspend fun frame(view: Viewport, timeoutMs: Long = 1_500): Bitmap? =
+        waitForFrame(view, timeoutMs)?.image
+
+    private suspend fun waitForFrame(view: Viewport, timeoutMs: Long = 1_500,
+        allowHeldFrame: Boolean = false): CapturedFrame? {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         do {
             if (viewport() != view) return null
-            frameFromObservedViewport(view)?.let { return it }
+            frameFromObservedViewport(view, allowHeldFrame)?.let { return it }
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0) return null
             delay(minOf(85, remaining))
@@ -165,19 +202,80 @@ internal class AdbWorkflowScreenPort(
     }
 
     // The caller has just observed this viewport. Check it again after acquiring the frame.
-    private suspend fun frameFromObservedViewport(view: Viewport): Bitmap? {
-        val image = latestCroppedFrame(view) ?: return null
+    private suspend fun frameFromObservedViewport(view: Viewport, allowHeldFrame: Boolean = false): CapturedFrame? {
+        val frame = latestCroppedFrame(view, allowHeldFrame) ?: return null
         var keep = false
         try {
-            keep = !isBlack(image) && viewport() == view
-            return image.takeIf { keep }
+            if (isBlack(frame.image)) {
+                reportFrameIssue("black_frame")
+                return null
+            }
+            keep = viewport() == view && heldFrameStillCurrent(frame, view)
+            return frame.takeIf { keep }
         } finally {
-            if (!keep) image.recycle()
+            if (!keep) frame.image.recycle()
         }
     }
 
-    private fun latestCroppedFrame(view: Viewport): Bitmap? =
-        agent.latestFrameBitmap(frameFloor)?.let { cropToViewport(it, view) }
+    private fun latestCroppedFrame(view: Viewport, allowHeldFrame: Boolean): CapturedFrame? {
+        val hold = validHeldFrame(view)
+        val fresh = agent.latestFrameBitmap(frameFloor)
+        if (fresh != null) {
+            discardHeldFrame("new_frame")
+            return cropToViewport(fresh, view)?.let { CapturedFrame(it) }
+        }
+        if (!allowHeldFrame || hold == null || SystemClock.elapsedRealtime() - hold.acceptedAt < STILL_FRAME_WAIT_MS) return null
+        // ImageReader retains only its latest frame. Reuse the exact validated producer frame,
+        // never an earlier copy after a new image, including a black one, has been published.
+        val image = agent.latestFrameBitmap(hold.timestamp - 1)?.let { cropToViewport(it, view) } ?: return null
+        if (validHeldFrame(view) === hold) return CapturedFrame(image, hold)
+        image.recycle()
+        return null
+    }
+
+    private fun validHeldFrame(view: Viewport): HeldFrame? {
+        val hold = heldFrame ?: return null
+        val reason = when {
+            hold.view != view || !displayUsable() -> "window_changed"
+            agent.lastFrameAt() != hold.timestamp -> "new_frame"
+            SystemClock.elapsedRealtime() - hold.acceptedAt >= STILL_FRAME_MAX_AGE_MS -> "expired"
+            else -> return hold
+        }
+        discardHeldFrame(reason)
+        return null
+    }
+
+    private fun heldFrameStillCurrent(frame: CapturedFrame, view: Viewport): Boolean =
+        frame.held == null || validHeldFrame(view) === frame.held
+
+    private fun discardHeldFrame(reason: String) {
+        val hold = heldFrame ?: return
+        heldFrame = null
+        Log.d(STILL_FRAME_TAG, "action=${hold.action} stillFrameDiscarded=$reason")
+    }
+
+    private fun reportHeldFrame(frame: CapturedFrame) {
+        val hold = frame.held ?: return
+        if (hold.reported) return
+        hold.reported = true
+        Log.i(STILL_FRAME_TAG, "action=${hold.action} frameReused=no_new_frame")
+    }
+
+    private fun missingFrameReason(): String = when {
+        (agent.lastFrameAt() ?: 0L) <= frameFloor -> "no_new_frame"
+        lastFrameIssue == "black_frame" -> "black_frame"
+        else -> "frame_unavailable"
+    }
+
+    private fun reportFrameIssue(reason: String) {
+        if (reason != lastFrameIssue) Log.w(STILL_FRAME_TAG, "frameObservation=$reason")
+        lastFrameIssue = reason
+    }
+
+    private fun failFrame(reason: String, diagnostic: String = reason): Nothing {
+        reportFrameIssue(diagnostic)
+        throw WorkflowObservationFailure(reason)
+    }
 
     private fun cropToViewport(frame: Bitmap, view: Viewport): Bitmap? {
         var crop: Bitmap? = null
@@ -199,14 +297,29 @@ internal class AdbWorkflowScreenPort(
         }
     }
 
-    private suspend fun encode(view: Viewport, format: Bitmap.CompressFormat): ByteArray? {
-        val image = frame(view) ?: return null
-        val bytes = try {
-            encodeBitmap(image, format)
-        } finally {
-            image.recycle()
+    private suspend fun encode(view: Viewport, format: Bitmap.CompressFormat): EncodedFrame? {
+        repeat(2) {
+            val frame = waitForFrame(view, allowHeldFrame = true) ?: run {
+                reportFrameIssue(if (viewport() != view) "window_changed" else missingFrameReason())
+                return null
+            }
+            val bytes = try {
+                encodeBitmap(frame.image, format)
+            } finally {
+                frame.image.recycle()
+            }
+            if (bytes == null) return null
+            if (viewport() != view) {
+                reportFrameIssue("window_changed")
+                return null
+            }
+            // A real redraw can arrive while the held bitmap is being encoded.
+            if (!heldFrameStillCurrent(frame, view)) return@repeat
+            reportHeldFrame(frame)
+            lastFrameIssue = null
+            return EncodedFrame(bytes, reused = frame.held != null)
         }
-        return bytes.takeIf { viewport() == view }
+        return null
     }
 
     private suspend fun encodeBitmap(image: Bitmap, format: Bitmap.CompressFormat): ByteArray? =
@@ -222,11 +335,12 @@ internal class AdbWorkflowScreenPort(
 
     /** PNG, OCR and visual comparisons use the same cropped frame and coordinate space. */
     internal suspend fun observeWorkflowVisual(includePng: Boolean = true, allowEmptyOcr: Boolean = false): WorkflowVisualObservation {
-        val view = workflowViewport() ?: throw WorkflowObservationFailure("window_unavailable")
-        val image = latestCroppedFrame(view) ?: throw WorkflowObservationFailure("frame_unavailable")
+        val view = workflowViewport() ?: failFrame("window_unavailable")
+        val frame = latestCroppedFrame(view, allowHeldFrame = true) ?: failFrame("frame_unavailable", missingFrameReason())
+        val image = frame.image
         val capturedAtNanos = SystemClock.elapsedRealtimeNanos()
         try {
-            if (isBlack(image)) throw WorkflowObservationFailure("frame_unavailable")
+            if (isBlack(image)) failFrame("frame_unavailable", "black_frame")
             val grid = FrameGrid.sample(image.width, image.height, image::getPixel)
                 ?: throw WorkflowObservationFailure("frame_unavailable")
             val png = if (includePng) {
@@ -239,7 +353,8 @@ internal class AdbWorkflowScreenPort(
                 val crop = Rect(0, 0, image.width, image.height)
                 recognize(prepareOcr(image, crop, darkInk = false, magnify = false), crop, view)
             } else emptyList()
-            if (workflowViewport() != view) throw WorkflowObservationFailure("window_changed")
+            if (workflowViewport() != view) failFrame("window_changed")
+            if (!heldFrameStillCurrent(frame, view)) failFrame("frame_unavailable", "held_frame_replaced")
             val ocrIssue = when {
                 !useLocalTextEvidence -> null
                 rows == null -> "ocr_unavailable"
@@ -253,6 +368,8 @@ internal class AdbWorkflowScreenPort(
                 throw WorkflowObservationFailure("window_protected")
             }
             currentCoroutineContext().ensureActive()
+            reportHeldFrame(frame)
+            lastFrameIssue = null
             if (captureResult) observeImage(jpeg)
             // A focused, bounded window that dims the app behind it is strong modal evidence.
             val separateWindow = view.hostActivity.endsWith("|dim") &&
@@ -275,20 +392,22 @@ internal class AdbWorkflowScreenPort(
     }
 
     override suspend fun screenshotPng(): ByteArray? =
-        awaitViewport()?.let { encode(it, Bitmap.CompressFormat.PNG) }
+        awaitViewport()?.let { encode(it, Bitmap.CompressFormat.PNG)?.bytes }
 
     override suspend fun standaloneScreenshot(): Pair<ByteArray, ScreenSnapshot> {
         val view = checkNotNull(awaitViewport()) { "后台屏没有当前任务授权的应用窗口" }
         val image = checkNotNull(encode(view, Bitmap.CompressFormat.JPEG)) { "无法取得当前目标窗口的截图" }
-        return image to snapshotFor(view)
+        lastStandaloneScreenshotReused = image.reused
+        rememberViewport(view)
+        return image.bytes to snapshotFor(view)
     }
 
     override suspend fun captureFinalWorkflowImage() {
-        observeImage(awaitViewport()?.let { encode(it, Bitmap.CompressFormat.JPEG) })
+        observeImage(awaitViewport()?.let { encode(it, Bitmap.CompressFormat.JPEG)?.bytes })
     }
 
     override suspend fun frameGrid(): FrameGrid? {
-        val image = viewport()?.let { frameFromObservedViewport(it) } ?: return null
+        val image = viewport()?.let { frameFromObservedViewport(it)?.image } ?: return null
         return try {
             FrameGrid.sample(image.width, image.height, image::getPixel)
         } finally {
@@ -307,7 +426,7 @@ internal class AdbWorkflowScreenPort(
     override suspend fun waitStable(timeoutMs: Long): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0)
         suspend fun sample(view: Viewport?): IntArray? {
-            val image = view?.let { frameFromObservedViewport(it) } ?: return null
+            val image = view?.let { frameFromObservedViewport(it, allowHeldFrame = true)?.image } ?: return null
             return try { fingerprint(image, FULL_FRAME.pixels(image.width, image.height)) } finally { image.recycle() }
         }
         var view = viewport()
@@ -474,20 +593,27 @@ internal class AdbWorkflowScreenPort(
         }
     }
 
-    override suspend fun tapObservedPoint(window: Int, x: Int, y: Int): ActionResult {
+    override suspend fun tapObservedPoint(window: Int, x: Int, y: Int): ActionResult =
+        tapPoint(window, x, y)
+
+    internal suspend fun tapNavigationPoint(window: Int, x: Int, y: Int): ActionResult =
+        tapPoint(window, x, y, StillFrameAction.NavigationClick)
+
+    private suspend fun tapPoint(window: Int, x: Int, y: Int, stillAction: StillFrameAction? = null): ActionResult {
         val view = lastViewport ?: return ActionResult.Failed("stale_snapshot")
         if (lastObservedWindow != window) return ActionResult.Failed("stale_snapshot")
         val point = x to y
-        return touch(view, point, point, 60)
+        return touch(view, point, point, 60, stillAction)
     }
 
     override suspend fun tapXY(x: Int, y: Int): ActionResult =
         lastObservedWindow?.let { tapObservedPoint(it, x, y) } ?: ActionResult.Failed("stale_snapshot")
 
-    private suspend fun touch(view: Viewport, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Long): ActionResult {
+    private suspend fun touch(view: Viewport, from: Pair<Int, Int>, to: Pair<Int, Int>, durationMs: Long,
+        stillAction: StillFrameAction? = null): ActionResult {
         if (listOf(from, to).any { (x, y) -> x !in 0 until view.width || y !in 0 until view.height })
             return ActionResult.Failed("outside_app_area")
-        return dispatch(view) {
+        return dispatch(view, stillAction = stillAction) {
             display.touchVerified(it, view.toDisplay(from), view.toDisplay(to), durationMs.coerceIn(40, 5_000).toInt())
         }
     }
@@ -501,12 +627,19 @@ internal class AdbWorkflowScreenPort(
         val view = viewport() ?: return ActionResult.Failed("target_unavailable")
         val before = fingerprint(view, FULL_FRAME)
         val actual = gesture.forViewport(view.width, view.height, stockWechatHistory)
-        val action = touch(view, actual.start, actual.end, actual.durationMs)
+        val action = touch(view, actual.start, actual.end, actual.durationMs, StillFrameAction.PageSwipe)
         if (action !is ActionResult.Ok) return action
         val settled = waitStable(1500)
-        val after = fingerprint(view, FULL_FRAME)
-        return action.copy(changed = if (before != null && after != null) FrameMath.differs(before, after) else null,
-            settled = settled && after != null)
+        val after = frameFromObservedViewport(view, allowHeldFrame = true) ?: return action.copy(settled = false)
+        try {
+            reportHeldFrame(after)
+            val changed = if (after.held != null) false else before?.let {
+                FrameMath.differs(it, fingerprint(after.image, FULL_FRAME.pixels(after.image.width, after.image.height)))
+            }
+            return action.copy(changed = changed, settled = settled)
+        } finally {
+            after.image.recycle()
+        }
     }
 
     override suspend fun scroll(ref: String?, snapshotId: String?, down: Boolean): ActionResult {
@@ -524,15 +657,19 @@ internal class AdbWorkflowScreenPort(
 
     internal suspend fun seekCollectionBoundary(last: Boolean): ActionResult {
         val view = awaitViewport() ?: return ActionResult.Failed("target_unavailable")
-        val action = dispatch(view) { display.seekListBoundaryVerified(it, last) }
+        val action = dispatch(view, stillAction = StillFrameAction.SeekBoundary) { display.seekListBoundaryVerified(it, last) }
         if (action is ActionResult.Ok) waitStable(700)
         return action
     }
 
-    private suspend fun dispatch(view: Viewport, advancesFrame: Boolean = true, command: (String) -> Boolean): ActionResult {
+    private suspend fun dispatch(view: Viewport, advancesFrame: Boolean = true, stillAction: StillFrameAction? = null,
+        command: (String) -> Boolean): ActionResult {
+        discardHeldFrame("intervening_action")
+        lastFrameIssue = null
         // Each verified host command checks the full window token (including bounds) immediately before input.
         if (!displayUsable() || agent.width != view.displayWidth || agent.height != view.displayHeight)
             return ActionResult.Failed("stale_snapshot")
+        val verifiedFrameAt = if (stillAction != null) verifyLatestFrameBeforeInput(view) else null
         val before = agent.lastFrameAt() ?: display.launchedAtNanos
         val accepted = withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
@@ -540,7 +677,19 @@ internal class AdbWorkflowScreenPort(
         }
         if (!accepted) return ActionResult.Failed("adb_input_rejected")
         if (advancesFrame) frameFloor = maxOf(frameFloor, before)
+        if (stillAction != null && verifiedFrameAt == before && agent.lastFrameAt() == before) {
+            heldFrame = HeldFrame(view, before, stillAction, SystemClock.elapsedRealtime())
+            viewport()
+        }
         return ActionResult.Ok()
+    }
+
+    private suspend fun verifyLatestFrameBeforeInput(view: Viewport): Long? {
+        if (viewport() != view) return null
+        val timestamp = agent.lastFrameAt()?.takeIf { it > frameFloor } ?: return null
+        val frame = frameFromObservedViewport(view) ?: return null
+        frame.image.recycle()
+        return timestamp.takeIf { agent.lastFrameAt() == it }
     }
 
     /** Paste only in the dedicated editor activity observed by the caller. Null means it was not that activity. */
@@ -571,7 +720,13 @@ internal class AdbWorkflowScreenPort(
         val tapped = tapObservedPoint(window, point.first, point.second)
         if (tapped !is ActionResult.Ok) return tapped
         delay(150)
+        // A search entry can open a different activity. Coordinates approved on the
+        // previous screen do not authorize typing into the new one.
+        val editor = awaitViewport() ?: return ActionResult.Failed("target_unavailable")
+        if (editor != view) return ActionResult.Failed(EDITOR_WINDOW_CHANGED)
         val selected = dispatch(view) { display.selectEditorTextVerified(it) }
+        val selectedEditor = awaitViewport() ?: return ActionResult.Failed("target_unavailable")
+        if (selectedEditor != view) return ActionResult.Failed(EDITOR_WINDOW_CHANGED)
         if (selected !is ActionResult.Ok) return selected
         val typed = if (fitsDisplayText(text)) dispatch(view) { display.typeAsciiVerified(it, text) } else paste(view, text)
         if (typed !is ActionResult.Ok || !useLocalTextEvidence) return typed
@@ -692,6 +847,9 @@ internal class AdbWorkflowScreenPort(
     override suspend fun clearText(ref: String?, snapshotId: String?) = ActionResult.Failed("no_focused_editor")
 
     private companion object {
+        const val STILL_FRAME_TAG = "ClawMateFrame"
+        const val STILL_FRAME_WAIT_MS = 700L
+        const val STILL_FRAME_MAX_AGE_MS = 50_000L
         val FULL_FRAME = Region(0, 0, 999, 999)
         val CJK_SPACES = Regex("""(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])""")
     }

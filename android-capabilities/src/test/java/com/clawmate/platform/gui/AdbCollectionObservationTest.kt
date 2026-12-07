@@ -54,6 +54,18 @@ class AdbCollectionObservationTest {
         assertFalse(frames.shouldInspect(initial.copy(capturedAtNanos = 4L)))
     }
 
+    @Test fun bundledArrivalMarkersRequireTheExactNavigationAndItsApp() {
+        val bili = defaultCollectionArrivalMarker("tv.danmaku.bili", "请打开「我的 → 历史记录」。")
+        assertTrue(bili.contains("同一排") && bili.contains("全部") && bili.contains("视频"))
+        assertTrue(defaultCollectionArrivalMarker("tv.danmaku.bili", "进入个人中心，打开历史记录页面，查看浏览记录")
+            .contains("历史记录"))
+        assertTrue(defaultCollectionArrivalMarker("com.xingin.xhs", "请打开「我 → 浏览记录」。").contains("无浏览记录"))
+        assertTrue(defaultCollectionArrivalMarker("ctrip.android.view", "请打开「我的 → 待付款 → 全部」。").contains("已选中"))
+        assertEquals("", defaultCollectionArrivalMarker("com.xingin.xhs", "请打开「我的 → 历史记录」。"))
+        assertEquals("", defaultCollectionArrivalMarker("com.xingin.xhs", "搜索公开笔记并阅读浏览记录"))
+        assertEquals("", defaultCollectionArrivalMarker("ctrip.android.view", "打开待付款订单，查看支付方式"))
+    }
+
     @Test fun matchesDoNotAcceptQuotedBooleans() {
         assertThrows(IllegalStateException::class.java) {
             parseCollectionObservation("""{"matches":"true","items":[],"end":false}""")

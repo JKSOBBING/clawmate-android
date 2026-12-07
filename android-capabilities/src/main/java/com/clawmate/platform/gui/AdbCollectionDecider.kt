@@ -4,10 +4,13 @@ import com.clawmate.app.task.json.WorkflowJsonRepair
 import com.clawmate.app.task.runner.WorkflowConditionDecision
 import com.clawmate.platform.mika.mikaVisionService
 import com.wangzan101.mika.core.gate.IrreversibleDetector
+import com.wangzan101.mika.core.model.ModelError
 import com.wangzan101.mika.core.uistate.ActionResult
 import com.wangzan101.mika.core.uistate.ScreenSnapshot
 import com.wangzan101.mika.core.visual.FrameDiff
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -15,6 +18,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import java.io.EOFException
+import java.io.InterruptedIOException
+import java.net.SocketException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 /** Only screenshots from the task display enter the Decider. Inputs go back to that same display. */
 internal class AdbCollectionDecider(private val collection: VirtualWorkflowCollection) {
@@ -27,10 +37,11 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
         allowTextInput: Boolean = true,
         arrivalMarker: String = "",
         checkArrivalBeforeAction: Boolean = true,
+        arrivalRule: WorkflowArrivalRule? = null,
     ): String {
         val config = collection.config("$label · 用目标窗口截图定位页面和控件")
         val textInputRule = if (allowTextInput) {
-            "输入请使用 click_input，返回当前搜索或筛选输入框的 bbox，且只能输入本步骤明确指定的值。"
+            "若控件只会打开搜索页，先用 click 打开。输入请使用 click_input，返回当前可编辑的搜索或筛选输入框的 bbox，且只能输入本步骤明确指定的值。"
         } else {
             "本步骤禁用文字输入。打开搜索栏或使输入框获得焦点时，请使用 click。"
         }
@@ -43,12 +54,14 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
             若开屏广告有可见的跳过按钮，可以点击。不要猜测控件位置或重复无效操作。
         """.trimIndent() + if (chatTitle.isEmpty()) "" else "\n只进入标题精确等于「$chatTitle」的会话；搜索框或结果列表不算到达。"
         val history = mutableListOf<String>()
-        val arrivalFrames = if (!allowTextInput && arrivalMarker.isNotEmpty())
+        val chatPage = if (chatTitle.isEmpty()) "" else
+            "当前画面顶部会话标题必须精确为「$chatTitle」，且下方有聊天正文或消息输入栏。搜索输入框、结果列表和同名条目均不算到达。"
+        val confirmationTarget = listOf(arrivalMarker, chatPage).filter(String::isNotEmpty).joinToString("\n")
+        val arrivalFrames = if (confirmationTarget.isNotEmpty() || arrivalRule != null)
             CollectionArrivalFrames(checkArrivalBeforeAction) else null
-        val chatPage = "当前是会话标题精确为「$chatTitle」的聊天页，且画面有聊天正文或消息输入栏。"
-        val confirmationTarget = if (chatTitle.isEmpty()) arrivalMarker else "$arrivalMarker\n$chatPage"
         var staleRetries = 0
         var invalidReplies = 0
+        var editorWindowChanges = 0
         fun retryArrival() {
             arrivalFrames?.invalidate()
             check(++staleRetries <= 3) { "核实目标页面时画面持续变化，已停止操作" }
@@ -58,7 +71,7 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
         repeat(actionLimit + if (arrivalFrames != null) 1 else 0) { attempt ->
             val before = awaitCollectionFrame(port)
             if (arrivalFrames?.shouldInspect(before) == true) {
-                when (confirmArrival(port, label, confirmationTarget, before)) {
+                when (confirmArrival(port, label, confirmationTarget, before, arrivalRule)) {
                     ArrivalEvidence.MATCHED -> {
                         port.captureFinalWorkflowImage()
                         return "已核实到达目标页面"
@@ -91,9 +104,9 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
             val reasoning = reply.json.text("reasoning").take(300)
             val completed = proposedAction == "done" && params.text("status").ifEmpty { reply.json.text("status") }
                 .lowercase() in setOf("success", "completed")
-            if (completed && arrivalMarker.isNotEmpty()) {
+            if (completed && arrivalFrames != null) {
                 val current = awaitCollectionFrame(port)
-                when (confirmArrival(port, label, confirmationTarget, current)) {
+                when (confirmArrival(port, label, confirmationTarget, current, arrivalRule)) {
                     ArrivalEvidence.MATCHED -> {
                         port.captureFinalWorkflowImage()
                         return params.text("result").ifBlank { reasoning }.ifBlank { "已核实到达目标页面" }
@@ -150,10 +163,6 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
             when (action) {
                 "done", "stop", "terminate", "abort" -> {
                     check(completed) { reasoning.ifBlank { "Decider 未确认已到达目标页面" } }
-                    check(chatTitle.isEmpty() || inspect(port, label, chatPage,
-                        "只判断页面是否匹配，不转录内容，items 返回空数组。", before).matches) {
-                        "截图未核实指定会话"
-                    }
                     port.captureFinalWorkflowImage()
                     return params.text("result").ifBlank { reasoning }.ifBlank { "已核实到达目标页面" }
                 }
@@ -161,7 +170,7 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
                 "click" -> {
                     check(control.isNotBlank() && IrreversibleDetector.matchName(control) == null) { "此控件需要用户亲自处理" }
                     val (x, y) = requireNotNull(point)
-                    requireAccepted(port.tapObservedPoint(after.window, x, y))
+                    requireAccepted(port.tapNavigationPoint(after.window, x, y))
                     arrivalFrames?.recordTap(requireNotNull(roi))
                 }
                 "click_input", "input" -> {
@@ -172,7 +181,16 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
                     require(value.length in 1..180 && value.none(Char::isISOControl) && value in goal) {
                         "Decider 建议输入的内容不在本步骤指定的搜索范围内"
                     }
-                    requireAccepted(port.typeInObservedEditor(after.window, value, point))
+                    val input = port.typeInObservedEditor(after.window, value, point)
+                    if (input is ActionResult.Failed && input.reason == EDITOR_WINDOW_CHANGED) {
+                        check(++editorWindowChanges <= 3) { "输入框窗口反复变化，尚未输入文字" }
+                        history += "已点击控件，但窗口发生切换，尚未输入文字。请根据新截图定位可编辑的输入框，返回 click_input 和该输入框的 bbox。"
+                        arrivalFrames?.recordAction()
+                        port.waitStable(1_250)
+                        return@repeat
+                    }
+                    requireAccepted(input)
+                    editorWindowChanges = 0
                 }
                 "swipe" -> {
                     val (start, end) = points
@@ -198,10 +216,13 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
         label: String,
         target: String,
         frame: WorkflowVisualObservation,
+        rule: WorkflowArrivalRule?,
     ): ArrivalEvidence {
-        val result = inspect(port, label, target,
-            "逐项核对可见的到达标志。只判断当前页面是否匹配，items 返回空数组。", frame)
-        if (!result.matches) return ArrivalEvidence.PENDING
+        if (rule != null && (frame.separateWindow || !rule.verify(port, expectedPackage = frame.screen.packageName).matched))
+            return ArrivalEvidence.PENDING
+        if (target.isNotEmpty() && !inspect(port, label, target,
+                "逐项核对可见的到达标志。登录、验证码、支付界面或遮挡目标页面的弹窗均不算到达。只判断是否匹配，items 返回空数组。",
+                frame).matches) return ArrivalEvidence.PENDING
         val current = awaitCollectionFrame(port, includePng = false)
         return if (collectionFrameChanged(frame, current)) ArrivalEvidence.STALE else ArrivalEvidence.MATCHED
     }
@@ -217,8 +238,10 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
         condition: String? = null,
         conditionEvidence: JsonObject? = null,
     ): CollectionObservation {
-        val picture = image ?: frame?.png ?: awaitCollectionFrame(port).png
-        val config = collection.config("$label · 由 Decider 核对目标页面和读取可见内容")
+        val observation = if (image == null) frame?.takeIf { it.png != null } ?: awaitCollectionFrame(port) else null
+        val window = observation?.window ?: port.lastObservedWindow
+        val reason = "$label · 由 Decider 核对目标页面和读取可见内容"
+        val config = collection.config(reason)
         val reader = mikaVisionService(config, collection.http)
         val conditionField = if (condition == null) "" else
             ""","condition_decision":{"matched":false,"reason":"简短的画面依据","matched_rank":null}"""
@@ -235,16 +258,21 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
         """.trimIndent() + conditionInstruction
         val task = "应用：$label\n目标页面：$expectedPage\n读取要求：$instructions" + fields.prompt() +
             if (condition == null) "" else "\n自然语言条件：${JsonPrimitive(condition)}\n已核实的数据：$conditionEvidence"
-        val pictures = listOf(requireNotNull(picture) { "无法读取任务虚拟屏画面" })
-        repeat(2) { attempt ->
-            val hint = if (attempt == 0) "" else "\n上次回复缺少有效字段。严格输出 matches、items 数组及 end，数组中填写画面实际可见条目。"
-            val response = reader.ask(system, task + hint, pictures)
-            port.checkAppAccess()
-            try { return parseCollectionObservation(response, fields, expectCondition = condition != null) }
-            catch (failure: IllegalArgumentException) { if (attempt == 1) throw failure }
-            catch (failure: IllegalStateException) { if (attempt == 1) throw failure }
-        }
-        error("Decider 未返回有效的页面读取结果")
+        val pictures = listOf(requireNotNull(image ?: observation?.png) { "无法读取任务虚拟屏画面" })
+        val formatHint = "\n上次回复缺少有效字段。严格输出 matches、items 数组及 end，数组中填写画面实际可见条目。"
+        return requestCollectionObservation(collection.http, request = { http, retryInvalidReply ->
+            if (http === collection.http) {
+                val response = reader.ask(system, if (retryInvalidReply) task + formatHint else task, pictures)
+                port.checkAppAccess()
+                response
+            } else {
+                check(collection.config(reason) == config) { "模型配置已变化，已停止页面核验" }
+                port.checkCollectionObservationWindow(window)
+                val response = mikaVisionService(config, http).ask(system, task, pictures)
+                port.checkCollectionObservationWindow(window)
+                response
+            }
+        }) { response -> parseCollectionObservation(response, fields, expectCondition = condition != null) }
     }
 
     suspend fun evaluateCondition(
@@ -266,6 +294,44 @@ internal class AdbCollectionDecider(private val collection: VirtualWorkflowColle
             return WorkflowConditionDecision("unknown", "条件判定期间虚拟屏画面已变化")
         }
         return parseCollectionConditionDecision(response)
+    }
+}
+
+/** Page inspection has one spare request for either a broken connection or an invalid reply. */
+internal suspend fun requestCollectionObservation(
+    http: OkHttpClient,
+    request: suspend (OkHttpClient, retryInvalidReply: Boolean) -> String,
+    parse: (String) -> CollectionObservation,
+): CollectionObservation {
+    val response = try {
+        request(http, false)
+    } catch (failure: ModelError.Network) {
+        if (!failure.isCollectionDisconnect()) throw failure
+        currentCoroutineContext().ensureActive()
+        val fresh = http.newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(false)
+            .build()
+        return parse(request(fresh, false))
+    }
+
+    val observation = try {
+        parse(response)
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: IllegalStateException) {
+        null
+    }
+    return observation ?: parse(request(http, true))
+}
+
+private fun ModelError.Network.isCollectionDisconnect(): Boolean {
+    val causes = generateSequence(cause) { it.cause }.take(8).toList()
+    if (causes.any { it is InterruptedIOException || it is SSLException }) return false
+    return causes.any { error ->
+        error is EOFException || error is SocketException && error.message.orEmpty().let { message ->
+            message.contains("Connection reset", ignoreCase = true) || message.contains("ECONNRESET", ignoreCase = true)
+        }
     }
 }
 

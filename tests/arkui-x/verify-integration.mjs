@@ -732,6 +732,40 @@ await check('legacy task migration persists parameters, generated gestures, and 
   assert.equal(readTask(newStorage()).workflowJson, restored.workflowJson);
 });
 
+await check('refreshing released default workflows preserves task settings and customized graphs', () => {
+  const { WorkflowStorage } = module(workflowSources + 'utils/WorkflowStorage.ets', 'WorkflowStorage', {
+    WorkflowSwipeConfig, parseJsonCompat: JSON.parse, stringifyJsonCompat: JSON.stringify,
+    DataManagerStorage: class { sha256Text(value) { return createHash('sha256').update(value).digest('hex'); } }
+  });
+  const id = 'default_alipay_bill';
+  const current = JSON.parse(fs.readFileSync(bundledConfigs + id + '.json', 'utf8'));
+  const open = { package_name: 'com.eg.android.AlipayGphone', action: 'collection_open_app', type: 'gui_task', id: 1 };
+  const read = { id: 2, type: 'android_accessibility', action: 'collection_read_pages', page_limit: 3, direction: 'down' };
+  const save = { id: 3, type: 'android_accessibility', action: 'collection_preview' };
+  const goal = '请打开「我的 → 账单」。';
+  const stock29 = [{ ...open, task_description: goal }, read, save];
+  const stock30 = [open, { id: 4, type: 'gui_task', action: 'gui_operation', name: '进入采集页面',
+    on_error: 'stop', task_description: goal }, read, save];
+  const defaultTask = { id, sceneId: 0, icon: 'icon', iconColor: '#000', title: '默认名称', source: 'default',
+    enabled: true, configFileName: id + '.json', workflowJson: JSON.stringify(current),
+    lastRun: '尚未执行', lastStatus: '', lastMessage: '', isUserModified: false };
+  for (const steps of [stock29, stock30]) {
+    const old = { ...current, context: { retained: '用户参数' }, steps };
+    const state = { ...defaultTask, enabled: false, title: '我的任务', isUserModified: true,
+      lastRun: '上次', lastStatus: 'failed', lastMessage: '上次回执' };
+    const storedTask = { ...state, workflowJson: JSON.stringify(old) };
+    const merged = WorkflowStorage.mergeCodeDefinedDefaultTaskForTest(defaultTask, storedTask);
+    assert.deepEqual(JSON.parse(merged.workflowJson), { ...old, steps: current.steps });
+    assert.deepEqual({ ...merged, workflowJson: state.workflowJson }, state);
+
+    const custom = structuredClone(old);
+    custom.steps.find(step => step.id === 2).page_limit = 9;
+    const customized = { ...storedTask, workflowJson: JSON.stringify(custom) };
+    assert.equal(WorkflowStorage.mergeCodeDefinedDefaultTaskForTest(defaultTask, customized).workflowJson,
+      customized.workflowJson);
+  }
+});
+
 await check('the reading form makes the migrated Weibo board limit editable', () => {
   const graph = {steps:[{id: 3, type: 'android_accessibility', action: 'collection_read_pages', item_limit: 0}]};
   const catalog = JSON.parse(fs.readFileSync('android-capabilities/src/main/resources/workflows/node_forms.json', 'utf8'));

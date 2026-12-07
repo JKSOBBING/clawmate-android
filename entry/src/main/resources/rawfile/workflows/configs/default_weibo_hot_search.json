@@ -17,36 +17,50 @@
       "action": "gui_operation",
       "task_description": "打开微博后，先定位并点击首页底部的「发现」，再找到并点击「更多热搜」。如进入的是热搜预览或其他榜单，打开完整榜单并切换到「热搜」。只有看到实时热搜主榜的数字名次和标题时才结束。",
       "ready_text": "微博实时热搜主榜",
-      "check_arrival_before_action": false,
+      "on_error": "stop",
       "allow_text_input": false,
-      "on_error": "stop"
+      "check_arrival_before_action": false
     },
     {
       "id": 5,
       "type": "loop",
       "name": "读到榜单第 50 名",
       "max_times": 1,
-      "break_if": { "type": "natural_language", "text": "已读到微博实时热搜主榜上明确标为第 50 名的条目。" },
+      "break_if": {
+        "type": "natural_language",
+        "text": "已读到微博实时热搜主榜上明确标为第 50 名的条目。"
+      },
       "steps": [
         {
           "id": 3,
           "type": "android_accessibility",
           "action": "collection_read_pages",
-          "task_description": "逐页读取微博实时热搜主榜第 1 至 50 名，逐条抄录可见数字名次、标题和热度，跳过未编号的置顶条目及其他榜单。热度缺失时留空。当前页读完仍要继续翻页，只有看到第 50 名、下一榜单或明确的列表尾部时才标记结束。",
+          "task_description": "读取微博实时热搜主榜中带数字名次的标题和可见热度，排除置顶且没有数字名次的条目。热度缺失时留空。",
           "page_limit": 10,
           "direction": "down",
           "item_limit": 0,
-          "rank_max": 50,
           "collection_fields": {
-            "rank": { "type": "integer" },
-            "title": { "type": "string" },
-            "heat": { "type": "string" }
+            "rank": {
+              "type": "integer"
+            },
+            "title": {
+              "type": "string"
+            },
+            "heat": {
+              "type": "string"
+            }
           },
-          "on_error": "stop"
+          "on_error": "stop",
+          "rank_max": 50
         }
       ],
       "on_error": "stop"
     },
-    { "id": 4, "type": "android_accessibility", "action": "collection_preview", "on_error": "stop" }
+    {
+      "id": 4,
+      "type": "android_accessibility",
+      "action": "collection_preview",
+      "on_error": "stop"
+    }
   ]
 }

@@ -42,21 +42,23 @@ for (const file of files) {
   assert.equal(migrate(raw, weibo, xhs), raw);
 }
 
-const [eleOpen, eleNavigate, elePages, eleSave] = JSON.parse(readConfig('default_ele_order')).steps;
+const [eleOpen, eleNavigate, eleList, eleSave] = JSON.parse(readConfig('default_ele_order')).steps;
 assert.equal(eleOpen.task_description, undefined);
 assert.equal(eleNavigate.action, 'gui_operation');
-const [eleList, eleCards, eleAdvance] = elePages.steps;
-assert.equal(eleList.result_mode, 'inspect');
-assert.equal(eleCards.times, '${steps.' + eleList.id + '.output.lines}');
-const [eleDetail, eleRead, eleReturn] = eleCards.steps;
-assert.match(eleDetail.task_description, /\$\{steps\.2\.output\.items\}/);
-assert.equal(eleRead.condition.left, '${steps.' + eleDetail.id + '.status}');
-assert.equal(eleRead.then_steps[0].result_mode, 'append');
-assert.equal(eleReturn.action, 'gui_operation');
-assert.equal(eleAdvance.then_steps[0].operation_mode, 'swipe');
-assert.equal(elePages.break_if.left, '${steps.' + eleList.id + '.output.end}');
+assert.ok(eleNavigate.arrival.all.length > 0);
+assert.equal(eleList.action, 'collection_read_pages');
+assert.equal(eleList.page_limit, 5);
+assert.equal(eleList.direction, 'down');
+assert.match(eleList.task_description, /门店.*(?:套餐|商品).*价格/s);
 assert.equal(eleSave.action, 'collection_preview');
 assert.equal(eleSave.allow_empty, true);
+
+const [, nearOpenChat, nearFirstShot, nearFirstRead, nearPages] = JSON.parse(readConfig('default_weixin_chat')).steps;
+assert.equal(nearOpenChat.conversation_title, '${context.contact_name}');
+assert.equal(nearFirstShot.action, 'screenshot');
+assert.equal(nearFirstRead.inputs.time_context, 'capture_only');
+assert.equal(nearPages.times, 4);
+assert.equal(nearPages.steps[1].condition.left, nearPages.break_if.left);
 
 const [weiboOpen, weiboNavigate, weiboLoop, weiboSave] = JSON.parse(weibo).steps;
 const weiboStart = [weiboOpen, weiboNavigate, weiboLoop.steps[0]];

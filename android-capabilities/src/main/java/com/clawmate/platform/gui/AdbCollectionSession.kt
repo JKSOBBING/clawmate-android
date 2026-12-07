@@ -119,19 +119,21 @@ class AdbCollectionSession(
         }
         val ready = step.raw.text("ready_text")
         val allowTextInput = (step.raw["allow_text_input"] as? JsonPrimitive)?.booleanOrNull ?: true
-        val arrivalMarker = ready.takeIf { !allowTextInput || step.action == "gui_operation" }.orEmpty()
         val checkArrivalBeforeAction = (step.raw["check_arrival_before_action"] as? JsonPrimitive)?.booleanOrNull != false
-        val arrival = step.raw["arrival"] as? JsonObject
+        val arrivalRule = WorkflowArrivalRule.from(step.raw)
+        val arrivalMarker = ready.ifEmpty {
+            if (arrivalRule == null && contact.isEmpty()) defaultCollectionArrivalMarker(packageName, goal) else ""
+        }
         val search = step.raw["search_result"] as? JsonObject
         val clues = buildList {
             add(goal)
-            if (ready.isNotEmpty()) add("可见的到达标志：$ready")
-            if (arrival != null) add("按截图核对该节点的页面到达配置：${arrival.toString().take(1800)}")
+            if (arrivalMarker.isNotEmpty()) add("可见的到达标志：$arrivalMarker")
+            arrivalRule?.let { add(it.prompt) }
             if (search != null) add("按截图核对该节点的搜索结果配置：${search.toString().take(1800)}")
         }.joinToString("\n")
         val answer = navigate(clues, limit = step.maxSteps?.coerceAtMost(40)?.toInt() ?: 20, contact = contact,
-            arrival = ready.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker,
-            checkArrivalBeforeAction = checkArrivalBeforeAction)
+            arrival = arrivalMarker.ifEmpty { goal }, allowTextInput = allowTextInput, arrivalMarker = arrivalMarker,
+            checkArrivalBeforeAction = checkArrivalBeforeAction, arrivalRule = arrivalRule)
         var imageError = ""
         val paths = if (extract) try { withContext(Dispatchers.IO) { images.publish() } }
             catch (_: IOException) { imageError = "无法保存本次工作流截图"; emptyList() } else emptyList()
@@ -278,6 +280,7 @@ class AdbCollectionSession(
         allowTextInput: Boolean = true,
         arrivalMarker: String = "",
         checkArrivalBeforeAction: Boolean = true,
+        arrivalRule: WorkflowArrivalRule? = null,
     ): String {
         if (contact.isNotEmpty()) {
             chatTitle = contact
@@ -286,7 +289,7 @@ class AdbCollectionSession(
         }
         val answer = decider.navigate(activePort(), appName, goal, limit, contact,
             allowTextInput = allowTextInput, arrivalMarker = arrivalMarker,
-            checkArrivalBeforeAction = checkArrivalBeforeAction)
+            checkArrivalBeforeAction = checkArrivalBeforeAction, arrivalRule = arrivalRule)
         expectedPage = if (contact.isNotEmpty()) "标题精确为「$contact」的会话" else arrival
         chatTitle = contact
         collection.chatTarget.reached = contact
@@ -326,7 +329,7 @@ class AdbCollectionSession(
             put("height", view.height)
             put("image_path", path)
             put("image_b64", Base64.encodeToString(jpeg, Base64.NO_WRAP))
-            put("reused_screenshot", false)
+            put("reused_screenshot", screen.lastStandaloneScreenshotReused)
             put("source_screenshot", "adb_display")
             putResultImages(listOf(path))
             if (chatTitle.isNotEmpty() && directChatCapture) put("chat_frame_context", chatFrameContext(jpeg, chatLabels))
@@ -650,6 +653,29 @@ private fun kotlinx.serialization.json.JsonObjectBuilder.putResultImages(paths: 
     put("result_screenshot_path", paths.last())
     put("result_screenshot_paths", buildJsonArray { paths.forEach { add(JsonPrimitive(it)) } })
     put("result_extraction_screenshot_count", paths.size)
+}
+
+// Supply the missing markers for bundled routes already saved on a device.
+internal fun defaultCollectionArrivalMarker(packageName: String, goal: String): String {
+    val route = goal.filterNot(Char::isWhitespace).trimEnd('。', '！', '.', '!')
+    return when (packageName) {
+        "tv.danmaku.bili" -> when (route) {
+            "请打开「我的→历史记录」", "我的→历史记录", "进入个人中心，打开历史记录页面，查看浏览记录" ->
+                "顶部标题为「历史记录」，下方同一排有「全部」和「视频」分类，并显示历史记录或明确的空列表。个人中心的历史记录入口不算到达。"
+            else -> ""
+        }
+        "com.xingin.xhs" -> when (route) {
+            "请打开「我→浏览记录」", "我→浏览记录", "菜单→浏览记录", "打开小红书，进入个人中心，打开浏览记录页面，查看浏览记录" ->
+                "顶部页面标题为「浏览记录」，正文是已浏览的笔记或明确的无浏览记录提示。个人主页、菜单和公开搜索页不算到达。"
+            else -> ""
+        }
+        "ctrip.android.view" -> when (route) {
+            "请打开「我的→待付款→全部」", "我的→待付款→全部", "点击“我的”，进入待付款界面，切换到“全部”标签，查看当前界面的订单" ->
+                "当前是携程的订单列表，「全部」是已选中的订单分类，下面有订单或明确的无订单提示。个人中心入口、仍选中的待付款标签或支付页面不算到达。"
+            else -> ""
+        }
+        else -> ""
+    }
 }
 
 internal fun pageGesture(view: ScreenSnapshot, direction: String): WorkflowSwipe {

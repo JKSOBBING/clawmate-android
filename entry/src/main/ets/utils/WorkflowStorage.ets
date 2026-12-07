@@ -151,6 +151,30 @@ const DEFAULT_WORKFLOW_CONFIGS: DefaultWorkflowConfig[] = [
 
 const DEFAULT_WORKFLOW_JSON_CACHE: Record<string, string> = {};
 
+// Step graphs from the public Android beta.3 version codes 29 and 30, in that order.
+const PRE_REFRESH_ANDROID_STEPS: Record<string, string[]> = {
+  default_alipay_bill: [
+    '64e38224fb147fcc6b79c631783c3e64c6f444f0ff37d8004eea60b74842094e',
+    '96f39d5a59f7882b0176dd8c200711727b84be185931a8f66ee7357a81e5d60d'
+  ],
+  default_ele_order: [
+    '8501967ab2176d3c19320304f57ffaf941bbd5963e9d210346edd4e53172ca0f',
+    'b87366133a78cb29d4dac9f4a54e0041ea2d9b820471fa231470e97f4adf0d86'
+  ],
+  default_weibo_hot_search: [
+    'b1a8c6ad2f6086452868427eb037967b615b3b23ef4695abd3812ad61db4af5a',
+    '5e1c6dfe655fea3a638d9ee64bef8a14527b1f26ade64265c1a8fdc7f768429d'
+  ],
+  default_weixin_chat: [
+    'd9eeceb2a8b1d3bf924ff8c20aac1ffd48520d4f75c1b7bf1b755413637bb67f',
+    'ded29eb77aa1f43f07fd736c4a2087f4df07f56800df6de1e974dba9d231772a'
+  ],
+  default_weixin_today_chat: [
+    '99115200ea18db15ab382dfe9f6501afee859594b502733790a9cd97702a8bc5',
+    '3612b922bd814453daa02429cfe4fa601271caab69d544a009ed2987d8386bb4'
+  ]
+};
+
 interface DeletedDefaultTaskIndex {
   ids: string[];
 }
@@ -604,7 +628,8 @@ export class WorkflowStorage {
           try {
             const file = WorkflowStorage.readText(WorkflowStorage.configPath(filesDir, task.configFileName));
             if (file !== task.workflowJson) {
-              const upgraded = WorkflowStorage.migrateBundledWorkflow(task.id, file);
+              const upgraded = WorkflowStorage.migrateRefreshedDefaultWorkflow(task.id, file, defaultTask.workflowJson) ||
+                WorkflowStorage.migrateBundledWorkflow(task.id, file);
               const candidate = upgraded || file;
               const definition = WorkflowStorage.validateWorkflowJson(candidate, false);
               const factory = WorkflowStorage.validateWorkflowJson(defaultTask.workflowJson, false);
@@ -809,13 +834,15 @@ export class WorkflowStorage {
   private static mergeStoredStateIntoDefaultTask(defaultTask: WorkflowTask, storedTask: WorkflowTask): WorkflowTask {
     let sceneId = storedTask.sceneId >= 0 ? storedTask.sceneId : defaultTask.sceneId;
     let userModified = storedTask.isUserModified === true;
-    let migrated = WorkflowStorage.migrateBundledWorkflow(defaultTask.id, storedTask.workflowJson);
-    let workflowJson = migrated || (userModified ?
+    const refreshed = WorkflowStorage.migrateRefreshedDefaultWorkflow(defaultTask.id, storedTask.workflowJson,
+      defaultTask.workflowJson);
+    let migrated = refreshed ? '' : WorkflowStorage.migrateBundledWorkflow(defaultTask.id, storedTask.workflowJson);
+    let workflowJson = refreshed || migrated || (userModified ?
       WorkflowStorage.nonEmptyOrDefault(storedTask.workflowJson, defaultTask.workflowJson) :
       WorkflowStorage.defaultWithSavedSwipes(defaultTask.workflowJson, storedTask.workflowJson));
     // Older indexes and tasks recovered from config files may lack the modification flag.
     // Only recognized stock steps are eligible for replacement.
-    if (!userModified && !migrated &&
+    if (!userModified && !refreshed && !migrated &&
       storedTask.workflowJson && storedTask.workflowJson !== workflowJson) {
       try {
         WorkflowStorage.validateWorkflowJson(storedTask.workflowJson, false);
@@ -1342,6 +1369,39 @@ export class WorkflowStorage {
     } catch (error) { return ''; }
   }
 
+  private static sortedWorkflowJson(value: WorkflowJsonValue): string {
+    if (Array.isArray(value)) {
+      return '[' + value.map((entry: WorkflowJsonValue): string => WorkflowStorage.sortedWorkflowJson(entry)).join(',') + ']';
+    }
+    if (value === null || typeof value !== 'object') { return stringifyJsonCompat(value); }
+    const fields = value as WorkflowJsonMap;
+    return '{' + Object.keys(fields).sort().map((key: string): string =>
+      stringifyJsonCompat(key) + ':' + WorkflowStorage.sortedWorkflowJson(fields[key])).join(',') + '}';
+  }
+
+  private static migrateRefreshedDefaultWorkflow(taskId: string, raw: string, factoryRaw: string): string {
+    const fingerprints = PRE_REFRESH_ANDROID_STEPS[taskId];
+    if (!Array.isArray(fingerprints) || !raw || !factoryRaw) { return ''; }
+    try {
+      const storage = new DataManagerStorage();
+      const isPrevious = (steps: WorkflowStep[]): boolean =>
+        fingerprints.includes(storage.sha256Text(WorkflowStorage.sortedWorkflowJson(steps as Object)));
+      const stored = WorkflowStorage.validateWorkflowJson(raw, false);
+      if (!isPrevious(stored.steps)) {
+        const template = parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(stored.steps));
+        if (!isPrevious(template)) { return ''; }
+        // The generated marker alone does not prove the user left the coordinates unchanged.
+        const regenerated: WorkflowDefinition = { steps: template };
+        if (!WorkflowSwipeConfig.prepare(regenerated) ||
+          !WorkflowStorage.sameJsonValue(stored.steps as Object, regenerated.steps as Object)) { return ''; }
+      }
+      const factory = WorkflowStorage.validateWorkflowJson(factoryRaw, false);
+      if (isPrevious(parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(factory.steps)))) { return ''; }
+      stored.steps = factory.steps;
+      return stringifyJsonCompat(stored as Object, 2);
+    } catch (error) { return ''; }
+  }
+
   private static migrateBundledWorkflow(taskId: string, raw: string): string {
     if (taskId === 'default_bilibili_history' || taskId === 'default_ele_order' ||
       taskId === 'default_weixin_today_chat' || taskId === 'default_weixin_chat') {
@@ -1387,10 +1447,12 @@ export class WorkflowStorage {
   }
 
   private static normalizeCollectionGraph(taskId: string, raw: string): string {
+    const stock = DEFAULT_WORKFLOW_JSON_CACHE[taskId];
+    const refreshed = WorkflowStorage.migrateRefreshedDefaultWorkflow(taskId, raw, stock || '');
+    if (refreshed) { return refreshed; }
     const legacy = WorkflowStorage.migrateBundledWorkflow(taskId, raw) || raw;
     const weibo = DEFAULT_WORKFLOW_JSON_CACHE['default_weibo_hot_search'] || '';
     const xhs = DEFAULT_WORKFLOW_JSON_CACHE['default_xhs_public_notes'] || '';
-    const stock = DEFAULT_WORKFLOW_JSON_CACHE[taskId];
     const savedEle = taskId === 'default_ele_order' && stock ? WorkflowStorage.migrateEleOrderPages(legacy, stock) : '';
     const upgraded = migrateCollectionWorkflow(savedEle || legacy, weibo, xhs);
     if (!stock || taskId === 'default_xhs_public_notes' || !upgraded.includes('"gui_task"')) { return upgraded; }
@@ -1435,8 +1497,14 @@ export class WorkflowStorage {
         (read.direction && read.direction !== 'down') || save.action !== 'collection_preview') { return ''; }
       const steps = WorkflowStorage.validateWorkflowJson(stock, false).steps;
       const loop = steps.find((step: WorkflowStep): boolean => step.type === 'loop');
-      if (!loop) { return ''; }
-      loop.max_times = read.page_limit ?? loop.max_times;
+      const pagedRead = steps.find((step: WorkflowStep): boolean => step.action === 'collection_read_pages');
+      if (loop) {
+        loop.max_times = read.page_limit ?? loop.max_times;
+      } else if (pagedRead) {
+        pagedRead.page_limit = read.page_limit ?? pagedRead.page_limit;
+      } else {
+        return '';
+      }
       steps[0].name = open.name ?? steps[0].name;
       steps[0].on_error = open.on_error ?? steps[0].on_error;
       steps[steps.length - 1].name = save.name ?? steps[steps.length - 1].name;

@@ -29,15 +29,6 @@
       "conversation_title": "${context.contact_name}"
     },
     {
-      "id": 5,
-      "type": "gui_task",
-      "action": "gui_operation",
-      "operation_mode": "position",
-      "position_at": "last",
-      "name": "定位到会话末尾",
-      "on_error": "stop"
-    },
-    {
       "id": 3,
       "type": "loop",
       "max_times": 5,
@@ -59,7 +50,6 @@
           "id": 2,
           "type": "tool",
           "tool_name": "vlm_qa",
-          "on_error": "continue",
           "inputs": {
             "mode": "summary",
             "image": "${steps.1.output.image_b64}",
@@ -76,7 +66,8 @@
               }
             },
             "blocking": false
-          }
+          },
+          "on_error": "continue"
         },
         {
           "id": 3,
@@ -93,10 +84,10 @@
               "action": "gui_operation",
               "direction": "down",
               "operation_mode": "swipe",
-              "swipe_area": "content",
               "task_description": "向下拖动聊天记录，显示更早的消息。",
               "name": "",
-              "on_error": "stop"
+              "on_error": "stop",
+              "swipe_area": "content"
             },
             {
               "id": 2,
