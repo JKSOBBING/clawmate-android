@@ -151,29 +151,34 @@ const DEFAULT_WORKFLOW_CONFIGS: DefaultWorkflowConfig[] = [
 
 const DEFAULT_WORKFLOW_JSON_CACHE: Record<string, string> = {};
 
+interface PriorWorkflowSteps {
+  id: string;
+  fingerprints: string[];
+}
+
 // Step graphs from the public Android beta.3 version codes 29 and 30, in that order.
-const PRE_REFRESH_ANDROID_STEPS: Record<string, string[]> = {
-  default_alipay_bill: [
+const PRE_REFRESH_ANDROID_STEPS: PriorWorkflowSteps[] = [
+  { id: 'default_alipay_bill', fingerprints: [
     '64e38224fb147fcc6b79c631783c3e64c6f444f0ff37d8004eea60b74842094e',
     '96f39d5a59f7882b0176dd8c200711727b84be185931a8f66ee7357a81e5d60d'
-  ],
-  default_ele_order: [
+  ] },
+  { id: 'default_ele_order', fingerprints: [
     '8501967ab2176d3c19320304f57ffaf941bbd5963e9d210346edd4e53172ca0f',
     'b87366133a78cb29d4dac9f4a54e0041ea2d9b820471fa231470e97f4adf0d86'
-  ],
-  default_weibo_hot_search: [
+  ] },
+  { id: 'default_weibo_hot_search', fingerprints: [
     'b1a8c6ad2f6086452868427eb037967b615b3b23ef4695abd3812ad61db4af5a',
     '5e1c6dfe655fea3a638d9ee64bef8a14527b1f26ade64265c1a8fdc7f768429d'
-  ],
-  default_weixin_chat: [
+  ] },
+  { id: 'default_weixin_chat', fingerprints: [
     'd9eeceb2a8b1d3bf924ff8c20aac1ffd48520d4f75c1b7bf1b755413637bb67f',
     'ded29eb77aa1f43f07fd736c4a2087f4df07f56800df6de1e974dba9d231772a'
-  ],
-  default_weixin_today_chat: [
+  ] },
+  { id: 'default_weixin_today_chat', fingerprints: [
     '99115200ea18db15ab382dfe9f6501afee859594b502733790a9cd97702a8bc5',
     '3612b922bd814453daa02429cfe4fa601271caab69d544a009ed2987d8386bb4'
-  ]
-};
+  ] }
+];
 
 interface DeletedDefaultTaskIndex {
   ids: string[];
@@ -1380,12 +1385,12 @@ export class WorkflowStorage {
   }
 
   private static migrateRefreshedDefaultWorkflow(taskId: string, raw: string, factoryRaw: string): string {
-    const fingerprints = PRE_REFRESH_ANDROID_STEPS[taskId];
-    if (!Array.isArray(fingerprints) || !raw || !factoryRaw) { return ''; }
+    const previous = PRE_REFRESH_ANDROID_STEPS.find((entry: PriorWorkflowSteps): boolean => entry.id === taskId);
+    if (!previous || !raw || !factoryRaw) { return ''; }
     try {
       const storage = new DataManagerStorage();
       const isPrevious = (steps: WorkflowStep[]): boolean =>
-        fingerprints.includes(storage.sha256Text(WorkflowStorage.sortedWorkflowJson(steps as Object)));
+        previous.fingerprints.includes(storage.sha256Text(WorkflowStorage.sortedWorkflowJson(steps as Object)));
       const stored = WorkflowStorage.validateWorkflowJson(raw, false);
       if (!isPrevious(stored.steps)) {
         const template = parseJsonCompat<WorkflowStep[]>(WorkflowSwipeConfig.templateSteps(stored.steps));
