@@ -1,8 +1,8 @@
 {
   "packageName": "com.clawmate.experience",
-  "versionCode": 30,
+  "versionCode": 31,
   "versionName": "Clawmate-Android-beta.3",
-  "notes": "虚拟屏采用无边框画面和半透明悬浮控件。大屏显示图标和文字，小屏显示纯图标。隐藏后收回 ClawMate Logo，点击可恢复。",
-  "downloadUrl": "https://github.com/JKSOBBING/clawmate-android/releases/download/Clawmate-Android-beta.3-v30/Clawmate-Android-beta.3-v30.apk",
-  "size": 257019039
+  "notes": "修复微信搜索和会话采集，以及取帧和到达校验。Decider 核验遇到断连时会换新连接重试一次。安装包包含内置节点库，并更新微信、支付宝、饿了么／淘宝闪购和微博的默认采集流程。",
+  "downloadUrl": "https://github.com/JKSOBBING/clawmate-android/releases/download/Clawmate-Android-beta.3/Clawmate-Android-beta.3-v31.apk",
+  "size": 257035423
 }
