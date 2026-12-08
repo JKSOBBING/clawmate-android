@@ -79,13 +79,13 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexChatTargetPicker.ets",
-      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983",
-      "gitBlob": "a5567fa83aca0c1f085ddbcaccee22a7c08a005d"
+      "ref": "d7de9c47dacbf534df446c3677f48ecd8fdb1b20",
+      "gitBlob": "0997fabded2822e95712ff2943e6dae2432e6ab2"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexChatTypes.ets",
-      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983",
-      "gitBlob": "8f13bc674ae1a35c58b03b8bc9908d1403172b6e"
+      "ref": "d7de9c47dacbf534df446c3677f48ecd8fdb1b20",
+      "gitBlob": "9779f53f144534460245db614f33d9453cffdc15"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexChatViews.ets",
@@ -99,8 +99,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexConnectionViews.ets",
-      "ref": "4e86f6250c7739d0ea922e2379eeedad2d35d450",
-      "gitBlob": "08f1c91f19f0d0376fe33d3dca57b2a0975c042d"
+      "ref": "d7de9c47dacbf534df446c3677f48ecd8fdb1b20",
+      "gitBlob": "60ff3f9099e460f1393cdbcb01d8450043ef2dd8"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexCredentialStore.ets",
@@ -119,8 +119,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexPage.ets",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
-      "gitBlob": "b1c71519f2f9f0f0e21febb41ed7a801ceabd83f"
+      "ref": "d7de9c47dacbf534df446c3677f48ecd8fdb1b20",
+      "gitBlob": "aa5d90b53f6109958c7dfdea0e48c58ebffc6b9b"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexPairingInput.ets",
@@ -134,13 +134,13 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexDelegationDialog.ets",
-      "gitBlob": "c925e2478b4b913ff13b1520ad8ae9036743a975",
-      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983"
+      "gitBlob": "a95323ef8ccda031bcf7bee86261db498b87cb1e",
+      "ref": "d7de9c47dacbf534df446c3677f48ecd8fdb1b20"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexSelectionDialog.ets",
-      "ref": "bff6263ae4a2a142a7749870acaf0fb2740eb983",
-      "gitBlob": "24ea1fca79e1c16c360773d13aad63069d158602"
+      "ref": "d7de9c47dacbf534df446c3677f48ecd8fdb1b20",
+      "gitBlob": "c249816880acef7219f8782e68ce334a5901d7fa"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexTypes.ets",

@@ -1,6 +1,8 @@
 package com.clawmate.platform.codex
 
 import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
@@ -63,6 +65,9 @@ class CodexBackend(
     private var active: ActiveRun? = null
 
     @Volatile
+    private var pendingStopId: String = ""
+
+    @Volatile
     private var info: CodexEnvelope? = null
 
     override fun capabilities() = ChatBackendCapabilities(
@@ -74,21 +79,34 @@ class CodexBackend(
         requiresApproval = true,
     )
 
-    override suspend fun run(request: ChatRequest, handlers: ChatHandlers): ChatRunResult {
+    override suspend fun run(request: ChatRequest, handlers: ChatHandlers): ChatRunResult =
+        runRequest(request, handlers)
+
+    suspend fun startReserved(run: RunRecord, handlers: ChatHandlers) {
+        check(run.durable && run.status == "reserved" && !run.creatingTask && !run.submitted)
+        runRequest(ChatRequest(run.sessionId, run.taskText), handlers, run)
+    }
+
+    private suspend fun runRequest(
+        request: ChatRequest,
+        handlers: ChatHandlers,
+        reserved: RunRecord? = null,
+    ): ChatRunResult {
         check(active == null) { "本聊天已有 Codex 委托，请等待或停止后再试" }
         val previous = if (request.continueRunId.isNotEmpty()) loadRun(request.continueRunId, request.sessionId) else null
-        val saved = resolveConnection(previous)
-        val target = previous?.let { Target(it.connectionId, it.workspaceId, it.model, it.effort) }
+        val saved = if (reserved == null) resolveConnection(previous) else null
+        val target = (reserved ?: previous)?.let { Target(it.connectionId, it.workspaceId, it.model, it.effort) }
             ?: run {
                 val picker = selector ?: throw ChatBackendUnavailableException("请先在 Codex 页选择电脑和工作目录")
-                picker.select(saved, request.text, request.imagePaths.size)
+                picker.select(checkNotNull(saved), request.text, request.imagePaths.size)
                     ?: throw CodexValidationException("用户取消委托")
             }
 
-        val current = ActiveRun(newRunId())
+        val current = ActiveRun(reserved?.id ?: newRunId())
         active = current
+        if (pendingStopId == current.id) current.stopRequested = true
         handlers.onRunCreated(current.id)
-        val run = RunRecord(
+        val run = reserved ?: RunRecord(
             id = current.id,
             sessionId = request.sessionId,
             connectionId = target.connectionId,
@@ -98,7 +116,7 @@ class CodexBackend(
             createdAt = now(),
         )
         try {
-            connect(target.connectionId)
+            connect(target.connectionId, previous?.connectionIdentity ?: run.connectionIdentity)
             // An empty workspace means "the caller could not ask"; resolve it from /v1/info.
             if (run.workspaceId.isEmpty()) {
                 val resolved = defaultWorkspace?.invoke(info ?: CodexEnvelope())
@@ -130,6 +148,7 @@ class CodexBackend(
             run.model = model.model.ifEmpty { model.id }
             run.effort = if (target.model.isEmpty()) model.defaultReasoningEffort else target.effort
             transport.setArtifactChunkBytes(info?.artifactChunkBytes ?: 0L)
+            val initialTurn = turnBody(run.requestId, request.text, emptyList(), run.model, run.effort)
 
             val taskId = if (previous != null) {
                 run.taskId = previous.taskId
@@ -144,16 +163,32 @@ class CodexBackend(
                 current.task = task
                 task.id
             } else {
+                if (run.durable) {
+                    coroutineContext.ensureActive()
+                    stopBeforeSubmission(run, current)
+                    run.creatingTask = true
+                    run.status = "starting"
+                    saveRun(run)
+                }
                 val created = transport.postTyped(
                     "/v1/tasks",
                     CodexCreateBody(workspaceId = run.workspaceId, model = run.model, effort = run.effort),
                 )
+                if (run.durable && created.task?.workspaceId != run.workspaceId) {
+                    throw CodexValidationException("电脑返回的新会话未能核实工作目录")
+                }
                 created.task?.id ?: throw CodexValidationException("电脑未返回有效的新会话")
             }
             if (!CodexTypes.isValidTaskId(taskId)) throw CodexValidationException("电脑返回的会话编号无效")
             run.taskId = taskId
+            if (run.durable) {
+                saveRun(run)
+                stopBeforeSubmission(run, current)
+            }
 
             val attachments = uploadImages(run, request.imagePaths)
+            val turnBody = if (attachments.isEmpty()) initialTurn
+                else turnBody(run.requestId, request.text, attachments, run.model, run.effort)
             coroutineContext.ensureActive()
             // Record intent before the POST so a lost answer is reconciled by reading.
             run.submitted = true
@@ -161,22 +196,14 @@ class CodexBackend(
             current.submitted = true
             handlers.onStatus("starting", "任务正在下发，若断线将同步原任务")
             val turn = try {
-                transport.postTyped(
-                    "/v1/tasks/$taskId/turns",
-                    CodexTurnBody(
-                        requestId = run.requestId,
-                        text = request.text + DELIVERY_INSTRUCTIONS,
-                        attachments = attachments,
-                        model = run.model,
-                        effort = run.effort,
-                    ),
-                )
+                transport.postTyped("/v1/tasks/$taskId/turns", turnBody)
             } catch (e: CodexTransportException) {
                 // Only a read may recover from a lost turn response.
                 transport.get("/v1/tasks/$taskId", timeoutMs = POLL_TIMEOUT_MS)
             }
             accept(turn, run, current, handlers)
             val finished = follow(run, current, handlers)
+            if (run.durable) return settleDurable(finished, run, current, handlers)
             val result = resultOf(finished, run.turnId, current, handlers)
             run.answer = result.answer
             run.error = result.error
@@ -184,26 +211,41 @@ class CodexBackend(
             run.files = result.files
             saveRun(run)
             return result
-        } catch (e: ChatBackendUnavailableException) {
+        } catch (e: CancellationException) {
             throw e
-        } catch (e: CodexValidationException) {
-            throw CodexRunException(e.message ?: "Codex 委托失败", current.submitted, current.id)
-        } catch (e: CodexTransportException) {
-            // Submitted but unconfirmed means the remote may still be working.
-            throw CodexRunException(e.message ?: "Codex 委托失败", current.submitted, current.id)
+        } catch (e: Exception) {
+            if (run.durable) recordProblem(run, e)
+            when (e) {
+                is ChatBackendUnavailableException -> throw e
+                is CodexValidationException, is CodexTransportException ->
+                    throw CodexRunException(e.message ?: "Codex 委托失败", current.submitted, current.id)
+                else -> throw e
+            }
         } finally {
             active = null
         }
     }
 
+    private fun stopBeforeSubmission(run: RunRecord, current: ActiveRun) {
+        if (!current.stopRequested) return
+        run.status = "cancelled"
+        run.error = "任务尚未下发"
+        saveRun(run)
+        throw CodexValidationException(run.error)
+    }
+
     override fun cancel(runId: String) {
+        if (runId.isNotEmpty()) pendingStopId = runId
         active?.let { run -> if (runId.isEmpty() || run.id == runId) run.stopRequested = true }
         transport.cancelTaskUpdates()
     }
 
-    private suspend fun connect(connectionId: String) {
+    private suspend fun connect(connectionId: String, expectedIdentity: String = "") {
         val connection = credentials.load(connectionId)
             ?: throw CodexValidationException("原电脑连接已删除，请先在 Codex 页重新配对")
+        if (expectedIdentity.isNotEmpty() && connectionIdentity(connection) != expectedIdentity) {
+            throw CodexValidationException("原配对已变更，请到原电脑查看此任务")
+        }
         transport.configure(connection)
         val envelope = transport.get("/v1/info", timeoutMs = SHORT_TIMEOUT_MS)
         if (envelope.ready != true || envelope.permissionSettingsSupported != true ||
@@ -212,6 +254,7 @@ class CodexBackend(
             throw ChatBackendUnavailableException("请更新并启动 PC Codex 连接器，需支持权限设置和文件回传")
         }
         info = envelope
+        transport.setArtifactChunkBytes(envelope.artifactChunkBytes ?: 0L)
     }
 
     private suspend fun uploadImages(run: RunRecord, paths: List<String>): List<String> {
@@ -244,8 +287,14 @@ class CodexBackend(
         val deadline = now() + followTimeoutMs
         while (true) {
             coroutineContext.ensureActive()
-            val task = current.task ?: throw CodexValidationException("未收到任务状态")
+            var task = current.task ?: throw CodexValidationException("未收到任务状态")
             if (current.stopRequested && !current.stopSent) {
+                if (run.durable) {
+                    task = accept(
+                        transport.get("/v1/tasks/${run.taskId}", timeoutMs = POLL_TIMEOUT_MS), run, current, handlers,
+                    )
+                    if (!CodexTypes.taskIsBusy(task.status) || run.turnId.isEmpty()) return task
+                }
                 current.stopSent = true
                 handlers.onStatus("stopping", "正在停止任务，等待电脑端确认")
                 val envelope = try {
@@ -256,7 +305,7 @@ class CodexBackend(
                 accept(envelope, run, current, handlers)
                 continue
             }
-            if (!CodexTypes.taskIsBusy(task.status)) {
+            if (!CodexTypes.taskIsBusy(task.status) || run.durable && task.status == "waitingApproval") {
                 handlers.onStatus(task.status, task.error)
                 return task
             }
@@ -293,6 +342,63 @@ class CodexBackend(
         }
     }
 
+    /** Refresh one pinned turn. A plain refresh only sends GETs, including file downloads. */
+    suspend fun refreshReserved(
+        run: RunRecord,
+        handlers: ChatHandlers,
+        approval: CodexApprovalBody? = null,
+        interrupt: Boolean = false,
+    ) {
+        check(run.durable && run.submitted && CodexTypes.isValidTaskId(run.taskId))
+        val current = ActiveRun(run.id)
+        current.submitted = true
+        active = current
+        if (pendingStopId == current.id) current.stopRequested = true
+        try {
+            connect(run.connectionId, run.connectionIdentity)
+            var task = accept(transport.get("/v1/tasks/${run.taskId}", timeoutMs = POLL_TIMEOUT_MS), run, current, handlers)
+            val shouldInterrupt = interrupt || current.stopRequested
+            if (approval != null || shouldInterrupt) {
+                require(task.turnId.isNotEmpty() && task.turnId == run.turnId && CodexTypes.taskIsBusy(task.status)) {
+                    "原任务当前没有可操作的执行轮次"
+                }
+                if (shouldInterrupt) {
+                    current.stopSent = true
+                    task = accept(
+                        transport.post("/v1/tasks/${task.id}/interrupt", emptyPatch(), timeoutMs = SHORT_TIMEOUT_MS),
+                        run, current, handlers,
+                    )
+                } else if (approval != null) {
+                    validateApproval(task, approval)
+                    accept(transport.postTyped("/v1/tasks/${task.id}/approvals", approval), run, current, handlers)
+                    task = follow(run, current, handlers)
+                }
+            }
+            settleDurable(task, run, current, handlers)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            recordProblem(run, error)
+        } finally {
+            active = null
+        }
+    }
+
+    private fun validateApproval(task: CodexTask, action: CodexApprovalBody) {
+        val approval = task.approvals.firstOrNull { it.id == action.id }
+            ?: throw CodexValidationException("该申请已经关闭，请查看同步结果")
+        val valid = when (action.decision) {
+            "accept" -> approval.kind != "question" && approval.canAccept && action.answers.isEmpty()
+            "decline" -> approval.kind != "question" && action.answers.isEmpty()
+            "answer" -> approval.kind == "question" &&
+                action.answers.size == approval.questions.size &&
+                action.answers.map { it.id }.toSet() == approval.questions.map { it.id }.toSet() &&
+                action.answers.all { it.text.isNotBlank() && it.text.length <= 4000 }
+            else -> false
+        }
+        if (!valid) throw CodexValidationException("本次审批或回答无效")
+    }
+
     private fun accept(
         envelope: CodexEnvelope,
         run: RunRecord,
@@ -307,7 +413,9 @@ class CodexBackend(
         val merged = CodexTypes.mergeTask(current.task, envelope)
             ?: throw CodexValidationException("未收到任务状态")
         if (merged.id != run.taskId || merged.workspaceId != run.workspaceId ||
-            merged.lastRequestId != run.requestId || merged.status == "unknown"
+            merged.lastRequestId != run.requestId || merged.status == "unknown" ||
+            (run.durable && (merged.lastRequestConfirmed == false ||
+                (run.turnId.isNotEmpty() && merged.turnId != run.turnId) || merged.revision < run.revision))
         ) {
             throw CodexValidationException("远端执行状态尚未确认或会话已变化，请手动同步，勿重复下发")
         }
@@ -316,11 +424,79 @@ class CodexBackend(
         if (existing != null && merged.revision < existing.revision) return existing
         current.task = merged
         if (merged.turnId.isNotEmpty()) run.turnId = merged.turnId
-        run.status = merged.status
+        if (run.durable) recordSnapshot(merged, run) else run.status = merged.status
         if (merged.status == "waitingApproval") {
             handlers.onStatus("waitingApproval", "有操作等待你的确认，请查看对话中的申请")
         }
         return merged
+    }
+
+    private fun recordSnapshot(task: CodexTask, run: RunRecord) {
+        val offered = task.artifacts.filter { run.turnId.isNotEmpty() && it.turnId == run.turnId }
+        CodexTypes.validateTurnArtifacts(offered)
+        val local = run.files.filter { it.localPath.isNotEmpty() }.associateBy { it.id }
+        val currentItems = task.items.filter { item ->
+            run.turnId.isNotEmpty() && item.kind == "assistant" && (item.turnId ?: item.id.substringBefore(':')) == run.turnId
+        }
+        run.revision = task.revision
+        run.approvals = if (run.turnId.isNotEmpty() && CodexTypes.taskIsBusy(task.status)) task.approvals else emptyList()
+        val answer = currentItems.joinToString("\n\n") { it.text }
+        if (answer.isNotBlank()) run.answer = answer
+        val subject = currentItems.asReversed().firstNotNullOfOrNull { item ->
+            val line = item.text.trimStart().lineSequence().first().trimEnd()
+            val value = line.removePrefix("今日选题：").trim()
+            value.takeIf { line.startsWith("今日选题：") && it.length in 1..80 && it.none { c -> c in "{}`" } }
+        }
+        if (subject != null) run.dailySubject = subject
+        run.files = offered.map { artifact ->
+            val existing = local[artifact.id]?.takeIf { it.sha256 == artifact.sha256 && File(it.localPath).isFile }
+            existing ?: artifact.asChatArtifact()
+        } + local.values.filter { saved -> offered.none { it.id == saved.id } && File(saved.localPath).isFile }
+        run.status = if (task.status == "interrupted") "cancelled" else task.status
+        run.error = task.error
+        saveRun(run)
+    }
+
+    private suspend fun settleDurable(task: CodexTask, run: RunRecord, current: ActiveRun, handlers: ChatHandlers): ChatRunResult {
+        if (!CodexTypes.taskIsBusy(task.status)) {
+            val offered = task.artifacts.filter { run.turnId.isNotEmpty() && it.turnId == run.turnId }
+            val failures = mutableListOf(task.error, task.artifactWarning)
+            for (artifact in offered) {
+                coroutineContext.ensureActive()
+                try {
+                    run.status = "receiving"
+                    saveRun(run)
+                    val path = artifacts.receive(task.id, artifact, transport)
+                    val saved = artifact.asChatArtifact(path)
+                    run.files = run.files.map { if (it.id == saved.id) saved else it }
+                    saveRun(run)
+                    handlers.onArtifact(saved)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    failures += "${artifact.name}：${error.message ?: "接收失败"}"
+                }
+            }
+            run.error = failures.filter { it.isNotEmpty() }.joinToString("\n")
+            run.status = if (task.status == "interrupted") "cancelled" else task.status
+            saveRun(run)
+        }
+        return ChatRunResult(run.status == "completed" && run.error.isEmpty(), run.status, current.id, run.answer, run.files, run.error)
+    }
+
+    private fun CodexArtifact.asChatArtifact(path: String = "") =
+        ChatArtifact(id, name, mimeType, size, path, sha256, turnId, createdAt)
+
+    private fun recordProblem(run: RunRecord, error: Exception) {
+        if (run.status == "cancelled") return
+        run.status = when {
+            run.creatingTask && run.taskId.isEmpty() -> "submissionUnknown"
+            run.submitted && run.status !in setOf("completed", "failed") -> "disconnected"
+            run.submitted -> run.status
+            else -> "failed"
+        }
+        run.error = error.message ?: "Codex 委托连接中断"
+        saveRun(run)
     }
 
     private suspend fun resultOf(
@@ -380,7 +556,7 @@ class CodexBackend(
         )
     }
 
-    private fun resolveConnection(previous: RunRecord?): CodexSavedConnection =
+    private fun resolveConnection(previous: RunRecord? = null): CodexSavedConnection =
         if (previous != null) {
             credentials.list().firstOrNull { it.id == previous.connectionId }
                 ?: throw CodexValidationException("原电脑连接已删除或身份已变更，请先在 Codex 页重新配对")
@@ -442,6 +618,12 @@ class CodexBackend(
         var error: String = "",
         var updatedAt: Long = 0,
         var files: List<ChatArtifact> = emptyList(),
+        val durable: Boolean = false,
+        val connectionIdentity: String = "",
+        var creatingTask: Boolean = false,
+        var revision: Long = 0,
+        var approvals: List<CodexApproval> = emptyList(),
+        var dailySubject: String = "",
     )
 
     /** Storage for delegation records, implemented in the app layer. */
@@ -451,6 +633,26 @@ class CodexBackend(
     }
 
     companion object {
+        /** Digest of the paired credentials. A re-pair at the same origin cannot retarget a receipt. */
+        fun connectionIdentity(connection: CodexConnection): String = MessageDigest.getInstance("SHA-256")
+            .digest("${connection.origin}\u0000${connection.caCertificate}\u0000${connection.token}".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+        internal const val MAX_TURN_TEXT = 20_000
+        internal const val MAX_TURN_BYTES = 64_000
+        private val turnEncoder = Json { encodeDefaults = true }
+
+        fun turnBody(requestId: String, text: String, attachments: List<String>, model: String, effort: String): CodexTurnBody {
+            if (text.length > MAX_TURN_TEXT) throw CodexValidationException("委托内容超过 20,000 字符，请缩短后再发送")
+            val body = CodexTurnBody(requestId, text, attachments, model, effort)
+            fun size(value: CodexTurnBody): Int = turnEncoder.encodeToString(CodexTurnBody.serializer(), value)
+                .toByteArray(Charsets.UTF_8).size
+            if (size(body) > MAX_TURN_BYTES) throw CodexValidationException("委托请求超过 64,000 字节，请减少附带的内容")
+            if (text.length + DELIVERY_INSTRUCTIONS.length > MAX_TURN_TEXT) return body
+            val guided = body.copy(text = text + DELIVERY_INSTRUCTIONS)
+            return if (size(guided) > MAX_TURN_BYTES) body else guided
+        }
+
         const val TOOL_NAME: String = "run_codex_task"
         const val MAX_IMAGES: Int = 6
         const val MAX_FOLLOW_FAILURES: Int = 3

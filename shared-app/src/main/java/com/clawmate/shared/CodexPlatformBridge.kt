@@ -7,6 +7,8 @@ import com.clawmate.platform.codex.ChatBackendUnavailableException
 import com.clawmate.platform.codex.ChatHandlers
 import com.clawmate.platform.codex.ChatRequest
 import com.clawmate.platform.codex.ChatRunResult
+import com.clawmate.platform.codex.CodexApproval
+import com.clawmate.platform.codex.CodexApprovalBody
 import com.clawmate.platform.codex.CodexArtifactStore
 import com.clawmate.platform.codex.CodexAuthException
 import com.clawmate.platform.codex.CodexBackend
@@ -19,9 +21,11 @@ import com.clawmate.platform.codex.CodexTransport
 import com.clawmate.platform.codex.CodexTypes
 import com.clawmate.platform.codex.EncryptedCodexSecretStorage
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -335,6 +339,208 @@ class CodexPlatformBridge(private val context: Context) {
         return true
     }
 
+    /** Reserve the receipt before the caller adds its id to the originating chat or card. */
+    fun codexDelegationReserve(raw: String): String {
+        var failure = ""
+        val id = try {
+            require(raw.length <= 400_000) { "委托请求过长，请减少附带的内容" }
+            val request = json.parseToJsonElement(raw).jsonObject
+            val task = request.text("task")
+            val sessionId = request.text("sessionId")
+            val connectionId = request.text("connectionId")
+            val workspaceId = request.text("workspaceId")
+            require(task.isNotBlank() && sessionId.isNotBlank() && sessionId.length <= 256) {
+                "委托任务或本地会话无效"
+            }
+            require(workspaceId.isNotBlank() && workspaceId.length <= 2048 && connectionId.isNotBlank()) {
+                "请先选择电脑和工作目录"
+            }
+            val connection = credentials.load(connectionId) ?: error("原电脑连接已移除，请重新配对")
+            val expectedOrigin = request.text("expectedOrigin")
+            require(expectedOrigin.isEmpty() || expectedOrigin == connection.origin) { "Codex 电脑已变化，本机记录未发送" }
+            val runId = java.util.UUID.randomUUID().toString()
+            val requestId = java.util.UUID.randomUUID().toString()
+            val model = request.text("model")
+            val effort = request.text("effort")
+            CodexBackend.turnBody(requestId, task, emptyList(), model, effort)
+            val saved = credentials.list().firstOrNull { it.id == connectionId }
+            val now = System.currentTimeMillis()
+            runStore.save(CodexBackend.RunRecord(
+                id = runId,
+                sessionId = sessionId,
+                connectionId = connectionId,
+                workspaceId = workspaceId,
+                requestId = requestId,
+                taskText = task,
+                createdAt = now,
+                updatedAt = now,
+                computerName = saved?.name.orEmpty(),
+                model = model,
+                effort = effort,
+                status = "reserved",
+                durable = true,
+                connectionIdentity = CodexBackend.connectionIdentity(connection),
+            ))
+            runId
+        } catch (error: Exception) {
+            failure = error.message ?: "无法保存 Codex 委托回执"
+            ""
+        }
+        return buildJsonObject { put("id", id); put("failure", failure) }.toString()
+    }
+
+    fun codexDelegationRead(id: String, sessionId: String): String {
+        val (run, busy) = synchronized(delegationJobs) {
+            val record = ownedDelegation(id, sessionId) ?: return ""
+            record to delegationJobs.containsKey(id)
+        }
+        val status = when {
+            busy -> run.status
+            run.creatingTask && run.taskId.isEmpty() && run.status != "cancelled" -> "submissionUnknown"
+            run.status == "starting" && run.submitted -> "disconnected"
+            run.status == "starting" && run.taskId.isNotEmpty() -> "failed"
+            else -> run.status
+        }
+        val error = run.error.ifEmpty {
+            when (status) {
+                "submissionUnknown" -> "未能确认电脑端是否已创建会话，请先到原电脑核对"
+                "disconnected" -> "委托状态未确认，可以同步原任务"
+                "failed" -> "手机端在下发任务前中断"
+                else -> ""
+            }
+        }
+        val files = run.files.map { file ->
+            if (file.localPath.isNotEmpty() && !File(file.localPath).isFile) file.copy(localPath = "") else file
+        }
+        return buildJsonObject {
+            put("id", run.id)
+            put("sessionId", run.sessionId)
+            put("connectionId", run.connectionId)
+            put("workspaceId", run.workspaceId)
+            put("workspaceName", run.workspaceName)
+            put("computerName", run.computerName)
+            put("taskId", run.taskId)
+            put("requestId", run.requestId)
+            put("turnId", run.turnId)
+            put("model", run.model)
+            put("effort", run.effort)
+            put("createdAt", run.createdAt)
+            put("updatedAt", run.updatedAt)
+            put("status", status)
+            put("busy", busy)
+            put("submitted", run.submitted)
+            put("answer", run.answer)
+            put("error", error)
+            put("dailySubject", run.dailySubject)
+            put("approvals", json.encodeToJsonElement(ListSerializer(CodexApproval.serializer()), run.approvals))
+            put("files", json.encodeToJsonElement(ListSerializer(ChatArtifact.serializer()), files))
+            put("receivedIds", buildJsonArray { files.filter { it.localPath.isNotEmpty() }.forEach { add(JsonPrimitive(it.id)) } })
+        }.toString()
+    }
+
+    fun codexDelegationStart(id: String, sessionId: String): Boolean = synchronized(delegationJobs) {
+        val run = ownedDelegation(id, sessionId) ?: return false
+        if (run.status != "reserved" || run.creatingTask || run.submitted) return false
+        launchDelegation(run, followsTurn = true) { backend -> backend.startReserved(run, delegationHandlers) }
+    }
+
+    fun codexDelegationSync(id: String, sessionId: String): Boolean = synchronized(delegationJobs) {
+        val run = ownedDelegation(id, sessionId) ?: return false
+        if (!run.submitted || !CodexTypes.isValidTaskId(run.taskId)) return false
+        launchDelegation(run) { backend -> backend.refreshReserved(run, delegationHandlers) }
+    }
+
+    fun codexDelegationAnswer(id: String, sessionId: String, raw: String): Boolean = synchronized(delegationJobs) {
+        val run = ownedDelegation(id, sessionId) ?: return false
+        if (!run.submitted || !CodexTypes.isValidTaskId(run.taskId) || run.turnId.isEmpty() || raw.length > 80_000) return false
+        val action = runCatching { json.decodeFromString(CodexApprovalBody.serializer(), raw) }.getOrNull() ?: return false
+        if (run.approvals.none { it.id == action.id } || action.decision !in setOf("accept", "decline", "answer")) return false
+        launchDelegation(run, followsTurn = true) { backend -> backend.refreshReserved(run, delegationHandlers, approval = action) }
+    }
+
+    fun codexDelegationCancel(id: String, sessionId: String): Boolean = synchronized(delegationJobs) {
+        val run = ownedDelegation(id, sessionId) ?: return false
+        delegationJobs[id]?.let { operation ->
+            if (!operation.followsTurn) return false
+            operation.backend.cancel(id)
+            return true
+        }
+        if (run.status == "reserved" && !run.creatingTask && !run.submitted) {
+            run.status = "cancelled"
+            run.error = "任务尚未下发"
+            run.updatedAt = System.currentTimeMillis()
+            return runCatching { runStore.save(run); true }.getOrDefault(false)
+        }
+        if (!run.submitted || !CodexTypes.isValidTaskId(run.taskId)) return false
+        launchDelegation(run) { backend -> backend.refreshReserved(run, delegationHandlers, interrupt = true) }
+    }
+
+    /** Remove a local receipt and this run's own managed files after the user deletes the card. */
+    fun codexDelegationForget(id: String, sessionId: String): Boolean = synchronized(delegationJobs) {
+        if (delegationJobs.containsKey(id)) return false
+        val run = ownedDelegation(id, sessionId) ?: return false
+        runCatching {
+            val root = CodexArtifactStore.rootForOrigin(context.filesDir, artifactScope(run))
+            val parent = File(context.filesDir, "codex/sessions").canonicalFile
+            require(root.canonicalFile == File(parent, root.name)) { "本地文件路径无效" }
+            if (root.exists()) Files.walk(root.toPath()).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { path -> Files.deleteIfExists(path) }
+            }
+            synchronized(runStoreLock) {
+                val file = receiptFile(id)
+                file.delete()
+                !file.baseFile.exists()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun ownedDelegation(id: String, sessionId: String): CodexBackend.RunRecord? {
+        if (!CodexTypes.isValidRunId(id) || sessionId.isEmpty()) return null
+        return runStore.load(id)?.takeIf { it.id == id && it.durable && it.sessionId == sessionId }
+    }
+
+    private fun artifactScope(run: CodexBackend.RunRecord): String = "${run.connectionIdentity}#${run.id}"
+
+    private fun launchDelegation(
+        run: CodexBackend.RunRecord,
+        followsTurn: Boolean = false,
+        action: suspend (CodexBackend) -> Unit,
+    ): Boolean {
+        if (delegationJobs.containsKey(run.id)) return false
+        val transport = CodexTransport(clientFactory = { ca -> CodexTransport.defaultClient(ca) })
+        val backend = CodexBackend(transport, credentials, CodexArtifactStore.forOrigin(context.filesDir, artifactScope(run)))
+            .apply { runStore = this@CodexPlatformBridge.runStore }
+        val operation = DelegationOperation(backend, followsTurn)
+        delegationJobs[run.id] = operation
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                action(backend)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // The backend saved the last confirmed state and the transport error in the receipt.
+            }
+        }
+        job.invokeOnCompletion {
+            transport.close()
+            synchronized(delegationJobs) { delegationJobs.remove(run.id, operation) }
+        }
+        return job.start()
+    }
+
+    private val delegationHandlers = object : ChatHandlers {
+        override fun onDelta(text: String) = Unit
+        override fun onTrace(line: String) = Unit
+    }
+
+    private class DelegationOperation(val backend: CodexBackend, val followsTurn: Boolean)
+
+    private companion object {
+        // Two Activity instances may overlap during recreation. The run belongs to the app.
+        val delegationJobs = mutableMapOf<String, DelegationOperation>()
+        val runStoreLock = Any()
+    }
+
     private class CodexRunState(running: Boolean) {
         @Volatile var result: String? = null
         init { if (!running) result = "" }
@@ -388,19 +594,19 @@ class CodexPlatformBridge(private val context: Context) {
         }
     }
 
-    /** Persistence for chat delegations, keyed by run id. */
-    private val runStore = object : CodexBackend.CodexRunStore {
-        private val directory = File(context.filesDir, "codex/chat-tools").apply { mkdirs() }
+    private val runDirectory = File(context.filesDir, "codex/chat-tools").apply { mkdirs() }
+    private fun receiptFile(id: String): AtomicFile = AtomicFile(File(runDirectory, "$id.json"))
 
-        override fun load(id: String): CodexBackend.RunRecord? {
-            return runCatching {
-                val file = AtomicFile(File(directory, "$id.json"))
-                json.decodeFromString(CodexBackend.RunRecord.serializer(), file.readFully().toString(Charsets.UTF_8))
+    /** Persistence for both original chat runs and durable receipts, keyed by run id. */
+    private val runStore = object : CodexBackend.CodexRunStore {
+        override fun load(id: String): CodexBackend.RunRecord? = synchronized(runStoreLock) {
+            runCatching {
+                json.decodeFromString(CodexBackend.RunRecord.serializer(), receiptFile(id).readFully().toString(Charsets.UTF_8))
             }.getOrNull()
         }
 
-        override fun save(run: CodexBackend.RunRecord) {
-            val file = AtomicFile(File(directory, "${run.id}.json"))
+        override fun save(run: CodexBackend.RunRecord) = synchronized(runStoreLock) {
+            val file = receiptFile(run.id)
             val bytes = json.encodeToString(CodexBackend.RunRecord.serializer(), run).toByteArray(Charsets.UTF_8)
             val output = file.startWrite()
             try {

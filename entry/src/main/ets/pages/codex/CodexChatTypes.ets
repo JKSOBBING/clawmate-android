@@ -2,7 +2,12 @@ import { CodexTask, CodexItem, CodexArtifact, CodexLocalArtifact, CodexModel } f
 
 export interface CodexChatRequest { task: string; continueRunId: string; }
 export interface CodexDelegationSettings { model: string; effort: string; }
-export interface CodexChatTarget { connectionId: string; workspaceId: string; settings?: CodexDelegationSettings; }
+export interface CodexChatTarget {
+  connectionId: string;
+  workspaceId: string;
+  settings?: CodexDelegationSettings;
+  fromDefault?: boolean;
+}
 
 export function delegationModelSettings(model: CodexModel): CodexDelegationSettings {
   const effort = model.supportedReasoningEfforts?.some(item => item.reasoningEffort === model.defaultReasoningEffort) ?

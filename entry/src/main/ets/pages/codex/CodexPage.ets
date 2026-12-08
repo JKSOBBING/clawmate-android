@@ -8,7 +8,8 @@ import { router } from '@kit.ArkUI';
     import { CodexConfirm } from '../../platform/CodexConfirm';
     import { CollectedMemory } from '../../platform/CollectedMemory';
 import { AppTheme } from '../../utils/AppTheme';
-import { setSecretaryTarget } from './CodexChatTargetPicker';
+import { CODEX_DELEGATION_DEFAULT_KEY } from '../../platform/SettingsKeys';
+import { clearDefaultTarget, configureDefaultTarget, defaultTargetLabel, setSecretaryTarget } from './CodexChatTargetPicker';
 import { AppHeader } from '../../components/AppHeader';
 import { FrostedPage } from '../../components/FrostedPage';
 import { CodexMarkdownView } from './CodexMarkdownView';
@@ -44,6 +45,7 @@ export struct CodexPage {
   @State private remember: boolean = true;
   @State private savedConnections: CodexSavedConnection[] = [];
   @State private connectionsLoading: boolean = true;
+  @StorageProp(CODEX_DELEGATION_DEFAULT_KEY) private delegationDefault: string = '';
   @State private connectedOrigin: string = '';
   @State private connectingOrigin: string = '';
   // A configured conversation can survive a network outage; only linkLabel()
@@ -270,6 +272,20 @@ export struct CodexPage {
       }
     }
   }
+  private async configureDelegationDefault(): Promise<void> {
+    if (this.busy) { return; }
+    this.busy = true;
+    this.errorText = '';
+    try { await configureDefaultTarget(this.getUIContext()); }
+    catch (error) { this.errorText = (error as Error).message || '无法设置默认 Codex 配置'; }
+    finally { this.busy = false; }
+  }
+  private clearDelegationDefault(): void {
+    if (this.busy) { return; }
+    this.errorText = '';
+    try { clearDefaultTarget(); }
+    catch (error) { this.errorText = (error as Error).message || '无法清除默认 Codex 配置'; }
+  }
   private async forgetSavedConnection(item: CodexSavedConnection): Promise<void> {
     if (this.busy) { return; }
     const confirmed = await CodexConfirm.ask(this.getUIContext(), '删除连接',
@@ -278,9 +294,13 @@ export struct CodexPage {
     if (this.connectedOrigin === item.origin) { this.disconnect(); }
     this.busy = true; this.errorText = '';
     try {
-      await CodexCredentialStore.forget(item.id); await this.restoreConnections();
-    } catch (e) { this.errorText = '未能删除安全凭据，请重试'; }
-    finally { this.busy = false; }
+      await CodexCredentialStore.forget(item.id);
+      clearDefaultTarget(item.id);
+    } catch (error) { this.errorText = (error as Error).message || '未能删除安全凭据，请重试'; }
+    finally {
+      await this.restoreConnections();
+      this.busy = false;
+    }
   }
   private async scanPairingCode(): Promise<void> {
     if (this.busy) { return; }
@@ -1106,7 +1126,9 @@ export struct CodexPage {
           } else if (this.screen === CodexScreen.Connections) {
             CodexConnectionsView({ connections: this.savedConnections, loading: this.connectionsLoading,
               currentOrigin: this.connected ? this.connectedOrigin : '', currentName: this.serverName, currentStatus: this.linkLabel(),
-              connectingOrigin: this.connectingOrigin, busy: this.busy,
+              connectingOrigin: this.connectingOrigin, busy: this.busy, defaultLabel: defaultTargetLabel(this.delegationDefault),
+              onConfigureDefault: () => { this.configureDelegationDefault(); },
+              onClearDefault: () => { this.clearDelegationDefault(); },
               onCreate: () => { this.openConnectionSetup(); },
               onHelp: (section: CodexHelpSection) => { this.openHelp(section); },
               onConnect: (item: CodexSavedConnection) => { this.openSavedConnection(item); },

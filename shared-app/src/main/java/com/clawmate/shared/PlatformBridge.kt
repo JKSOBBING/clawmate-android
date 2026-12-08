@@ -329,6 +329,13 @@ class PlatformBridge(private val activity: StageActivity) :
     fun codexRunTaskPoll(id: String): String = codex.codexRunTaskPoll(id)
     fun codexRunCard(id: String, sessionId: String): String = codex.codexRunCard(id, sessionId)
     fun codexRunTaskCancel(id: String): Boolean = codex.codexRunTaskCancel(id)
+    fun codexDelegationReserve(raw: String): String = codex.codexDelegationReserve(raw)
+    fun codexDelegationRead(id: String, sessionId: String): String = codex.codexDelegationRead(id, sessionId)
+    fun codexDelegationStart(id: String, sessionId: String): Boolean = codex.codexDelegationStart(id, sessionId)
+    fun codexDelegationSync(id: String, sessionId: String): Boolean = codex.codexDelegationSync(id, sessionId)
+    fun codexDelegationAnswer(id: String, sessionId: String, raw: String): Boolean = codex.codexDelegationAnswer(id, sessionId, raw)
+    fun codexDelegationCancel(id: String, sessionId: String): Boolean = codex.codexDelegationCancel(id, sessionId)
+    fun codexDelegationForget(id: String, sessionId: String): Boolean = codex.codexDelegationForget(id, sessionId)
 
     /** Routes a picker result back to the waiting Codex call; true when consumed. */
     internal fun codexActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean =

@@ -8,6 +8,7 @@ class DelegationParams extends CodexDialogActions {
   summary: string = '';
   models: CodexModel[] = [];
   settings: CodexDelegationSettings | null = null;
+  configuring: boolean = false;
 }
 
 @Component
@@ -46,7 +47,8 @@ struct DelegationContent {
 
   build() {
     Column({ space: 14 }) {
-      Text('委托 Codex').fontSize(22).fontWeight(FontWeight.Bold).fontColor(AppTheme.text('#172033')).width('100%')
+      Text(this.params.configuring ? '默认 Codex 配置' : '委托 Codex')
+        .fontSize(22).fontWeight(FontWeight.Bold).fontColor(AppTheme.text('#172033')).width('100%')
       Scroll() {
         Text(this.params.summary).fontSize(14).lineHeight(21).fontColor(AppTheme.text('#475467')).width('100%')
       }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Auto)
@@ -57,7 +59,8 @@ struct DelegationContent {
       Row({ space: 12 }) {
         Button('取消').height(44).layoutWeight(1).fontColor(AppTheme.text('#475467')).backgroundColor(AppTheme.background('#F0F2F6'))
           .onClick((): void => { this.params.onFinish(-1); })
-        Button('开始委托').height(44).layoutWeight(1).fontColor(AppTheme.text(Color.White)).backgroundColor(AppTheme.filledBackground('#5968FF'))
+        Button(this.params.configuring ? '保存默认配置' : '开始委托').height(44).layoutWeight(1)
+          .fontColor(AppTheme.text(Color.White)).backgroundColor(AppTheme.filledBackground('#5968FF'))
           .onClick((): void => {
             const model = this.params.models[this.modelIndex];
             this.params.settings = { model: model.model || model.id, effort: this.effort };
@@ -75,10 +78,10 @@ function delegationBuilder(params: DelegationParams) {
 }
 
 export async function confirmCodexDelegation(uiContext: UIContext, summary: string,
-  models: CodexModel[]): Promise<CodexDelegationSettings | null> {
+  models: CodexModel[], configuring: boolean = false): Promise<CodexDelegationSettings | null> {
   if (!models.length) { throw new Error('电脑端尚未提供可用的 Codex 模型'); }
   const params = new DelegationParams();
-  params.summary = summary; params.models = models;
+  params.summary = summary; params.models = models; params.configuring = configuring;
   const content = new ComponentContent(uiContext, wrapBuilder(delegationBuilder), params);
   const selected = await openCodexDialog(uiContext, params, content);
   return selected === null ? null : params.settings;

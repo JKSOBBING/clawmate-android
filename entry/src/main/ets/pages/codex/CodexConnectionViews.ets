@@ -36,12 +36,15 @@ export struct CodexConnectionsView {
   @Prop connectingOrigin: string = '';
   @Prop loading: boolean = false;
   @Prop busy: boolean = false;
+  @Prop defaultLabel: string = '';
   onCreate: () => void = () => {};
   onConnect: (item: CodexSavedConnection) => void = () => {};
   onForget: (item: CodexSavedConnection) => void = () => {};
   onResume: () => void = () => {};
   onDisconnect: () => void = () => {};
   onHelp: (section: CodexHelpSection) => void = () => {};
+  onConfigureDefault: () => void = () => {};
+  onClearDefault: () => void = () => {};
 
   private connectionMenu(item: CodexSavedConnection): MenuElement[] {
     const entries: MenuElement[] = [];
@@ -111,6 +114,21 @@ export struct CodexConnectionsView {
             }, (item: CodexSavedConnection) => item.id)
           }.width('100%').backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20).clip(true)
         }.width('100%')
+      }
+      if (this.connections.length > 0 || this.defaultLabel) {
+        Row() {
+          Row() {
+            ConnectionActionRow({ title: '默认委托配置', subtitle: this.defaultLabel || '选择电脑、项目、模型和思考强度',
+              rowEnabled: !this.busy && !this.loading && this.connections.length > 0,
+              icon: $r('app.media.codex_settings'), onAction: () => { this.onConfigureDefault(); } })
+          }.layoutWeight(1)
+          if (this.defaultLabel) {
+            Button('···').width(44).height(44).padding(0).fontSize(24).fontColor(AppTheme.text('#747B87'))
+              .backgroundColor(Color.Transparent).enabled(!this.busy).accessibilityText('管理默认委托配置')
+              .bindMenu([{ value: '清除默认配置', action: () => { this.onClearDefault(); } }])
+          }
+        }.width('100%').padding({ right: this.defaultLabel ? 6 : 0 })
+          .backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20)
       }
       Column() {
         ConnectionActionRow({ title: '创建连接', subtitle: '扫描二维码，或导入配对文件', rowEnabled: !this.busy,

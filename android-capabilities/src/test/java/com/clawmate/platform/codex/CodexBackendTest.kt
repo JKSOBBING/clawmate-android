@@ -3,6 +3,7 @@ package com.clawmate.platform.codex
 import java.io.File
 import java.net.InetAddress
 import java.nio.file.Files
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -107,9 +108,10 @@ class CodexBackendTest {
         artifacts: String = "[]",
         items: String = "[]",
         id: String = "task-1",
+        approvals: String = "[]",
     ) = """
         {"task":{"id":"$id","title":"t","status":"$status","workspaceId":"app","model":"gpt-5",
-          "effort":"medium","mode":"workspace-write","turnId":"$turnId","items":$items,"approvals":[],
+          "effort":"medium","mode":"workspace-write","turnId":"$turnId","items":$items,"approvals":$approvals,
           "updatedAt":1,"revision":$revision,"error":"","lastRequestId":"$requestId","artifacts":$artifacts}}
     """.trimIndent()
 
@@ -145,6 +147,157 @@ class CodexBackendTest {
     private fun executedPaths(): List<String> =
         generateSequence { server.takeRequest(0, java.util.concurrent.TimeUnit.SECONDS) }
             .toList().map { it.path!!.substringBefore('?') }
+
+    private class ReceiptStore : CodexBackend.CodexRunStore {
+        private val records = mutableMapOf<String, CodexBackend.RunRecord>()
+        override fun load(id: String): CodexBackend.RunRecord? = synchronized(records) { records[id]?.copy() }
+        override fun save(run: CodexBackend.RunRecord) { synchronized(records) { records[run.id] = run.copy() } }
+    }
+
+    private fun reserve(credentials: CodexCredentialStore, runs: ReceiptStore): CodexBackend.RunRecord =
+        CodexBackend.RunRecord(
+            id = UUID.randomUUID().toString(), sessionId = "s1", connectionId = credentials.list().single().id,
+            workspaceId = "app", requestId = UUID.randomUUID().toString(), taskText = "准备一份文档",
+            createdAt = 1, status = "reserved", durable = true,
+            connectionIdentity = CodexBackend.connectionIdentity(checkNotNull(credentials.load())),
+        ).also(runs::save)
+
+    @Test
+    fun `a lost create response records uncertainty before the first POST and never opens a second task`() = runBlocking {
+        val credentials = store()
+        val runs = ReceiptStore()
+        val run = reserve(credentials, runs)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/v1/info" -> ok(info())
+                "/v1/tasks" -> {
+                    val saved = checkNotNull(runs.load(run.id))
+                    check(saved.creatingTask && !saved.submitted && saved.taskId.isEmpty())
+                    MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val backend = backend(credentials).apply { runStore = runs }
+        assertTrue(runCatching { backend.startReserved(run, RecordingHandlers()) }.isFailure)
+        val saved = checkNotNull(runs.load(run.id))
+        assertEquals("submissionUnknown", saved.status)
+        assertTrue(saved.taskId.isEmpty())
+        assertFalse(saved.submitted)
+        assertTrue(runCatching { backend.startReserved(saved, RecordingHandlers()) }.isFailure)
+        assertEquals(listOf("/v1/info", "/v1/tasks"), executedPaths())
+    }
+
+    @Test
+    fun `replacing a pairing at the same address prevents the reserved run from reaching that server`() = runBlocking {
+        val credentials = store()
+        val runs = ReceiptStore()
+        val reserved = reserve(credentials, runs)
+        val replacement = credentials.save(CodexConnection("https://placeholder.example", "b".repeat(43)))
+        assertEquals(reserved.connectionId, replacement.id)
+
+        val backend = backend(credentials).apply { runStore = runs }
+        assertTrue(runCatching { backend.startReserved(reserved, RecordingHandlers()) }.isFailure)
+        assertEquals("failed", checkNotNull(runs.load(reserved.id)).status)
+        assertTrue(executedPaths().isEmpty())
+    }
+
+    @Test
+    fun `valid text at the bridge limit is retained and escaped oversized JSON is rejected`() {
+        val text = "中".repeat(20_000)
+        val id = UUID.randomUUID().toString()
+        val body = CodexBackend.turnBody(id, text, emptyList(), "gpt-5", "medium")
+        assertEquals(text, body.text)
+        val tooLong = runCatching { CodexBackend.turnBody(id, text + "字", emptyList(), "gpt-5", "medium") }
+        assertTrue(tooLong.exceptionOrNull()?.message.orEmpty().contains("20,000"))
+        val tooLarge = runCatching { CodexBackend.turnBody(id, "\u0000".repeat(20_000), emptyList(), "gpt-5", "medium") }
+        assertTrue(tooLarge.exceptionOrNull()?.message.orEmpty().contains("64,000"))
+    }
+
+    @Test
+    fun `a restarted receipt reads only the pinned turn and retains pending approvals and files`() = runBlocking {
+        val credentials = store()
+        val runs = ReceiptStore()
+        val reserved = reserve(credentials, runs)
+        val subject = """[{"id":"a","kind":"assistant","text":"今日选题：Android 本地推理","turnId":"turn-1"}]"""
+        val approvals = """[{"id":"approval-1","kind":"command","title":"确认命令"}]"""
+        val sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val artifacts = """[{"id":"file-1","turnId":"turn-1","name":"summary.md","size":3,"mimeType":"text/markdown","sha256":"$sha256"}]"""
+        var remoteTurnId = "turn-1"
+        var remoteStatus = "waitingApproval"
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path?.substringBefore('?')) {
+                "/v1/info" -> ok(info())
+                "/v1/tasks" -> ok(task(status = "idle", revision = 0, turnId = ""))
+                "/v1/tasks/task-1/turns" -> {
+                    val saved = checkNotNull(runs.load(reserved.id))
+                    check(saved.submitted && saved.taskId == "task-1" && saved.turnId.isEmpty())
+                    ok(task(status = remoteStatus, requestId = saved.requestId, items = subject, approvals = approvals, artifacts = artifacts))
+                }
+                "/v1/tasks/task-1" -> ok(task(status = remoteStatus, revision = 2, requestId = reserved.requestId,
+                    turnId = remoteTurnId, items = subject, approvals = approvals, artifacts = artifacts))
+                "/v1/tasks/task-1/artifacts/file-1" -> ok("""{"artifactChunk":{"id":"file-1","offset":0,"total":3,"sha256":"$sha256","base64":"YWJj"}}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        backend(credentials).apply { runStore = runs }.startReserved(reserved, RecordingHandlers())
+        val waiting = checkNotNull(runs.load(reserved.id))
+        assertEquals("waitingApproval", waiting.status)
+        assertEquals("turn-1", waiting.turnId)
+        assertEquals("Android 本地推理", waiting.dailySubject)
+        assertEquals("approval-1", waiting.approvals.single().id)
+        assertEquals("", waiting.files.single().localPath)
+        assertEquals(listOf("/v1/info", "/v1/tasks", "/v1/tasks/task-1/turns"), executedPaths())
+
+        remoteTurnId = "turn-2"
+        val restarted = backend(credentials).apply { runStore = runs }
+        restarted.refreshReserved(waiting, RecordingHandlers(), approval = CodexApprovalBody("approval-1", "accept"))
+        val disconnected = checkNotNull(runs.load(reserved.id))
+        assertEquals("disconnected", disconnected.status)
+        assertEquals("turn-1", disconnected.turnId)
+        assertEquals(listOf("/v1/info", "/v1/tasks/task-1"), executedPaths())
+
+        remoteTurnId = "turn-1"
+        remoteStatus = "completed"
+        restarted.refreshReserved(disconnected, RecordingHandlers())
+        val completed = checkNotNull(runs.load(reserved.id))
+        assertEquals("completed", completed.status)
+        assertTrue(completed.approvals.isEmpty())
+        assertEquals("abc", File(completed.files.single().localPath).readText())
+        assertEquals(listOf("/v1/info", "/v1/tasks/task-1", "/v1/tasks/task-1/artifacts/file-1"), executedPaths())
+    }
+
+    @Test
+    fun `answer follows the approved turn without starting another one`() = runBlocking {
+        val credentials = store()
+        val runs = ReceiptStore()
+        val run = reserve(credentials, runs).apply {
+            taskId = "task-1"
+            turnId = "turn-1"
+            status = "waitingApproval"
+            submitted = true
+        }
+        val approvals = """[{"id":"approval-1","kind":"command","title":"确认命令"}]"""
+        server.dispatcher = object : Dispatcher() {
+            private var approved = false
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/v1/info" -> ok(info())
+                "/v1/tasks/task-1" -> if (approved) ok(task(status = "completed", revision = 3, requestId = run.requestId))
+                    else ok(task(status = "waitingApproval", requestId = run.requestId, approvals = approvals))
+                "/v1/tasks/task-1/approvals" -> {
+                    check(request.method == "POST")
+                    approved = true
+                    ok(task(status = "running", revision = 2, requestId = run.requestId))
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        backend(credentials).apply { runStore = runs }.refreshReserved(
+            run, RecordingHandlers(), approval = CodexApprovalBody("approval-1", "accept"),
+        )
+        assertEquals("completed", checkNotNull(runs.load(run.id)).status)
+        assertEquals(listOf("/v1/info", "/v1/tasks/task-1", "/v1/tasks/task-1/approvals", "/v1/tasks/task-1"), executedPaths())
+    }
 
     @Test
     fun `a full run creates one task submits one turn and returns the answer`() = runBlocking {

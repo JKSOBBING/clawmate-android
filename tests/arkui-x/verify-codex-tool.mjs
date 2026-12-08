@@ -168,33 +168,101 @@ const delegation = index.match(/^  private codexDelegation\([^]*?^  \}/m)?.[0];
 assert.ok(delegation, 'shared Android delegation entry');
 assert.match(index, /this\.codexDelegation\(text, generation, this\.sessionId, \(runId: string\)/);
 assert.match(index, /this\.codexDelegation\(task, this\.generation, 'home-'/);
+const receiptId = '123e4567-e89b-42d3-a456-426614174000';
+function delegationHost(session, pick, validate = async () => {}, policy = {}) {
+  const operations = [];
+  const host = runInNewContext(stripTypeScriptTypes('class Host { ' + delegation + ' }; new Host()'), {
+    Bridge: { createBridge: () => ({ callMethod: async (name, raw) => {
+      assert.equal(name, 'codexRunTaskStart');
+      operations.push(['legacy-start', JSON.parse(raw)]);
+      return '{"id":"","failure":"end of controlled request"}';
+    } }) },
+    CodexDelegationReceipt: {
+      reserve: async request => {
+        operations.push(['reserve', JSON.parse(JSON.stringify(request))]);
+        policy.onReserve?.();
+        return receiptId;
+      },
+      start: async (id, sessionId) => {
+        operations.push(['start', id, sessionId]);
+        return false;
+      }
+    },
+    pickCodexChatTarget: pick,
+    validateConfiguredCodexTarget: validate,
+    AiServiceAccess: { requireAllowed: () => policy.requireAllowed?.() },
+    PrivacyConsent: { requireAccepted: () => policy.requireAccepted?.() },
+    CodexCredentialStore: { list: async () => [{ id: 'pc', origin: 'https://pc.example' }] },
+    CollectedMemory: { attachForCodex: async (_question, task) => task }
+  });
+  Object.assign(host, { generation: 1, sessionId: session, getUIContext: () => ({}),
+    ensureGeneration: () => {}, context: () => ({ filesDir: '' }) });
+  const run = async (save = id => operations.push(['save', id])) =>
+    host.codexDelegation('测试', 1, session, save).run({ task: '测试', continueRunId: '' });
+  return { operations, run };
+}
+
 for (const session of ['chat-a', 'home-123']) {
   for (const settings of [{ model: 'alternate', effort: 'high' }, { model: 'alternate', effort: '' }, null]) {
-    const sent = [];
-    const host = runInNewContext(stripTypeScriptTypes('class Host { ' + delegation + ' }; new Host()'), {
-      Bridge: { createBridge: () => ({ callMethod: async (name, raw) => {
-        assert.equal(name, 'codexRunTaskStart');
-        sent.push(JSON.parse(raw));
-        return '{"id":"","failure":"end of controlled request"}';
-      } }) },
-      pickCodexChatTarget: async (_ui, _task, _count, secretary) => {
-        assert.equal(secretary, session.startsWith('home-'));
-        return settings && { connectionId: 'pc', workspaceId: 'dir', settings };
-      },
-      CodexCredentialStore: { list: async () => [{ id: 'pc', origin: 'https://pc.example' }] },
-      CollectedMemory: { attachForCodex: async (_question, task) => task }
+    const { operations, run } = delegationHost(session, async (_ui, _task, _count, secretary) => {
+      assert.equal(secretary, session.startsWith('home-'));
+      return settings && { connectionId: 'pc', workspaceId: 'dir', settings };
     });
-    Object.assign(host, { generation: 1, sessionId: session, getUIContext: () => ({}),
-      ensureGeneration: () => {}, context: () => ({ filesDir: '' }) });
-    const result = await host.codexDelegation('测试', 1, session).run({ task: '测试', continueRunId: '' });
+    const result = await run();
+    const request = { task: '测试', sessionId: session, expectedOrigin: 'https://pc.example',
+      connectionId: 'pc', workspaceId: 'dir', ...settings };
     if (settings === null) {
       assert.equal(result.status, 'rejected');
-      assert.equal(sent.length, 0);
+      assert.deepEqual(operations, []);
+    } else if (session.startsWith('home-')) {
+      assert.deepEqual(operations, [['legacy-start', { ...request, continueRunId: '' }]]);
     } else {
-      assert.deepEqual(sent, [{ task: '测试', continueRunId: '', sessionId: session, expectedOrigin: 'https://pc.example',
-        connectionId: 'pc', workspaceId: 'dir', ...settings }]);
+      assert.deepEqual(operations, [['reserve', request], ['save', receiptId], ['start', receiptId, session]]);
+      assert.equal(result.runId, receiptId);
+      assert.equal(result.status, 'disconnected');
     }
   }
   passed++;
+}
+
+const target = { connectionId: 'pc', workspaceId: 'dir', settings: { model: 'alternate', effort: '' } };
+const interruptedSave = delegationHost('chat-a', async () => target);
+const saveFailed = await interruptedSave.run(() => { throw new Error('无法保存会话'); });
+check('failed chat receipt attachment never dispatches', () => {
+  assert.deepEqual(interruptedSave.operations.map(operation => operation[0]), ['reserve']);
+  assert.match(saveFailed.error, /无法保存会话/);
+});
+
+const attemptedFallbacks = [];
+let validations = 0;
+const invalidDefault = delegationHost('chat-a', async (_ui, _task, _count, _secretary, _classroom, reason) => {
+  attemptedFallbacks.push(reason);
+  return reason ? null : { ...target, fromDefault: true };
+}, async selected => {
+  assert.equal(selected.workspaceId, 'dir');
+  validations++;
+  throw new Error('默认工作目录已移除');
+});
+const fallbackResult = await invalidDefault.run();
+check('invalid default opens a manual picker and cancellation never starts a task', () => {
+  assert.equal(validations, 1);
+  assert.deepEqual(attemptedFallbacks, [undefined, '默认工作目录已移除']);
+  assert.equal(fallbackResult.status, 'rejected');
+  assert.deepEqual(invalidDefault.operations, []);
+});
+
+for (const guard of ['requireAllowed', 'requireAccepted']) {
+  let revoked = false;
+  const configured = { ...target, fromDefault: true };
+  const afterRevocation = delegationHost('chat-a', async () => configured, async () => {}, {
+    onReserve: () => { revoked = true; },
+    [guard]: () => { if (revoked) { throw new Error('授权已撤回'); } }
+  });
+  const result = await afterRevocation.run();
+  check(`revoking ${guard} between receipt reservation and dispatch blocks the task`, () => {
+    assert.match(result.error, /授权已撤回/);
+    assert.equal(afterRevocation.operations[0][0], 'reserve');
+    assert.equal(afterRevocation.operations.some(operation => operation[0].includes('start')), false);
+  });
 }
 console.log(JSON.stringify({ passed, scope: 'Delegation tool and Android bridge contracts with controlled ports' }));

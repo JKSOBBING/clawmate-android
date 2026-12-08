@@ -4,10 +4,14 @@ import { AppTheme } from '../../utils/AppTheme';
 import { AiGeneratedBadge } from '../../components/AiGeneratedBadge';
 import { CodexArtifactCard } from './CodexArtifactCard';
 import { openCodexArtifact, exportCodexArtifact } from './CodexArtifactActions';
-import { CodexLocalArtifact } from './CodexTypes';
+import { CodexAnswer, CodexApproval, CodexLocalArtifact } from './CodexTypes';
 import { codexChatStatus } from './CodexChatTypes';
 import { CodexMarkdownView } from './CodexMarkdownView';
 import { codexLinkedArtifact, codexMarkdownExcerpt, codexWebLink } from './CodexMarkdownLinks';
+import { CodexApprovalCard } from './CodexApprovalCard';
+import { CodexDelegationReceipt, CodexDelegationSnapshot } from '../../platform/CodexDelegationReceipt';
+import { AiServiceAccess } from '../../utils/AiServiceAccess';
+import { PrivacyConsent } from '../../utils/PrivacyConsent';
 
 interface LocalCodexResult {
   status: string;
@@ -22,27 +26,131 @@ export struct CodexChatRunCard {
   @Prop @Watch('reload') runId: string = '';
   @Prop @Watch('reload') sessionId: string = '';
   @State private run: LocalCodexResult | null = null;
+  @State private receipt: CodexDelegationSnapshot | null = null;
+  @State private sending: boolean = false;
   @State private expanded: boolean = false;
   @State private error: string = '';
   private visible: boolean = false;
   private epoch: number = 0;
+  private readTimer: number = -1;
 
   aboutToAppear(): void { this.visible = true; this.reload(); }
-  aboutToDisappear(): void { this.visible = false; this.epoch++; }
+  aboutToDisappear(): void { this.visible = false; this.epoch++; this.clearReadTimer(); }
+
+  private clearReadTimer(): void {
+    if (this.readTimer >= 0) { clearTimeout(this.readTimer); this.readTimer = -1; }
+  }
 
   private async reload(): Promise<void> {
     if (!this.visible) { return; }
     const epoch = ++this.epoch;
+    this.clearReadTimer();
     this.run = null;
+    this.receipt = null;
+    this.sending = false;
     this.expanded = false;
     this.error = '';
     try {
+      if (await this.readReceipt(epoch) || epoch !== this.epoch) { return; }
       const raw = await Bridge.createBridge('ClawMatePlatform').callMethod('codexRunCard', this.runId, this.sessionId);
       if (epoch !== this.epoch) { return; }
       if (typeof raw !== 'string' || !raw) { this.error = '本机委托记录暂不可用'; return; }
       this.run = JSON.parse(raw) as LocalCodexResult;
     } catch (ignored) {
       if (epoch === this.epoch) { this.error = '无法读取本机委托结果'; }
+    }
+  }
+
+  private async readReceipt(epoch: number): Promise<boolean> {
+    const receipt = await CodexDelegationReceipt.read(this.runId, this.sessionId);
+    if (epoch !== this.epoch || receipt === null) { return false; }
+    this.receipt = receipt;
+    this.run = {
+      status: receipt.status, workspaceName: receipt.workspaceName, answer: receipt.answer, error: receipt.error,
+      files: receipt.files.filter((file: CodexLocalArtifact): boolean => !!file.localPath)
+    };
+    this.clearReadTimer();
+    if (receipt.busy && this.visible) {
+      this.readTimer = setTimeout((): void => {
+        this.readReceipt(epoch).catch((): void => {
+          if (epoch === this.epoch) { this.error = '无法读取委托回执，请重新打开任务卡片'; }
+        });
+      }, 1000);
+    }
+    return true;
+  }
+
+  private async receiptAction(operation: () => Promise<boolean>): Promise<void> {
+    if (this.sending) { return; }
+    const epoch = this.epoch;
+    this.error = '';
+    this.sending = true;
+    try {
+      AiServiceAccess.requireAllowed();
+      PrivacyConsent.requireAccepted();
+      const accepted = await operation();
+      if (epoch !== this.epoch) { return; }
+      await this.readReceipt(epoch);
+      if (!accepted && epoch === this.epoch) { this.error = '当前状态无法执行此操作，请重新同步'; }
+    } catch (error) {
+      if (epoch === this.epoch) { this.error = (error as Error).message || '委托操作失败'; }
+    } finally {
+      if (epoch === this.epoch) { this.sending = false; }
+    }
+  }
+
+  private receiptStatus(status: string): string {
+    if (status === 'reserved') { return '待发送'; }
+    if (status === 'submissionUnknown') { return '提交待确认'; }
+    return codexChatStatus(status);
+  }
+
+  private missingFiles(): number {
+    return this.receipt?.files.filter((file: CodexLocalArtifact): boolean => !file.localPath).length || 0;
+  }
+
+  private canSyncReceipt(receipt: CodexDelegationSnapshot): boolean {
+    if (!receipt.submitted || !receipt.taskId || receipt.status === 'cancelled' || receipt.status === 'failed') {
+      return false;
+    }
+    return receipt.status !== 'completed' || this.missingFiles() > 0;
+  }
+
+  @Builder ReceiptActions() {
+    if (this.receipt !== null) {
+      if (this.receipt.status === 'submissionUnknown') {
+        Text('请在对应电脑的 Codex 工作台核对任务是否已创建。')
+          .fontSize(12).fontColor(AppTheme.text('#747B87'))
+      }
+      if (this.missingFiles() > 0) {
+        Text(this.missingFiles().toString() + ' 个交付文件待接收')
+          .fontSize(12).fontColor(AppTheme.text('#747B87'))
+      }
+      ForEach(this.receipt.approvals, (approval: CodexApproval): void => {
+        CodexApprovalCard({ approval: approval, busy: this.sending || this.receipt?.busy === true,
+          onAnswer: (id: string, decision: string, answers: CodexAnswer[]): void => {
+            this.receiptAction((): Promise<boolean> =>
+              CodexDelegationReceipt.answer(this.runId, this.sessionId, id, decision, answers));
+          } })
+      }, (approval: CodexApproval): string => approval.id)
+      Row({ space: 8 }) {
+        if (this.receipt.status === 'reserved') {
+          Button('发送委托').enabled(!this.sending && !this.receipt.busy).onClick((): void => {
+            this.receiptAction((): Promise<boolean> => CodexDelegationReceipt.start(this.runId, this.sessionId));
+          })
+        }
+        if (this.canSyncReceipt(this.receipt)) {
+          Button('同步原任务').enabled(!this.sending && !this.receipt.busy).onClick((): void => {
+            this.receiptAction((): Promise<boolean> => CodexDelegationReceipt.sync(this.runId, this.sessionId));
+          })
+        }
+        if (this.receipt.status === 'starting' || this.receipt.status === 'running' ||
+          this.receipt.status === 'waitingApproval') {
+          Button('请求停止').enabled(!this.sending).onClick((): void => {
+            this.receiptAction((): Promise<boolean> => CodexDelegationReceipt.cancel(this.runId, this.sessionId));
+          })
+        }
+      }
     }
   }
 
@@ -78,11 +186,12 @@ export struct CodexChatRunCard {
     if (this.run !== null || this.error.length > 0) {
       Column({ space: 8 }) {
         if (this.run !== null) {
-          Text('Codex · ' + codexChatStatus(this.run.status))
+          Text('Codex · ' + this.receiptStatus(this.run.status))
             .fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppTheme.text('#172033')).width('100%')
           if (this.run.workspaceName) {
             Text(this.run.workspaceName).fontSize(12).fontColor(AppTheme.text('#747B87')).width('100%')
           }
+          this.ReceiptActions()
           if (this.run.answer) {
             AiGeneratedBadge({ compact: true })
             CodexMarkdownView({ text: codexMarkdownExcerpt(this.run.answer, this.expanded),

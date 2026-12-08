@@ -143,11 +143,13 @@ class CodexArtifactStore(
         private val BASE64 = Regex("^[A-Za-z0-9+/]*={0,2}$")
 
         /** Creates the per-connection root: `<filesDir>/codex/sessions/<originDigest>/`. */
-        fun forOrigin(filesDir: File, origin: String): CodexArtifactStore {
+        fun forOrigin(filesDir: File, origin: String): CodexArtifactStore = CodexArtifactStore(rootForOrigin(filesDir, origin))
+
+        fun rootForOrigin(filesDir: File, origin: String): File {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(origin.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
-            return CodexArtifactStore(File(filesDir, "codex/sessions/$digest"))
+            return File(filesDir, "codex/sessions/$digest")
         }
     }
 }

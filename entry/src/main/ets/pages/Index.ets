@@ -53,7 +53,9 @@ import { CollectedMemory } from '../platform/CollectedMemory';
 import { MikaMemory } from '../platform/MikaMemory';
 import { phoneSetupGuide } from '../platform/PhoneSetup';
 import { CodexCredentialStore } from '../pages/codex/CodexCredentialStore';
-import { pickCodexChatTarget } from '../pages/codex/CodexChatTargetPicker';
+import { configureDefaultTarget, pickCodexChatTarget, validateConfiguredCodexTarget } from '../pages/codex/CodexChatTargetPicker';
+import { CodexDelegationReceipt } from '../platform/CodexDelegationReceipt';
+import { DailyIssueDesk } from './home/daily/DailyIssueDesk';
 import { AndroidWorkflow } from '../platform/AndroidWorkflow';
 import { AndroidWechatCollection } from '../platform/AndroidWechatCollection';
 import { WechatAutoSummaryRequest } from '../utils/wechat/WechatAutoSummaryTypes';
@@ -91,6 +93,8 @@ struct Index {
   @State taskScene: number = 0;
   @State homeReviewRequested: boolean = false;
   @State secretaryDesk: HomeSecretaryDesk = new HomeSecretaryDesk();
+  @State private dailyIssues: DailyIssueDesk = DailyIssueDesk.shared();
+  private dailyIssueForeground: number = 0;
   @State collectionSecretaryNote: string = '';
   @State taskEditorOpen: boolean = false;
   // Codex tab state lives here so switching tabs keeps its screen, settings sheet and
@@ -125,6 +129,7 @@ struct Index {
   @State voiceMessageId: string = '';
   @State keyboardHeight: number = 0;
   @StorageProp('androidHomeOverlayOpen') private homeOverlayOpen: boolean = false;
+  @StorageProp('androidDailyIssueOverlayOpen') private dailyIssueOverlayOpen: boolean = false;
   // 交大邮箱 jAccount 回调：宿主把 Deep Link 放进 AppStorage，页面显示时上交本机桥兑换令牌。
   @StorageProp('androidJAccountCallback') @Watch('deliverJAccountCallback') private jaccountCallback: string = '';
   @State drawer: boolean = false;
@@ -185,9 +190,19 @@ struct Index {
     this.initialize().catch((error: Error): void => { this.startupError = error.message; });
     this.refreshModels();
   }
-  onPageShow(): void { this.resumeModelPolling(); CollectionReminderService.setWindowReady(true); this.startRuntime(); if (this.ready) { this.reloadData(); CollectionReminderService.refresh().catch(() => {}); } }
-  onPageHide(): void { this.stopWechat(); CollectionReminderService.setWindowReady(false); this.stopModelPolling(); if (!this.mikaStarting && this.mikaRunId.length === 0) { this.cancelChat(); } this.stopRuntime(); this.stopVoice(); this.stopAsr(); this.saveSettings(); this.persistChat(); }
+  onPageShow(): void {
+    this.resumeModelPolling();
+    CollectionReminderService.setWindowReady(true);
+    this.startRuntime();
+    if (this.ready) {
+      this.reloadData();
+      this.dailyIssues.recover(++this.dailyIssueForeground);
+      CollectionReminderService.refresh().catch(() => {});
+    }
+  }
+  onPageHide(): void { this.dailyIssues.pause(); this.stopWechat(); CollectionReminderService.setWindowReady(false); this.stopModelPolling(); if (!this.mikaStarting && this.mikaRunId.length === 0) { this.cancelChat(); } this.stopRuntime(); this.stopVoice(); this.stopAsr(); this.saveSettings(); this.persistChat(); }
   aboutToDisappear(): void {
+    this.dailyIssues.pause();
     this.taskMemorySync?.cancel();
     Bridge.createBridge('ClawMatePlatform').unRegisterMethod('floatingArchiveChanged').catch(() => {});
     Bridge.createBridge('ClawMatePlatform').unRegisterMethod('floatingNoteHomeArrived').catch(() => {});
@@ -202,7 +217,7 @@ struct Index {
     this.saveSettings(); this.persistChat();
     if (Number(router.getLength()) > 1) { router.back(); return true; }
     if (this.drawer) { this.drawer = false; return true; }
-    if (this.tab === MainTabIndex.Home && this.homeOverlayOpen) {
+    if (this.tab === MainTabIndex.Home && (this.homeOverlayOpen || this.dailyIssueOverlayOpen)) {
       AppStorage.setOrCreate('androidHomeBackRequested', Date.now()); return true;
     }
     if (this.tab === MainTabIndex.Mine && this.settingsSection >= 0) { this.settingsSection = -1; return true; }
@@ -255,6 +270,7 @@ struct Index {
     this.facade = new DataManagerFacade(context.filesDir);
     this.facade.ensureReady();
     this.secretaryDesk.restore(context.filesDir);
+    this.dailyIssues.restore(context.filesDir);
     this.cloudSpeech = new CloudSpeech({ filesDir: (): string => this.context().filesDir, sessionId: (): string => this.sessionId,
       message: (id: string): ChatMessage | undefined => this.messages.find((item: ChatMessage): boolean => item.id === id),
       update: (id: string, voice?: ChatVoiceMetadata): void => { let message = this.messages.find((item: ChatMessage): boolean => item.id === id);
@@ -262,6 +278,7 @@ struct Index {
       state: (id: string, status: VoiceInteractionStatus): void => { this.voiceMessageId = id; this.voiceStatus = status; },
       authorize: async (): Promise<void> => { await this.authorizeCloud(); } });
     PrivacyConsent.setRevokeHandler((): void => {
+      this.dailyIssues.pause();
       MemorySyncRun.revokeCloud();
       this.stopWechat();
       if (this.cloudSpeech?.ownsVoice()) { this.stopVoice(); }
@@ -273,6 +290,7 @@ struct Index {
     this.reloadSessions();
     if (this.sessions.length > 0) { await this.selectSession(this.sessions[0].id); }
     this.ready = true;
+    this.dailyIssues.recover(++this.dailyIssueForeground);
     WorkflowFormCatalog.initialize(context).catch((cause: Error): void => {
       AppLogger.warnCause('WorkflowFormCatalog', '节点表单预加载失败，打开编辑器时将重试', cause);
     });
@@ -306,7 +324,7 @@ struct Index {
     if (Number(router.getLength()) > 1) { await router.back({ url: 'pages/Index' }); }
     this.drawer = false;
     this.tab = MainTabIndex.Home;
-    if (this.homeOverlayOpen) { AppStorage.setOrCreate('androidHomeBackRequested', Date.now()); }
+    if (this.homeOverlayOpen || this.dailyIssueOverlayOpen) { AppStorage.setOrCreate('androidHomeBackRequested', Date.now()); }
   }
   private stopRuntime(): void {
     this.runtimeGeneration += 1;
@@ -926,7 +944,7 @@ struct Index {
               if (!existing.includes(runId)) {
                 assistant.codexRunIds = existing.concat([runId]);
                 this.messages = this.messages.slice();
-                this.scheduleChatSave();
+                this.persistChat();
               }
             }) : undefined, DEFAULT_SHARED_AGENT_BUDGETS,
             (raw: string): Promise<string> => CollectedMemory.share(raw, options, (): boolean => generation === this.generation), phone, memory);
@@ -1162,24 +1180,55 @@ struct Index {
           let effort = '';
           if (request.continueRunId.length === 0) {
             fallback.status = 'unavailable';
-            const target = await pickCodexChatTarget(this.getUIContext(), task, 0, delegationSession.startsWith('home-'));
+            const secretary = delegationSession.startsWith('home-');
+            let target = await pickCodexChatTarget(this.getUIContext(), task, 0, secretary);
+            this.ensureGeneration(generation);
+            if (target?.fromDefault === true) {
+              try { await validateConfiguredCodexTarget(target); }
+              catch (error) {
+                this.ensureGeneration(generation);
+                target = await pickCodexChatTarget(this.getUIContext(), task, 0, secretary, false,
+                  (error as Error).message || '默认配置暂不可用');
+              }
+            }
             this.ensureGeneration(generation);
             if (target === null) {
               fallback.status = 'rejected';
               fallback.error = '用户取消委托';
               return fallback;
             }
+            const chosen = target;
             const saved = await CodexCredentialStore.list();
-            const computer = saved.find(item => item.id === target.connectionId);
+            const computer = saved.find(item => item.id === chosen.connectionId);
             if (computer === undefined) { throw new Error('电脑连接已移除，请重新配对'); }
-            connectionId = target.connectionId; workspaceId = target.workspaceId;
-            model = target.settings?.model || '';
-            effort = target.settings?.effort || '';
+            connectionId = chosen.connectionId; workspaceId = chosen.workspaceId;
+            model = chosen.settings?.model || '';
+            effort = chosen.settings?.effort || '';
             expectedOrigin = computer.origin;
+            AiServiceAccess.requireAllowed();
+            PrivacyConsent.requireAccepted();
             task = await CollectedMemory.attachForCodex(question, task, this.context().filesDir,
               (computer.name || 'Codex 电脑') + '（' + computer.origin + '）', (): boolean => generation === this.generation);
           }
           this.ensureGeneration(generation);
+          AiServiceAccess.requireAllowed();
+          PrivacyConsent.requireAccepted();
+          if (!request.continueRunId && !delegationSession.startsWith('home-')) {
+            fallback.runId = await CodexDelegationReceipt.reserve({
+              task: task, sessionId: session, expectedOrigin: expectedOrigin,
+              connectionId: connectionId, workspaceId: workspaceId, model: model, effort: effort
+            });
+            this.ensureGeneration(generation);
+            onResult(fallback.runId);
+            AiServiceAccess.requireAllowed();
+            PrivacyConsent.requireAccepted();
+            fallback.status = 'disconnected';
+            if (await CodexDelegationReceipt.start(fallback.runId, session)) {
+              return await this.waitForCodexDelegation(fallback.runId, session, generation);
+            }
+            fallback.error = '委托回执已保存，可在任务卡片查看';
+            return fallback;
+          }
           fallback.status = 'disconnected';
           const started = JSON.parse(await bridge.callMethod('codexRunTaskStart', JSON.stringify({
             task: task, continueRunId: request.continueRunId, sessionId: session, expectedOrigin: expectedOrigin,
@@ -1230,6 +1279,25 @@ struct Index {
         AppStorage.setOrCreate('androidCodexLastRunId', runId);
       }
     };
+  }
+
+  private async waitForCodexDelegation(runId: string, session: string, generation: number): Promise<CodexRunOutcome> {
+    const deadline = Date.now() + 32 * 60 * 1000;
+    while (Date.now() < deadline) {
+      this.ensureGeneration(generation);
+      const current = await CodexDelegationReceipt.read(runId, session);
+      this.ensureGeneration(generation);
+      if (current !== null && (!current.busy || current.status === 'waitingApproval')) {
+        return {
+          ok: current.status === 'completed' && current.files.length === current.receivedIds.length && !current.error,
+          status: current.status, runId: runId, computer: current.computerName, answer: current.answer,
+          files: current.files, receivedIds: current.receivedIds, error: current.error
+        };
+      }
+      await new Promise<void>((resolve): void => { setTimeout(resolve, 700); });
+    }
+    return { ok: false, status: 'disconnected', runId: runId, computer: '', answer: '', files: [], receivedIds: [],
+      error: '远端任务尚未确认结束，可在任务卡片继续同步' };
   }
 
   private async delegateHomeNote(note: HomeNote, assignment: SecretaryAssignment, retry: boolean): Promise<void> {
@@ -1284,6 +1352,17 @@ struct Index {
   @Builder private Home() {
     HomePage({ active: this.tab === MainTabIndex.Home, navigationBottomInset: this.navigationInset(),
       comfortChatStore: this.comfort, desk: this.secretaryDesk, profile: this.profile,
+      dailyIssues: this.dailyIssues,
+      onGenerateDaily: async (retryId: string, day: string): Promise<void> => {
+        if (this.facade === null) { throw new Error('本机资料尚未就绪'); }
+        await this.authorizeCloud();
+        await this.dailyIssues.generate(this.facade, retryId, day);
+      },
+      onConfigureCodex: (): void => {
+        configureDefaultTarget(this.getUIContext()).catch((error: Error): void => {
+          showToastSafely(error.message || '无法设置 Codex 默认委托', 2500);
+        });
+      },
       taskSuggestions: this.suggestions, taskSuggestionsLoading: this.suggestionsLoading,
       comfortConcerns: this.concerns, comfortConcernsLoading: this.concernsLoading,
       onDailyReview: (): void => { this.tab = MainTabIndex.Task; this.homeReviewRequested = true; },
