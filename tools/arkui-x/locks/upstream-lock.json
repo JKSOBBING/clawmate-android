@@ -94,8 +94,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexClient.ets",
-      "ref": "4e86f6250c7739d0ea922e2379eeedad2d35d450",
-      "gitBlob": "a12ca241af00d71328305d545e590804ee9b9615"
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "edec7e645458d726aeb2ba6d0d7b6b6477a2fdae"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexConnectionViews.ets",
@@ -109,8 +109,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexHelpContent.ets",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
-      "gitBlob": "1eb9fc3434d5131d143853bff69559f2a96f7766"
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "5ad72a9dc29c8488d051adf45255942708967c92"
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexHelpPage.ets",
@@ -144,8 +144,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/codex/CodexTypes.ets",
-      "ref": "de19a91564fb02cf2bd4a9778856fb1113c1fd87",
-      "gitBlob": "41e18ec2030130c91b34ef9309d86a94e23e5ff4"
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "0120cc98e84758823b3d3dfa434f01a8bde51813"
     },
     {
       "path": "entry/src/main/ets/pages/collection/CollectionGroupDetailPage.ets",
@@ -381,6 +381,11 @@
       "path": "entry/src/main/ets/pages/home/HomeCodexHandoff.ets",
       "gitBlob": "58dbf69bf96c9da93d54661a5c3551ec69b4df6a",
       "ref": "ba8e250ffdb4c7b1724e04028029c9d4998b4054"
+    },
+    {
+      "path": "entry/src/main/ets/pages/home/HomeCodexAttachments.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "a2a0f317abf89eda0a0ce3e256066baa6c683d12"
     },
     {
       "path": "entry/src/main/ets/pages/collection/PersonalInfoSection.ets",

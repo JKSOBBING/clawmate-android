@@ -10,6 +10,7 @@ import { CollectionGroupingBuildResult, CollectionGroupingService, collectionTab
 import { HomeRecommendationBuildResult, HomeRecommendationService, homeRecommendationSection } from './HomeRecommendationService';
 import { dataManagerInfo } from './DataManagerLog';
 import { DataManagerImageResolver } from './DataManagerImageResolver';
+import { HomeCodexContext, HomeCodexContextService, HomeCodexRequest } from './HomeCodexContext';
 import { addGalleryDomainRecords } from '../platform/GalleryDomainRecords';
 import { CollectionGalleryDetailViewModel } from './DataManagerTypes';
 import { GalleryMemorySync } from '../utils/gallery/GalleryMemorySync';
@@ -270,6 +271,12 @@ export class DataManagerFacade {
   }
 
   loadCollectionSecretaryNote(): string { return collectionProfileNote(this.indexService.loadProfileState()); }
+
+  async prepareHomeCodexContext(request: HomeCodexRequest, ensureActive: () => void): Promise<HomeCodexContext> {
+    ensureActive();
+    this.ensureReady();
+    return new HomeCodexContextService(this.paths, this.storage, this.indexService).prepare(request, ensureActive);
+  }
 
   hasPublishedProfileClaims(): boolean { return this.indexService.loadProfileState().claim_count > 0; }
 

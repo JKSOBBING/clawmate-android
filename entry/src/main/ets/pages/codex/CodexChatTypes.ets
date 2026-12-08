@@ -7,6 +7,7 @@ export interface CodexChatTarget {
   workspaceId: string;
   settings?: CodexDelegationSettings;
   fromDefault?: boolean;
+  origin?: string;
 }
 
 export function delegationModelSettings(model: CodexModel): CodexDelegationSettings {

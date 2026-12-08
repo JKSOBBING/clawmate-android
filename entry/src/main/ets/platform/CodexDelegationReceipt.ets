@@ -9,6 +9,8 @@ export interface AndroidCodexDelegationRequest {
   model: string;
   effort: string;
   expectedOrigin: string;
+  title?: string;
+  imagePaths?: string[];
 }
 
 interface CodexDelegationReservation {
@@ -35,6 +37,8 @@ export interface CodexDelegationSnapshot {
   approvals: CodexApproval[];
   files: CodexLocalArtifact[];
   receivedIds: string[];
+  imageCount?: number;
+  uploadedImageCount?: number;
 }
 
 export class CodexDelegationReceipt {

@@ -8,6 +8,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -67,6 +69,7 @@ class CodexTransport(
 
     @Volatile
     private var client: OkHttpClient? = null
+    private var uploadClient: OkHttpClient? = null
 
     @Volatile
     private var baseUrl: String = ""
@@ -115,7 +118,12 @@ class CodexTransport(
         }
         baseUrl = origin
         token = connection.token
-        client = clientFactory(connection.caCertificate)
+        val transport = clientFactory(connection.caCertificate)
+        client = transport
+        uploadClient = transport.newBuilder()
+            .writeTimeout(UPLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(UPLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
         generation += 1
         onConfigureForTest?.invoke()
     }
@@ -128,6 +136,7 @@ class CodexTransport(
         active.clear()
         calls.forEach { runCatching { it.cancel() } }
         client = null
+        uploadClient = null
         token = ""
         baseUrl = ""
         gzipEnabled = true
@@ -142,6 +151,13 @@ class CodexTransport(
             active.remove(it)
             runCatching { it.cancel() }
         }
+    }
+
+    /** Stops an in-flight attachment without stopping or resubmitting a remote turn. */
+    @Synchronized
+    fun cancelUploads() {
+        val uploads = active.keys.filter { it.request().method == "POST" && it.request().url.encodedPath == UPLOAD_ROUTE }
+        uploads.forEach { it.cancel() }
     }
 
     fun isConfigured(): Boolean = token.isNotEmpty() && baseUrl.isNotEmpty()
@@ -176,7 +192,7 @@ class CodexTransport(
      * `GET [route]`.
      *
      * @param timeoutMs override for callers whose platform side limits how long one call may
-     *   block; clamped to [MIN_TIMEOUT_MS]..[CALL_TIMEOUT_MS].
+     *   block; clamped to the read route's deadline.
      * @throws CodexTransportException on cancellation, timeout, redirect, auth failure or transport loss.
      * @throws CodexHttpException when the bridge answers with a non-2xx status.
      */
@@ -211,13 +227,24 @@ class CodexTransport(
         val generationAtStart = generation
         // Only a read may be retried, and only once.
         val retryable = body == null && route != "/v1/health" && !route.contains("waitMs=")
-        val budgetMs = clampTimeout(timeoutMs, if (route == "/v1/health") HEALTH_TIMEOUT_MS else CALL_TIMEOUT_MS)
+        val uploading = body != null && route == UPLOAD_ROUTE
+        val budgetMs = clampTimeout(timeoutMs, when {
+            uploading -> UPLOAD_TIMEOUT_MS
+            route == "/v1/health" -> HEALTH_TIMEOUT_MS
+            route.contains("waitMs=") -> UPDATE_TIMEOUT_MS
+            else -> CALL_TIMEOUT_MS
+        })
+        val encoded = body?.toByteArray(Charsets.UTF_8)
+        val maximum = if (uploading) MAX_UPLOAD_BODY_BYTES else MAX_JSON_BODY_BYTES
+        if (encoded != null && encoded.size > maximum) {
+            throw CodexValidationException(if (uploading) "上传文件过大，请缩小文件后重试" else "Codex 请求内容过多，请精简后重试")
+        }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
         var attempt = 0
         while (true) {
             try {
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1L)
-                return fetchOnce(route, body, authenticated, generationAtStart, remainingMs)
+                return fetchOnce(route, encoded, authenticated, generationAtStart, remainingMs)
             } catch (e: CodexTransportException) {
                 if (generation != generationAtStart) throw CodexConnectionChangedException()
                 val backoff = RETRY_DELAY_MS + (0..RETRY_DELAY_JITTER_MS).random()
@@ -235,7 +262,7 @@ class CodexTransport(
 
     private suspend fun fetchOnce(
         route: String,
-        body: String?,
+        body: ByteArray?,
         authenticated: Boolean,
         generationAtStart: Int,
         remainingMs: Long,
@@ -258,17 +285,18 @@ class CodexTransport(
             // A Wi-Fi/USB change can leave sockets from the previous route in the pool.
             // Active calls keep their sockets. The next read can establish a fresh route.
             client?.connectionPool?.evictAll()
-            throw classify(e, call.request().url.host)
+            throw classify(e, call.request().url.host, body != null && route == UPLOAD_ROUTE)
         } finally {
             synchronized(this) { active.remove(call) }
         }
     }
 
     @Synchronized
-    private fun newCall(route: String, body: String?, authenticated: Boolean, generationAtStart: Int): Call {
+    private fun newCall(route: String, body: ByteArray?, authenticated: Boolean, generationAtStart: Int): Call {
         if (generation != generationAtStart) throw CodexConnectionChangedException()
         if (!isConfigured()) throw CodexValidationException("请先连接 Codex 服务器")
-        val http = client ?: throw CodexValidationException("请先连接 Codex 服务器")
+        val http = (if (body != null && route == UPLOAD_ROUTE) uploadClient else client)
+            ?: throw CodexValidationException("请先连接 Codex 服务器")
         val url = try {
             (baseUrl + route).toHttpUrl()
         } catch (e: IllegalArgumentException) {
@@ -282,7 +310,7 @@ class CodexTransport(
         // bytes, which the bridge sends for any body of 1024 bytes or more.
         if (!gzipEnabled) builder.header("Accept-Encoding", "identity")
         if (authenticated) builder.header("Authorization", "Bearer $token")
-        if (body == null) builder.get() else builder.post(body.toRequestBody(JSON_MEDIA_TYPE))
+        if (body == null) builder.get() else builder.post(OneShotBody(body.toRequestBody(JSON_MEDIA_TYPE)))
 
         return http.newCall(builder.build()).also { active[it] = generationAtStart }
     }
@@ -300,6 +328,8 @@ class CodexTransport(
                 throw CodexAuthException()
             }
             code == 429 -> throw CodexHttpException(429, "请求过于频繁，请稍后重试", false)
+            code == 408 && response.request.method == "POST" && response.request.url.encodedPath == UPLOAD_ROUTE ->
+                throw CodexHttpException(408, UPLOAD_TIMEOUT_MESSAGE, false)
         }
         if (response.header("Content-Encoding").equals("gzip", ignoreCase = true)) {
             // OkHttp normally removes this header when it inflates the response.
@@ -336,7 +366,7 @@ class CodexTransport(
     }
 
     /** Maps socket failures to safe, actionable messages without exposing exception details. */
-    internal fun classify(e: IOException, host: String): CodexNetworkException {
+    internal fun classify(e: IOException, host: String, uploading: Boolean = false): CodexNetworkException {
         val causes = generateSequence<Throwable>(e) { it.cause }.take(12).toList()
         val loopback = host == "localhost" || host == "::1" || host.startsWith("127.")
         return when {
@@ -355,7 +385,8 @@ class CodexTransport(
             causes.any { it is SocketTimeoutException ||
                 it is InterruptedIOException && it.message.orEmpty().contains("timeout", ignoreCase = true) } ->
                 CodexNetworkException(
-                    if (loopback) "电脑连接超时，请检查 USB 转发和电脑端桥接服务"
+                    if (uploading) UPLOAD_TIMEOUT_MESSAGE
+                    else if (loopback) "电脑连接超时，请检查 USB 转发和电脑端桥接服务"
                     else "电脑连接超时，请检查手机能否访问电脑，以及防火墙是否允许桥接端口", true,
                 )
             e is ConnectException -> CodexNetworkException(
@@ -369,17 +400,29 @@ class CodexTransport(
     /**
      * Bounds a caller-supplied timeout.
      *
-     * A platform bridge call cannot block longer than the host allows, so a request that
-     * asked for more is capped instead of being left to time out at the bridge. A zero or
-     * negative request keeps [fallback].
+     * Each route owns its deadline. A zero or negative override keeps [fallback].
      */
     private fun clampTimeout(requested: Long, fallback: Long): Long =
         if (requested <= 0L) fallback else requested.coerceIn(MIN_TIMEOUT_MS, fallback)
+
+    // Also suppresses OkHttp follow-up requests such as a 503 with "Retry-After: 0".
+    private class OneShotBody(private val encoded: RequestBody) : RequestBody() {
+        override fun contentType() = encoded.contentType()
+        override fun contentLength() = encoded.contentLength()
+        override fun isOneShot() = true
+        override fun writeTo(sink: BufferedSink) = encoded.writeTo(sink)
+    }
 
     companion object {
         const val CONNECT_TIMEOUT_MS: Long = 25_000
         const val CALL_TIMEOUT_MS: Long = 70_000
         const val HEALTH_TIMEOUT_MS: Long = 18_000
+        const val UPDATE_TIMEOUT_MS: Long = 35_000
+        const val UPLOAD_TIMEOUT_MS: Long = 5 * 60_000
+        const val UPLOAD_ROUTE = "/v1/uploads"
+        const val UPLOAD_TIMEOUT_MESSAGE = "上传文件超时，请检查与电脑的连接后手动重试"
+        private const val MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024
+        private const val MAX_JSON_BODY_BYTES = 64_000
         /** Shortest timeout worth issuing; below this a request should not be attempted. */
         const val MIN_TIMEOUT_MS: Long = 3_000
         const val RETRY_DELAY_MS: Long = 600

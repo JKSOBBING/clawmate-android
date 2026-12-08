@@ -15,6 +15,7 @@ import com.clawmate.platform.codex.CodexBackend
 import com.clawmate.platform.codex.CodexConnection
 import com.clawmate.platform.codex.CodexCredentialStore
 import com.clawmate.platform.codex.CodexHttpException
+import com.clawmate.platform.codex.CodexImageSource
 import com.clawmate.platform.codex.CodexNetworkException
 import com.clawmate.platform.codex.CodexRunException
 import com.clawmate.platform.codex.CodexTransport
@@ -36,6 +37,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -362,7 +364,19 @@ class CodexPlatformBridge(private val context: Context) {
             val requestId = java.util.UUID.randomUUID().toString()
             val model = request.text("model")
             val effort = request.text("effort")
-            CodexBackend.turnBody(requestId, task, emptyList(), model, effort)
+            val title = request.text("title").trim().replace(Regex("[\\s\\p{Cntrl}]+"), " ").take(40)
+            // The connector uses the first turn's leading text as the new desktop session title.
+            val titledTask = if (title.isNotEmpty() && task.lineSequence().firstOrNull() != title) "$title\n\n$task" else task
+            val paths = request["imagePaths"]?.let { payload ->
+                require(payload is JsonArray && payload.size <= CodexBackend.MAX_IMAGES) { "委托图片数量无效" }
+                payload.map { item ->
+                    require(item is JsonPrimitive && item.isString && item.content.length in 1..1024) { "委托图片路径无效" }
+                    item.content
+                }
+            }.orEmpty()
+            val images = CodexImageSource.seal(context.filesDir, sessionId, paths)
+            val attachmentBudget = List(images.size) { "a".repeat(128) }
+            CodexBackend.turnBody(requestId, titledTask, attachmentBudget, model, effort)
             val saved = credentials.list().firstOrNull { it.id == connectionId }
             val now = System.currentTimeMillis()
             runStore.save(CodexBackend.RunRecord(
@@ -371,7 +385,7 @@ class CodexPlatformBridge(private val context: Context) {
                 connectionId = connectionId,
                 workspaceId = workspaceId,
                 requestId = requestId,
-                taskText = task,
+                taskText = titledTask,
                 createdAt = now,
                 updatedAt = now,
                 computerName = saved?.name.orEmpty(),
@@ -380,6 +394,7 @@ class CodexPlatformBridge(private val context: Context) {
                 status = "reserved",
                 durable = true,
                 connectionIdentity = CodexBackend.connectionIdentity(connection),
+                images = images,
             ))
             runId
         } catch (error: Exception) {
@@ -398,6 +413,7 @@ class CodexPlatformBridge(private val context: Context) {
             busy -> run.status
             run.creatingTask && run.taskId.isEmpty() && run.status != "cancelled" -> "submissionUnknown"
             run.status == "starting" && run.submitted -> "disconnected"
+            run.status != "reserved" && run.canStart() -> "uploadFailed"
             run.status == "starting" && run.taskId.isNotEmpty() -> "failed"
             else -> run.status
         }
@@ -405,6 +421,7 @@ class CodexPlatformBridge(private val context: Context) {
             when (status) {
                 "submissionUnknown" -> "未能确认电脑端是否已创建会话，请先到原电脑核对"
                 "disconnected" -> "委托状态未确认，可以同步原任务"
+                "uploadFailed" -> "附件上传中断。已确认的图片已保留，可以重试未确认部分"
                 "failed" -> "手机端在下发任务前中断"
                 else -> ""
             }
@@ -432,6 +449,8 @@ class CodexPlatformBridge(private val context: Context) {
             put("answer", run.answer)
             put("error", error)
             put("dailySubject", run.dailySubject)
+            put("imageCount", run.images.size)
+            put("uploadedImageCount", run.uploadedImageIds.size)
             put("approvals", json.encodeToJsonElement(ListSerializer(CodexApproval.serializer()), run.approvals))
             put("files", json.encodeToJsonElement(ListSerializer(ChatArtifact.serializer()), files))
             put("receivedIds", buildJsonArray { files.filter { it.localPath.isNotEmpty() }.forEach { add(JsonPrimitive(it.id)) } })
@@ -440,7 +459,7 @@ class CodexPlatformBridge(private val context: Context) {
 
     fun codexDelegationStart(id: String, sessionId: String): Boolean = synchronized(delegationJobs) {
         val run = ownedDelegation(id, sessionId) ?: return false
-        if (run.status != "reserved" || run.creatingTask || run.submitted) return false
+        if (!run.canStart()) return false
         launchDelegation(run, followsTurn = true) { backend -> backend.startReserved(run, delegationHandlers) }
     }
 
@@ -465,7 +484,7 @@ class CodexPlatformBridge(private val context: Context) {
             operation.backend.cancel(id)
             return true
         }
-        if (run.status == "reserved" && !run.creatingTask && !run.submitted) {
+        if (run.canStart()) {
             run.status = "cancelled"
             run.error = "任务尚未下发"
             run.updatedAt = System.currentTimeMillis()

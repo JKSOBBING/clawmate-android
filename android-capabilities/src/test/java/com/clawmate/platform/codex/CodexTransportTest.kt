@@ -94,6 +94,38 @@ class CodexTransportTest {
     }
 
     @Test
+    fun `a server retry hint cannot replay a turn or an upload`() = runBlocking {
+        val transport = transport()
+        for (route in listOf("/v1/tasks/task-1/turns", CodexTransport.UPLOAD_ROUTE)) {
+            server.enqueue(MockResponse().setResponseCode(503).addHeader("Retry-After", "0")
+                .setBody("""{"error":"temporarily unavailable"}"""))
+            val failure = failureOf { transport.post(route, buildJsonObject { put("requestId", "r") }) }
+            assertEquals(503, (failure as CodexHttpException).status)
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `only the upload route receives the larger deadline and a dedicated timeout error`() = runBlocking {
+        val observed = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        val transport = transport(
+            CodexTransport.defaultClient("").newBuilder().addInterceptor { chain ->
+                observed += TimeUnit.NANOSECONDS.toMillis(chain.call().timeout().timeoutNanos())
+                chain.proceed(chain.request())
+            }.build(),
+        )
+        server.enqueue(MockResponse().setResponseCode(408))
+        val failure = failureOf { transport.post(CodexTransport.UPLOAD_ROUTE, buildJsonObject {}) }
+        assertEquals(CodexTransport.UPLOAD_TIMEOUT_MESSAGE, failure.message)
+        server.enqueue(MockResponse().setBody("""{"ready":true}"""))
+        transport.get("/v1/info")
+        val (upload, info) = observed.toList()
+        assertTrue(upload in 290_000..CodexTransport.UPLOAD_TIMEOUT_MS)
+        assertTrue(info in 60_000..CodexTransport.CALL_TIMEOUT_MS)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `a 401 is reported as an auth failure and not retried`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"denied"}"""))
 

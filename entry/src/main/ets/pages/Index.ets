@@ -46,7 +46,7 @@ import Bridge from '@arkui-x.bridge';
 import { ChatImages } from '../platform/ChatImages';
 import { SharedAgent, DEFAULT_SHARED_AGENT_BUDGETS } from '../platform/SharedAgent';
 import { CodexDelegation } from '../platform/SharedAgent';
-import { CodexToolRequest, CodexRunOutcome } from '../platform/CodexTool';
+import { CodexToolRequest, CodexRunOutcome, codexImageDelegationTask } from '../platform/CodexTool';
 import { ChatContext } from '../platform/ChatContext';
 import { CollectionReminderService } from '../utils/CollectionReminderService';
 import { MemoryQuery } from '../platform/MemoryQuery';
@@ -57,7 +57,10 @@ import { MikaMemory } from '../platform/MikaMemory';
 import { phoneSetupGuide } from '../platform/PhoneSetup';
 import { CodexCredentialStore } from '../pages/codex/CodexCredentialStore';
 import { configureDefaultTarget, pickCodexChatTarget, validateConfiguredCodexTarget } from '../pages/codex/CodexChatTargetPicker';
+import { validCodexChatRunId } from '../pages/codex/CodexChatTypes';
+import { CodexConfirm } from '../platform/CodexConfirm';
 import { CodexDelegationReceipt } from '../platform/CodexDelegationReceipt';
+import { prepareCodexChatAttachments, prepareHomeCodexAttachments } from '../pages/home/HomeCodexAttachments';
 import { DailyIssueDesk } from './home/daily/DailyIssueDesk';
 import { AndroidWorkflow } from '../platform/AndroidWorkflow';
 import { AndroidWechatCollection } from '../platform/AndroidWechatCollection';
@@ -82,6 +85,14 @@ interface MikaPhoneReceipt { status: string; message: string; setupIssue?: strin
 interface CaptureResult { v: number; status: string; uri: string; }
 
 interface HomeModelState { suggestions: HomeTaskSuggestion[]; concerns: HomeComfortConcern[]; }
+interface CodexMaterialHandoff {
+  title: string;
+  preview: string;
+  paths: string[];
+  secretary: boolean;
+  ensureActive: () => void;
+  beforeReserve: () => void;
+}
 
 @Entry
 @Component
@@ -880,8 +891,16 @@ struct Index {
     }
   }
 
-  private async sendMessage(allowCodex: boolean = true): Promise<void> {
+  private async sendMessage(allowCodex: boolean = true, delegateImages: boolean = false): Promise<void> {
     if (this.sending || this.thinking || (this.cloudInput.trim().length === 0 && this.pendingImages.length === 0)) { return; }
+    if (delegateImages && this.pendingImages.length === 0) { return; }
+    if (allowCodex && this.pendingImages.length > 0) {
+      const codexTask = codexImageDelegationTask(this.cloudInput);
+      if (delegateImages || codexTask) {
+        await this.sendCodexImages(codexTask || this.cloudInput.trim() || '请分析这次选中的图片。');
+        return;
+      }
+    }
     this.sending = true; this.preparing = true; this.stopAsr();
     let generation = ++this.generation;
     let selected = this.pendingImages.slice();
@@ -1063,6 +1082,113 @@ struct Index {
       }
     } catch (error) { if (generation === this.generation) { showToastSafely((error as Error).message, 3000); } }
     finally { memory?.close(); if (!stored) { ChatImages.discard(paths); } if (generation === this.generation) { this.preparing = false; this.sending = false; } }
+  }
+
+  private async sendCodexImages(task: string): Promise<void> {
+    if (task.length > 12000) { showToastSafely('委托说明太长，请精简后重试'); return; }
+    const input = this.cloudInput;
+    const selected = this.pendingImages.slice();
+    const previews = this.pendingImagePreviews.slice();
+    let generation = ++this.generation;
+    let session = '';
+    let temporary: string[] = [];
+    let retained: string[] = [];
+    this.sending = true; this.preparing = true; this.stopAsr();
+    try {
+      await this.authorizeCloud();
+      this.ensureGeneration(generation);
+      if (this.mode !== CHAT_MODE_CLOUD_AGENT || this.activeRecord === null) {
+        this.createSession(CHAT_MODE_CLOUD_AGENT);
+        this.pendingImages = selected; this.pendingImagePreviews = previews;
+        generation = this.generation; this.sending = true; this.preparing = true;
+      }
+      session = this.sessionId;
+      const files = this.context().filesDir;
+      const ensureActive = (): void => {
+        this.ensureGeneration(generation);
+        AiServiceAccess.requireAllowed(); PrivacyConsent.requireAccepted();
+        if (session !== this.sessionId || !ChatSessionStorage.sessionExists(files, session)) {
+          throw new Error('会话已变化，请重新确认委托');
+        }
+      };
+      const ensureDraft = (): void => {
+        ensureActive();
+        if (input !== this.cloudInput || selected.length !== this.pendingImages.length ||
+          selected.some((uri: string, index: number): boolean => uri !== this.pendingImages[index] ||
+            previews[index] !== this.pendingImagePreviews[index])) {
+          throw new Error('文字或附件已变化，请重新确认委托');
+        }
+      };
+      ensureDraft();
+      const urls: string[] = [];
+      for (let i = 0; i < selected.length; i++) {
+        const preview = previews[i] || '';
+        urls.push(preview.startsWith('data:image/jpeg;base64,') ? preview :
+          (await ChatImages.prepare([selected[i]], (): boolean => generation !== this.generation))[0]);
+        ensureDraft();
+      }
+      temporary = ChatImages.save(files, session, urls, task).paths;
+      const attachments = prepareCodexChatAttachments(files, session, temporary, ensureDraft);
+      if (attachments.paths.length === 0) { throw new Error('没有可交给 Codex 的图片，请重新选择'); }
+      const notice = attachments.notices.join('；');
+      const preview = task + (notice ? '\n\n附件检查：' + notice : '');
+      const handoff: CodexMaterialHandoff = {
+        title: '', preview: preview, paths: attachments.paths, secretary: false, ensureActive: ensureActive,
+        beforeReserve: (): void => {
+          ensureDraft();
+          const now = Date.now();
+          this.appendCodexTranscript(session, createChatMessage('user-codex-' + now.toString(), 'user', 'chat',
+            task, now, [], '', attachments.paths));
+          retained = attachments.paths;
+          this.cloudInput = ''; this.clearPendingImages(); this.preparing = false; this.thinking = true;
+        }
+      };
+      const result = await this.codexDelegation(task, generation, session,
+        (runId: string): void => { this.appendCodexReceipt(session, runId); }, handoff).run({ task: task, continueRunId: '' });
+      if (generation === this.generation && !result.runId && result.status !== 'rejected') {
+        if (retained.length > 0) { this.appendCodexNotice(session, result.error || 'Codex 委托未开始'); }
+        else { showToastSafely(result.error || 'Codex 委托未开始'); }
+      }
+    } catch (error) {
+      if (generation === this.generation) { showToastSafely((error as Error).message || '图片委托未开始'); }
+    } finally {
+      ChatImages.discard(temporary.filter((path: string): boolean => !retained.includes(path)));
+      if (generation === this.generation) { this.preparing = false; this.sending = false; this.thinking = false; }
+    }
+  }
+
+  private appendCodexTranscript(sessionId: string, message: ChatMessage): void {
+    const files = this.context().filesDir;
+    if (sessionId === this.sessionId && this.activeRecord !== null) {
+      const previous = this.messages;
+      const updatedAt = this.activeRecord.updatedAt;
+      this.messages = previous.concat([message]);
+      this.activeRecord.updatedAt = message.createdAt;
+      try { this.persistChat(); }
+      catch (error) {
+        this.messages = previous;
+        this.activeRecord.messages = previous;
+        this.activeRecord.updatedAt = updatedAt;
+        throw error as Error;
+      }
+      return;
+    }
+    if (ChatSessionStorage.appendMessage(files, sessionId, message) === null) {
+      throw new Error('原聊天已移除');
+    }
+    this.reloadSessions();
+  }
+
+  private appendCodexReceipt(sessionId: string, runId: string): void {
+    const message = createChatMessage('codex-' + runId, 'assistant', 'chat', 'Codex 委托', Date.now());
+    message.codexRunIds = [runId];
+    this.appendCodexTranscript(sessionId, message);
+  }
+
+  private appendCodexNotice(sessionId: string, notice: string): void {
+    const now = Date.now();
+    this.appendCodexTranscript(sessionId,
+      createChatMessage('codex-notice-' + now.toString(), 'system', 'context_notice', notice, now));
   }
 
   private async handlePhoneSetup(id: string, retry: boolean): Promise<void> {
@@ -1260,12 +1386,17 @@ struct Index {
    * outcome is unknown is reported as such so the model does not resend it.
    */
   private codexDelegation(question: string, generation: number, delegationSession: string = this.sessionId,
-    onResult: (runId: string) => void = (_runId: string): void => {}): CodexDelegation {
+    onResult: (runId: string) => void = (_runId: string): void => {},
+    material?: CodexMaterialHandoff): CodexDelegation {
     return {
       run: async (request: CodexToolRequest): Promise<CodexRunOutcome> => {
         let fallback: CodexRunOutcome = {
           ok: false, status: 'failed', runId: '', computer: '', answer: '',
           files: [], receivedIds: [], error: ''
+        };
+        const ensureActive = (): void => {
+          if (material !== undefined) { material.ensureActive(); }
+          else { this.ensureGeneration(generation); }
         };
         try {
           const bridge = Bridge.createBridge('ClawMatePlatform');
@@ -1278,18 +1409,30 @@ struct Index {
           let effort = '';
           if (request.continueRunId.length === 0) {
             fallback.status = 'unavailable';
-            const secretary = delegationSession.startsWith('home-');
-            let target = await pickCodexChatTarget(this.getUIContext(), task, 0, secretary);
-            this.ensureGeneration(generation);
+            const preview = material?.preview || task;
+            const imageCount = material?.paths.length || 0;
+            const secretary = material?.secretary === true;
+            ensureActive();
+            let target = await pickCodexChatTarget(this.getUIContext(), preview, imageCount, secretary);
+            ensureActive();
             if (target?.fromDefault === true) {
-              try { await validateConfiguredCodexTarget(target); }
+              try {
+                const verified = await validateConfiguredCodexTarget(target);
+                ensureActive();
+                if (verified !== undefined) { target.origin = verified.origin; }
+                if (material !== undefined) {
+                  const images = imageCount > 0 ? '\n将发送 ' + imageCount.toString() + ' 张图片。' : '';
+                  if (!await CodexConfirm.ask(this.getUIContext(), '确认 Codex 委托',
+                    verified.label + '\n\n' + preview + images, '取消', '确认委托')) { target = null; }
+                }
+              }
               catch (error) {
-                this.ensureGeneration(generation);
-                target = await pickCodexChatTarget(this.getUIContext(), task, 0, secretary, false,
+                ensureActive();
+                target = await pickCodexChatTarget(this.getUIContext(), preview, imageCount, secretary, false,
                   (error as Error).message || '默认配置暂不可用');
               }
             }
-            this.ensureGeneration(generation);
+            ensureActive();
             if (target === null) {
               fallback.status = 'rejected';
               fallback.error = '用户取消委托';
@@ -1299,30 +1442,35 @@ struct Index {
             const saved = await CodexCredentialStore.list();
             const computer = saved.find(item => item.id === chosen.connectionId);
             if (computer === undefined) { throw new Error('电脑连接已移除，请重新配对'); }
+            if (chosen.origin && chosen.origin !== computer.origin) { throw new Error('电脑连接地址已变化，请重新确认'); }
             connectionId = chosen.connectionId; workspaceId = chosen.workspaceId;
             model = chosen.settings?.model || '';
             effort = chosen.settings?.effort || '';
             expectedOrigin = computer.origin;
             AiServiceAccess.requireAllowed();
             PrivacyConsent.requireAccepted();
-            task = await CollectedMemory.attachForCodex(question, task, this.context().filesDir,
-              (computer.name || 'Codex 电脑') + '（' + computer.origin + '）', (): boolean => generation === this.generation);
+            if (material === undefined) {
+              task = await CollectedMemory.attachForCodex(question, task, this.context().filesDir,
+                (computer.name || 'Codex 电脑') + '（' + computer.origin + '）', (): boolean => generation === this.generation);
+            }
           }
-          this.ensureGeneration(generation);
+          ensureActive();
           AiServiceAccess.requireAllowed();
           PrivacyConsent.requireAccepted();
-          if (!request.continueRunId && !delegationSession.startsWith('home-')) {
+          if (!request.continueRunId) {
+            material?.beforeReserve();
             fallback.runId = await CodexDelegationReceipt.reserve({
               task: task, sessionId: session, expectedOrigin: expectedOrigin,
-              connectionId: connectionId, workspaceId: workspaceId, model: model, effort: effort
+              connectionId: connectionId, workspaceId: workspaceId, model: model, effort: effort,
+              title: material?.title, imagePaths: material?.paths
             });
-            this.ensureGeneration(generation);
+            ensureActive();
             onResult(fallback.runId);
             AiServiceAccess.requireAllowed();
             PrivacyConsent.requireAccepted();
             fallback.status = 'disconnected';
             if (await CodexDelegationReceipt.start(fallback.runId, session)) {
-              return await this.waitForCodexDelegation(fallback.runId, session, generation);
+              return await this.waitForCodexDelegation(fallback.runId, session, ensureActive);
             }
             fallback.error = '委托回执已保存，可在任务卡片查看';
             return fallback;
@@ -1379,12 +1527,12 @@ struct Index {
     };
   }
 
-  private async waitForCodexDelegation(runId: string, session: string, generation: number): Promise<CodexRunOutcome> {
+  private async waitForCodexDelegation(runId: string, session: string, ensureActive: () => void): Promise<CodexRunOutcome> {
     const deadline = Date.now() + 32 * 60 * 1000;
     while (Date.now() < deadline) {
-      this.ensureGeneration(generation);
+      ensureActive();
       const current = await CodexDelegationReceipt.read(runId, session);
-      this.ensureGeneration(generation);
+      ensureActive();
       if (current !== null && (!current.busy || current.status === 'waitingApproval')) {
         return {
           ok: current.status === 'completed' && current.files.length === current.receivedIds.length && !current.error,
@@ -1425,21 +1573,73 @@ struct Index {
           answered ? '已收到回复，可在独立聊天会话中查看。' : '未确认收到完整回复，请查看原会话。', session);
         return;
       }
-      const context = assignment.context;
-      if (!context) { throw new Error('事项已更新，请重新打开'); }
-      const task = [context.title, context.description, assignment.goal || context.goal].filter((line: string): boolean => !!line).join('\n');
-      const result = await this.codexDelegation(task, this.generation, 'home-' + Date.now()).run({ task: task, continueRunId: '' });
-      const state: SecretaryJobState = result.ok ? 'finished' : result.status === 'rejected' || result.status === 'cancelled' ? 'cancelled' :
-        result.status === 'disconnected' || result.runId.length > 0 ? 'review' : 'failed';
-      this.secretaryDesk.update(note.key, state, (result.answer || result.error || '请在 Codex 工作台查看任务进度。').slice(0, 1200), result.runId);
+      await this.delegateHomeNoteToCodex(note, assignment);
     } catch (error) {
       this.secretaryDesk.update(note.key, 'failed', (error as Error).message || '交办失败');
     }
   }
 
+  private async delegateHomeNoteToCodex(note: HomeNote, assignment: SecretaryAssignment): Promise<void> {
+    const request = assignment.context;
+    const facade = this.facade;
+    if (!request) { throw new Error('事项已更新，请重新打开'); }
+    if (facade === null) { throw new Error('个人记忆尚未就绪，请稍后再试'); }
+    await this.authorizeCloud();
+    const files = this.context().filesDir;
+    let sessionId = '';
+    let savedImages: string[] = [];
+    let materialsSaved = false;
+    const ensureActive = (): void => {
+      AiServiceAccess.requireAllowed(); PrivacyConsent.requireAccepted();
+      if (this.facade !== facade || (sessionId && !ChatSessionStorage.sessionExists(files, sessionId))) {
+        throw new Error('原聊天或资料已移除，操作已停止');
+      }
+    };
+    try {
+      ensureActive();
+      const context = await facade.prepareHomeCodexContext(request, ensureActive);
+      ensureActive();
+      sessionId = ChatSessionStorage.createSession(files, CHAT_MODE_CLOUD_AGENT).id;
+      if (ChatSessionStorage.renameSession(files, sessionId, context.title) === null) {
+        throw new Error('无法命名本次委托的聊天');
+      }
+      this.reloadSessions();
+      this.secretaryDesk.update(note.key, 'running', '正在整理原文和截图…', sessionId);
+      const attachments = await prepareHomeCodexAttachments(files, sessionId, context.imageRefs, ensureActive,
+        context.imageSources);
+      savedImages = attachments.paths;
+      ensureActive();
+      const imageNote = '关联截图 ' + attachments.paths.length.toString() + ' 张' +
+        (attachments.sources.length > 0 ? '，对应 ' + attachments.sources.join('、') : '') + '。' +
+        (attachments.notices.length > 0 ? '\n' + attachments.notices.join('；') : '');
+      const now = Date.now();
+      this.appendCodexTranscript(sessionId, createChatMessage('user-home-codex-' + now.toString(), 'user', 'chat',
+        context.message + '\n\n' + imageNote, now, [], '', savedImages));
+      materialsSaved = true;
+      const task = context.prompt + '\n\n' + imageNote;
+      const preview = context.title + '\n' + (request.userGoal || request.goal || request.description).slice(0, 350) +
+        '\n\n' + context.message.slice(0, 600) + '\n\n' + imageNote + '\n完整材料保存在这张便签对应的聊天。';
+      const handoff: CodexMaterialHandoff = {
+        title: context.title, preview: preview, paths: savedImages, secretary: true,
+        ensureActive: ensureActive, beforeReserve: ensureActive
+      };
+      const result = await this.codexDelegation(task, this.generation, sessionId,
+        (runId: string): void => { this.appendCodexReceipt(sessionId, runId); }, handoff).run({ task: task, continueRunId: '' });
+      const state: SecretaryJobState = result.ok ? 'finished' : result.status === 'rejected' || result.status === 'cancelled' ?
+        'cancelled' : result.runId ? 'review' : 'failed';
+      const summary = (result.answer || result.error || '请在对应聊天查看委托进度。').slice(0, 1200);
+      if (!result.runId) {
+        this.appendCodexNotice(sessionId, result.status === 'rejected' ? '委托已取消，材料保留在此聊天。' : summary);
+      }
+      this.secretaryDesk.update(note.key, state, summary);
+    } finally {
+      if (!materialsSaved && savedImages.length > 0) { ChatImages.discard(savedImages); }
+    }
+  }
+
   private openSecretaryJob(job: SecretaryJob): void {
-    if (job.route === 'codex') { this.tab = MainTabIndex.Codex; return; }
-    if ((job.route === 'qwen' || job.route === 'phone') && job.sessionId.length > 0) {
+    if (job.route === 'codex' && validCodexChatRunId(job.sessionId)) { this.tab = MainTabIndex.Codex; return; }
+    if ((job.route === 'codex' || job.route === 'qwen' || job.route === 'phone') && job.sessionId.length > 0) {
       if (this.sessionId === job.sessionId) { this.tab = MainTabIndex.Chat; return; }
       if (this.sending || this.thinking) { showToastSafely('请先完成当前聊天'); return; }
       this.tab = MainTabIndex.Chat;
@@ -1505,6 +1705,7 @@ struct Index {
       cloudThinking: this.thinking || this.preparing, pendingImageAttachmentUris: this.pendingImagePreviews, sessionDrawerOpen: this.drawer,
       modelLoaded: this.selectedGguf(), localThinking: this.thinking || this.preparing, localChatCancelable: this.thinking || this.preparing,
       onRunCloudPlanner: async (): Promise<void> => { await this.sendMessage(); },
+      onDelegateImages: async (): Promise<void> => { await this.sendMessage(true, true); },
       onCancelCloudChat: (): void => { this.cancelChat(); this.persistChat(); },
       onCancelLocalChat: (): void => { this.cancelChat(); this.persistChat(); },
       onOpenSessionDrawer: (): void => { this.drawer = true; }, onCloseSessionDrawer: (): void => { this.drawer = false; },

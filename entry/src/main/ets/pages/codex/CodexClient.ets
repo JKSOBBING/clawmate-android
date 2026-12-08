@@ -13,7 +13,7 @@
 import Bridge from '@arkui-x.bridge';
 import { util } from '@kit.ArkTS';
 import { codexResponseText } from './CodexResponseText';
-import { checkCodexJsonBudget } from '../../utils/CodexRequestBudget';
+import { checkCodexJsonBudget, CODEX_UPLOAD_ROUTE } from '../../utils/CodexRequestBudget';
 import {
   CodexConnection, CodexEnvelope, CodexCreateBody, CodexTurnBody, CodexUploadBody, CodexApprovalBody,
   normalizeCodexOrigin, validCodexToken, validCodexCa, CodexPairBody, CodexPairingBundle, validateCodexPairing,
@@ -57,6 +57,9 @@ interface CodexPolledReply {
 // How long one exchange may take, and how often to ask. The native side keeps its own
 // timeouts; these only bound how long the page keeps polling for the answer.
 const EXCHANGE_DEADLINE_MS: number = 60000;
+const UPDATE_DEADLINE_MS: number = 35000;
+const UPLOAD_TIMEOUT_MS: number = 5 * 60000;
+const UPLOAD_DEADLINE_MS: number = UPLOAD_TIMEOUT_MS + 30000;
 const EXCHANGE_POLL_MS: number = 120;
 
 export class CodexClient {
@@ -64,11 +67,12 @@ export class CodexClient {
   private token: string = '';
   private caCertificate: string = '';
   private generation: number = 0;
+  private updateGeneration: number = 0;
   private pending: string[] = [];
   private updatePending: string[] = [];
   private compressionEnabled: boolean = true;
   private chunkBytes: number = 1024 * 1024;
-  onReachability: (reachable: boolean, message: string) => void = () => {};
+  onReachability: (reachable: boolean, message: string, startedAt: number) => void = () => {};
 
   /**
    * Performs one exchange through the native side without blocking its thread.
@@ -77,7 +81,8 @@ export class CodexClient {
    * that long is reported as an ANR. The native side therefore starts the exchange and
    * returns a ticket, and this polls until the answer is ready.
    */
-  private static async exchangeOnce(payload: string): Promise<string> {
+  private static async exchangeOnce(payload: string, deadlineMs: number, timeoutMessage: string,
+    active: () => boolean): Promise<string> {
     const raw = await CodexClient.bridge().callMethod('codexRequestStart', payload) as string;
     const started = JSON.parse(raw) as CodexTicket;
     if (started === null) { throw new Error('无法开始请求，请重新连接'); }
@@ -85,22 +90,26 @@ export class CodexClient {
       // The native side answered immediately (a validation failure with no exchange).
       return raw;
     }
-    const deadline = Date.now() + EXCHANGE_DEADLINE_MS;
-    while (Date.now() < deadline) {
-      const polled = JSON.parse(
-        await CodexClient.bridge().callMethod('codexRequestPoll', started.ticket) as string) as CodexPolledReply;
-      if (polled !== null && polled.status === 'pending') {
-        await new Promise<void>((resolve): void => { setTimeout(resolve, EXCHANGE_POLL_MS); });
-        continue;
+    const deadline = Date.now() + deadlineMs;
+    let consumed: boolean = false;
+    try {
+      while (active() && Date.now() < deadline) {
+        const polled = JSON.parse(
+          await CodexClient.bridge().callMethod('codexRequestPoll', started.ticket) as string) as CodexPolledReply;
+        if (polled !== null && polled.status === 'pending') {
+          await new Promise<void>((resolve): void => { setTimeout(resolve, EXCHANGE_POLL_MS); });
+          continue;
+        }
+        consumed = true;
+        if (polled !== null && polled.status === 'expired') { break; }
+        return JSON.stringify(polled);
       }
-      if (polled !== null && polled.status === 'expired') {
-        throw new Error('请求超时，请同步会话后重试');
+      throw new Error(active() ? timeoutMessage : '请求已取消或连接已更换');
+    } finally {
+      if (!consumed) {
+        CodexClient.bridge().callMethod('codexRequestCancel', started.ticket).catch((): void => {});
       }
-      // Anything that is not a pending/expired marker is the exchange result itself.
-      return JSON.stringify(polled);
     }
-    await CodexClient.bridge().callMethod('codexRequestCancel', started.ticket);
-    throw new Error('请求超时，请同步会话后重试');
   }
 
   private static bridge(): ESObject { return Bridge.createBridge('ClawMatePlatform'); }
@@ -123,8 +132,8 @@ export class CodexClient {
   close(): void {
     this.generation++;
     this.cancelPending(this.pending);
-    this.cancelPending(this.updatePending);
-    this.pending = []; this.updatePending = [];
+    this.cancelTaskUpdates();
+    this.pending = [];
     this.token = ''; this.origin = ''; this.caCertificate = '';
     this.chunkBytes = 1024 * 1024; this.compressionEnabled = true;
   }
@@ -135,6 +144,7 @@ export class CodexClient {
   }
 
   cancelTaskUpdates(): void {
+    this.updateGeneration++;
     this.cancelPending(this.updatePending); this.updatePending = [];
   }
 
@@ -161,10 +171,17 @@ export class CodexClient {
     authenticated: boolean): Promise<CodexEnvelope> {
     if (!this.origin || !this.token) { throw new Error('请先连接 Codex 服务器'); }
     const generation = this.generation;
+    const updateGeneration = this.updateGeneration;
     const id = util.generateRandomUUID(true);
-    this.pending.push(id);
-    const isUpdate = route.includes('waitMs=');
-    if (isUpdate) { this.updatePending.push(id); }
+    const isUpdate = body === undefined && route.includes('waitMs=');
+    const uploading = body !== undefined && route === CODEX_UPLOAD_ROUTE;
+    const startedAt = Date.now();
+    const active = (): boolean => generation === this.generation &&
+      (!isUpdate || updateGeneration === this.updateGeneration);
+    if (isUpdate) { this.updatePending.push(id); } else { this.pending.push(id); }
+    const deadlineMs = uploading ? UPLOAD_DEADLINE_MS : isUpdate ? UPDATE_DEADLINE_MS : EXCHANGE_DEADLINE_MS;
+    const timeoutMessage = uploading ? '上传文件超时，请检查与电脑的连接后手动重试' :
+      isUpdate ? '会话同步等待超时' : '请求超时，请同步会话后重试';
     try {
       const encoded = body === undefined ? undefined : JSON.stringify(body);
       if (encoded !== undefined) { checkCodexJsonBudget(route, encoded); }
@@ -173,21 +190,22 @@ export class CodexClient {
         body: encoded, authenticated: authenticated,
         caCertificate: this.caCertificate, token: this.token,
         // The deadline includes any native retry and stays below the bridge polling deadline.
-        timeoutMs: route === '/v1/health' ? 15000 : route === '/v1/pair' ? 18000 : 45000,
+        timeoutMs: uploading ? UPLOAD_TIMEOUT_MS : isUpdate ? 30000 :
+          route === '/v1/health' ? 15000 : route === '/v1/pair' ? 18000 : 45000,
         expectGzip: this.compressionEnabled
       };
-      const raw = await CodexClient.exchangeOnce(JSON.stringify(payload));
-      if (generation !== this.generation) { throw new Error('连接已更换'); }
+      const raw = await CodexClient.exchangeOnce(JSON.stringify(payload), deadlineMs, timeoutMessage, active);
+      if (!active()) { throw new Error('请求已取消或连接已更换'); }
       const response = JSON.parse(raw) as CodexNativeResponse;
       if (response.failure && response.failure.length > 0) {
-        if (response.transportFailure) { this.onReachability(false, response.failure); }
+        if (response.transportFailure) { this.onReachability(false, response.failure, startedAt); }
         throw new Error(response.failure);
       }
       if (response.gzipUnsupported && this.compressionEnabled) {
         this.compressionEnabled = false;
         throw new Error('压缩响应未能解析，将改用普通传输，请同步会话后重试');
       }
-      if (response.status !== 401) { this.onReachability(true, ''); }
+      if (response.status !== 401) { this.onReachability(true, '', startedAt); }
       if (response.status >= 300 && response.status < 400) {
         throw new Error('服务器重定向已拒绝，请填写最终 HTTPS 地址');
       }
@@ -196,7 +214,7 @@ export class CodexClient {
           const pairingError = JSON.parse(response.text) as CodexEnvelope;
           throw new Error(pairingError.error || '配对码无效，请在电脑端重新生成');
         }
-        this.onReachability(false, '连接授权已失效，请重新配对');
+        this.onReachability(false, '连接授权已失效，请重新配对', startedAt);
         throw new Error('令牌无效或已撤销，请在连接设置中更新');
       }
       if (response.status === 429) { throw new Error('请求过于频繁，请稍后重试'); }

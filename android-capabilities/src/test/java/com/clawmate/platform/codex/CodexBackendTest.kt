@@ -189,6 +189,75 @@ class CodexBackendTest {
     }
 
     @Test
+    fun `attachment retry resumes the known empty task and reuses only acknowledged uploads`() = runBlocking {
+        val credentials = store()
+        val runs = ReceiptStore()
+        val imageDir = File(dir.canonicalFile, "chat-sessions/assets/s1").apply { mkdirs() }
+        val one = File(imageDir, "one.jpg").apply { writeBytes(byteArrayOf(-1, -40, -1, 1)) }
+        val two = File(imageDir, "two.jpg").apply { writeBytes(byteArrayOf(-1, -40, -1, 2)) }
+        val sources = CodexImageSource.seal(dir, "s1", listOf("file://" + one.path, two.path))
+        val run = reserve(credentials, runs).copy(images = sources).also(runs::save)
+        server.dispatcher = object : Dispatcher() {
+            var secondAttempts = 0
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/v1/info" -> ok(info())
+                "/v1/tasks", "/v1/tasks/task-1" -> ok(task(status = "idle", turnId = "", requestId = ""))
+                "/v1/uploads" -> {
+                    val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    when (body["name"]!!.jsonPrimitive.content) {
+                        "one.jpg" -> ok("""{"attachment":{"id":"image-1","name":"one.jpg","image":true,"size":4}}""")
+                        "two.jpg" -> if (++secondAttempts == 1) MockResponse().setResponseCode(408)
+                            else ok("""{"attachment":{"id":"image-2","name":"two.jpg","image":true,"size":4}}""")
+                        else -> MockResponse().setResponseCode(400)
+                    }
+                }
+                "/v1/tasks/task-1/turns" -> {
+                    val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    check(body["attachments"].toString() == """["image-1","image-2"]""")
+                    check(body["requestId"]?.jsonPrimitive?.content == run.requestId)
+                    ok(task(status = "completed", requestId = run.requestId))
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        assertTrue(runCatching {
+            backend(credentials).apply { runStore = runs }.startReserved(run, RecordingHandlers())
+        }.isFailure)
+        val failed = checkNotNull(runs.load(run.id))
+        assertEquals("uploadFailed", failed.status)
+        assertFalse(failed.submitted)
+        assertEquals(listOf("image-1"), failed.uploadedImageIds)
+        assertEquals(listOf("/v1/info", "/v1/tasks", "/v1/uploads", "/v1/uploads"), executedPaths())
+
+        backend(credentials).apply { runStore = runs }.startReserved(failed, RecordingHandlers())
+        val completed = checkNotNull(runs.load(run.id))
+        assertEquals("completed", completed.status)
+        assertTrue(completed.submitted)
+        assertFalse(completed.canStart())
+        assertEquals(listOf("/v1/info", "/v1/tasks/task-1", "/v1/uploads", "/v1/tasks/task-1", "/v1/tasks/task-1/turns"),
+            executedPaths())
+    }
+
+    @Test
+    fun `sealing accepts only images of the owning session and binds their exact bytes`() {
+        val owner = File(dir.canonicalFile, "chat-sessions/assets/s1").apply { mkdirs() }
+        val other = File(dir.canonicalFile, "chat-sessions/assets/s2").apply { mkdirs() }
+        val original = byteArrayOf(-1, -40, -1, 4)
+        val one = File(owner, "one.jpg").apply { writeBytes(original) }
+        val duplicate = File(owner, "duplicate.jpg").apply { writeBytes(original) }
+        val foreign = File(other, "two.jpg").apply { writeBytes(original) }
+        val text = File(owner, "text.jpg").apply { writeText("just text") }
+        val sealed = CodexImageSource.seal(dir, "s1", listOf("file://" + one.path, duplicate.path, one.path))
+        assertEquals(1, sealed.size)
+        assertTrue(sealed.single().verifiedBytes().contentEquals(original))
+        assertTrue(runCatching { CodexImageSource.seal(dir, "s1", listOf(foreign.path)) }.isFailure)
+        assertTrue(runCatching { CodexImageSource.seal(dir, "s1", listOf(text.path)) }.isFailure)
+        assertTrue(runCatching { CodexImageSource.seal(dir, "s1", List(7) { one.path }) }.isFailure)
+        one.writeBytes(byteArrayOf(-1, -40, -1, 5))
+        assertTrue(runCatching { sealed.single().verifiedBytes() }.isFailure)
+    }
+
+    @Test
     fun `replacing a pairing at the same address prevents the reserved run from reaching that server`() = runBlocking {
         val credentials = store()
         val runs = ReceiptStore()

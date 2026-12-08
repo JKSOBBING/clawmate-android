@@ -101,6 +101,8 @@ export struct CodexChatRunCard {
 
   private receiptStatus(status: string): string {
     if (status === 'reserved') { return '待发送'; }
+    if (status === 'uploading') { return '正在上传附件'; }
+    if (status === 'uploadFailed') { return '附件待重传'; }
     if (status === 'submissionUnknown') { return '提交待确认'; }
     return codexChatStatus(status);
   }
@@ -122,6 +124,12 @@ export struct CodexChatRunCard {
         Text('请在对应电脑的 Codex 工作台核对任务是否已创建。')
           .fontSize(12).fontColor(AppTheme.text('#747B87'))
       }
+      if ((this.receipt.status === 'uploading' || this.receipt.status === 'uploadFailed') &&
+        (this.receipt.imageCount || 0) > 0) {
+        Text('已上传 ' + (this.receipt.uploadedImageCount || 0).toString() + ' / ' +
+          (this.receipt.imageCount || 0).toString() + ' 张图片')
+          .fontSize(12).fontColor(AppTheme.text('#747B87'))
+      }
       if (this.missingFiles() > 0) {
         Text(this.missingFiles().toString() + ' 个交付文件待接收')
           .fontSize(12).fontColor(AppTheme.text('#747B87'))
@@ -134,8 +142,9 @@ export struct CodexChatRunCard {
           } })
       }, (approval: CodexApproval): string => approval.id)
       Row({ space: 8 }) {
-        if (this.receipt.status === 'reserved') {
-          Button('发送委托').enabled(!this.sending && !this.receipt.busy).onClick((): void => {
+        if ((this.receipt.status === 'reserved' || this.receipt.status === 'uploadFailed') && !this.receipt.submitted) {
+          Button(this.receipt.status === 'uploadFailed' ? '重试上传' : '发送委托')
+            .enabled(!this.sending && !this.receipt.busy).onClick((): void => {
             this.receiptAction((): Promise<boolean> => CodexDelegationReceipt.start(this.runId, this.sessionId));
           })
         }
@@ -144,8 +153,8 @@ export struct CodexChatRunCard {
             this.receiptAction((): Promise<boolean> => CodexDelegationReceipt.sync(this.runId, this.sessionId));
           })
         }
-        if (this.receipt.status === 'starting' || this.receipt.status === 'running' ||
-          this.receipt.status === 'waitingApproval') {
+        if (this.receipt.status === 'starting' || this.receipt.status === 'uploading' ||
+          this.receipt.status === 'running' || this.receipt.status === 'waitingApproval') {
           Button('请求停止').enabled(!this.sending).onClick((): void => {
             this.receiptAction((): Promise<boolean> => CodexDelegationReceipt.cancel(this.runId, this.sessionId));
           })

@@ -167,7 +167,7 @@ const index = fs.readFileSync(path.join(here, '../../entry/src/main/ets/pages/In
 const delegation = index.match(/^  private codexDelegation\([^]*?^  \}/m)?.[0];
 assert.ok(delegation, 'shared Android delegation entry');
 assert.match(index, /this\.codexDelegation\(text, generation, this\.sessionId, \(runId: string\)/);
-assert.match(index, /this\.codexDelegation\(task, this\.generation, 'home-'/);
+assert.match(index, /this\.delegateHomeNoteToCodex\(note, assignment\)/);
 const receiptId = '123e4567-e89b-42d3-a456-426614174000';
 function delegationHost(session, pick, validate = async () => {}, policy = {}) {
   const operations = [];
@@ -190,34 +190,46 @@ function delegationHost(session, pick, validate = async () => {}, policy = {}) {
     },
     pickCodexChatTarget: pick,
     validateConfiguredCodexTarget: validate,
+    CodexConfirm: { ask: async (_ui, title, preview) => {
+      operations.push(['confirm', title, preview]);
+      return policy.confirm !== false;
+    } },
     AiServiceAccess: { requireAllowed: () => policy.requireAllowed?.() },
     PrivacyConsent: { requireAccepted: () => policy.requireAccepted?.() },
-    CodexCredentialStore: { list: async () => [{ id: 'pc', origin: 'https://pc.example' }] },
-    CollectedMemory: { attachForCodex: async (_question, task) => task }
+    CodexCredentialStore: { list: async () => [{ id: 'pc', origin: policy.origin || 'https://pc.example' }] },
+    CollectedMemory: { attachForCodex: async (_question, task) => {
+      assert.ok(!policy.material, 'a scoped handoff must not attach extra sources');
+      return task;
+    } }
   });
   Object.assign(host, { generation: 1, sessionId: session, getUIContext: () => ({}),
     ensureGeneration: () => {}, context: () => ({ filesDir: '' }) });
   const run = async (save = id => operations.push(['save', id])) =>
-    host.codexDelegation('测试', 1, session, save).run({ task: '测试', continueRunId: '' });
+    host.codexDelegation('测试', 1, session, save, policy.material).run({ task: '测试', continueRunId: '' });
   return { operations, run };
 }
 
-for (const session of ['chat-a', 'home-123']) {
+for (const session of ['chat-a', 'chat-note']) {
+  const secretary = session === 'chat-note';
+  const material = secretary ? { secretary: true, title: '便签标题', preview: '委托资料', paths: ['file:///chat-note/photo.jpg'],
+    ensureActive() {}, beforeReserve() {} } : undefined;
   for (const settings of [{ model: 'alternate', effort: 'high' }, { model: 'alternate', effort: '' }, null]) {
-    const { operations, run } = delegationHost(session, async (_ui, _task, _count, secretary) => {
-      assert.equal(secretary, session.startsWith('home-'));
+    const { operations, run } = delegationHost(session, async (_ui, task, count, fromSecretary) => {
+      assert.equal(fromSecretary, secretary);
+      assert.equal(task, material?.preview || '测试');
+      assert.equal(count, material?.paths.length || 0);
       return settings && { connectionId: 'pc', workspaceId: 'dir', settings };
-    });
+    }, undefined, { material });
     const result = await run();
     const request = { task: '测试', sessionId: session, expectedOrigin: 'https://pc.example',
       connectionId: 'pc', workspaceId: 'dir', ...settings };
     if (settings === null) {
       assert.equal(result.status, 'rejected');
       assert.deepEqual(operations, []);
-    } else if (session.startsWith('home-')) {
-      assert.deepEqual(operations, [['legacy-start', { ...request, continueRunId: '' }]]);
     } else {
-      assert.deepEqual(operations, [['reserve', request], ['save', receiptId], ['start', receiptId, session]]);
+      assert.deepEqual(operations, [['reserve', material ?
+        { ...request, title: material.title, imagePaths: material.paths } : request],
+      ['save', receiptId], ['start', receiptId, session]]);
       assert.equal(result.runId, receiptId);
       assert.equal(result.status, 'disconnected');
     }
@@ -226,6 +238,95 @@ for (const session of ['chat-a', 'home-123']) {
 }
 
 const target = { connectionId: 'pc', workspaceId: 'dir', settings: { model: 'alternate', effort: '' } };
+const currentImages = ['file:///chat-a/photo.jpg'];
+const imageHandoff = { title: '', preview: '使用这张图片', paths: currentImages, secretary: false,
+  ensureActive() {}, beforeReserve() {} };
+const verifiedTarget = { origin: 'https://pc.example', label: '已配对电脑 · 工作目录' };
+const declinedImages = delegationHost('chat-a', async () => ({ ...target, fromDefault: true }),
+  async () => verifiedTarget, { material: imageHandoff, confirm: false });
+const declinedResult = await declinedImages.run();
+check('a saved default destination still requires new consent for this image set', () => {
+  assert.equal(declinedResult.status, 'rejected');
+  assert.deepEqual(declinedImages.operations, [
+    ['confirm', '确认 Codex 委托', '已配对电脑 · 工作目录\n\n使用这张图片\n将发送 1 张图片。']
+  ]);
+});
+const movedTarget = delegationHost('chat-a', async () => ({ ...target, origin: verifiedTarget.origin }),
+  undefined, { material: imageHandoff, origin: 'https://replaced.example' });
+const movedResult = await movedTarget.run();
+check('a pairing address change after material confirmation prevents reserving a task', () => {
+  assert.match(movedResult.error, /连接地址已变化/);
+  assert.deepEqual(movedTarget.operations, []);
+});
+
+const navigation = index.match(/^  private openSecretaryJob\([^]*?^  \}/m)?.[0];
+assert.ok(navigation);
+const navigator = runInNewContext(stripTypeScriptTypes('class Host { ' + navigation + ' }; new Host()'), {
+  validCodexChatRunId: id => id === receiptId,
+  MainTabIndex: { Chat: 1, Codex: 2 }
+});
+check('a home Codex note reopens its own named transcript and legacy receipts still open the workbench', () => {
+  const opened = [];
+  Object.assign(navigator, { sessionId: 'chat-other', selectSession: id => opened.push(id) });
+  navigator.openSecretaryJob({ route: 'codex', sessionId: 'chat-note' });
+  assert.equal(navigator.tab, 1);
+  assert.deepEqual(opened, ['chat-note']);
+  navigator.openSecretaryJob({ route: 'codex', sessionId: receiptId });
+  assert.equal(navigator.tab, 2);
+});
+
+const homeHandoff = index.match(/^  private async delegateHomeNoteToCodex\([^]*?^  \}/m)?.[0];
+assert.ok(homeHandoff);
+const homeOperations = [];
+const HomeHost = runInNewContext(stripTypeScriptTypes('class Host { ' + homeHandoff + ' }; Host'), {
+  CHAT_MODE_CLOUD_AGENT: 'cloud_agent',
+  ChatSessionStorage: {
+    sessionExists: (_files, id) => id === 'chat-note',
+    createSession: (_files, mode) => { homeOperations.push(['create', mode]); return { id: 'chat-note' }; },
+    renameSession: (_files, id, title) => { homeOperations.push(['name', id, title]); return {}; }
+  },
+  AiServiceAccess: { requireAllowed() {} }, PrivacyConsent: { requireAccepted() {} },
+  createChatMessage: (_id, _role, _kind, content, _date, _trace, _first, paths) => ({ content, paths }),
+  prepareHomeCodexAttachments: async (_files, session, refs, guard, sources) => {
+    guard();
+    homeOperations.push(['prepare-images', session, [...refs], [...sources]]);
+    return { paths: ['file:///chat-note/photo.jpg'], sources: ['[S1]'], notices: [] };
+  },
+  ChatImages: { discard() { throw Error('referenced images must stay in the chat'); } }
+});
+const homeHost = Object.assign(new HomeHost(), {
+  generation: 1, sessionId: 'chat-other', context: () => ({ filesDir: '/private' }),
+  authorizeCloud: async () => { homeOperations.push(['authorize']); }, reloadSessions() {},
+  facade: { async prepareHomeCodexContext(_request, guard) {
+    guard();
+    return { title: '便签标题', message: '[S1] 原文', prompt: '实际目标\n[S1] 原文',
+      imageRefs: ['capture'], imageSources: ['[S1]'] };
+  } },
+  secretaryDesk: { update: (_key, status, _message, sessionId) => homeOperations.push(['note', status, sessionId]) },
+  appendCodexTranscript: (id, message) => homeOperations.push(['save-transcript', id, message.content, [...message.paths]]),
+  appendCodexReceipt: (id, runId) => homeOperations.push(['save-receipt', id, runId]),
+  codexDelegation: (task, _generation, id, onResult, material) => ({
+    async run() {
+      assert.match(task, /实际目标\n\[S1\] 原文/);
+      assert.equal(id, 'chat-note');
+      assert.equal(material.title, '便签标题');
+      assert.deepEqual([...material.paths], currentImages.map(value => value.replace('chat-a', 'chat-note')));
+      onResult(receiptId);
+      return { ok: false, status: 'uploadFailed', runId: receiptId, answer: '', error: '上传中断' };
+    }
+  })
+});
+await homeHost.delegateHomeNoteToCodex({ key: 'fixture' }, { context: { goal: '实际目标' } });
+check('a note preserves evidence and its resumable receipt in an independent named chat', () => {
+  assert.equal(homeHost.sessionId, 'chat-other');
+  assert.deepEqual(homeOperations, [
+    ['authorize'], ['create', 'cloud_agent'], ['name', 'chat-note', '便签标题'], ['note', 'running', 'chat-note'],
+    ['prepare-images', 'chat-note', ['capture'], ['[S1]']],
+    ['save-transcript', 'chat-note', '[S1] 原文\n\n关联截图 1 张，对应 [S1]。', ['file:///chat-note/photo.jpg']],
+    ['save-receipt', 'chat-note', receiptId], ['note', 'review', undefined]
+  ]);
+});
+
 const interruptedSave = delegationHost('chat-a', async () => target);
 const saveFailed = await interruptedSave.run(() => { throw new Error('无法保存会话'); });
 check('failed chat receipt attachment never dispatches', () => {

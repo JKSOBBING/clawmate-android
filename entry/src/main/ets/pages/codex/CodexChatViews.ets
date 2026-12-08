@@ -57,6 +57,7 @@ export struct CodexHistoryDrawer {
   onScope: (scope: string) => void = () => {};
   onRefresh: () => void = () => {};
   onMore: () => void = () => {};
+  onSharingHelp: () => void = () => {};
 
   private caption(item: CodexTaskSummary): string {
     const name = this.workspaces.find((workspace: CodexWorkspace) => workspace.id === item.workspaceId)?.name || '';
@@ -91,15 +92,20 @@ export struct CodexHistoryDrawer {
             .fontColor(AppTheme.text(this.scope === 'computer' ? '#5968FF' : '#747B87'))
             .enabled(!this.busy).onClick(() => { this.onScope('computer'); })
         }.width('100%')
-        if (this.scope === 'computer') {
-          Row({ space: 8 }) {
-            Text(this.supportsComputerHistory ? '已授权项目中的本地会话' : '请升级电脑端以查看已有会话')
-              .fontSize(11).fontColor(AppTheme.text('#747B87')).layoutWeight(1)
+        Row({ space: 8 }) {
+          Text(this.scope === 'phone' ? '手机发起的会话' : this.supportsComputerHistory ?
+            '已授权项目中的本地会话' : '当前连接器不支持查看电脑会话')
+            .fontSize(11).fontColor(AppTheme.text('#747B87')).layoutWeight(1)
+          if (this.scope === 'computer' && !this.supportsComputerHistory) {
+            Button('查看指引').fontSize(12).height(32).padding({ left: 10, right: 10 })
+              .backgroundColor(Color.Transparent).fontColor(AppTheme.text('#5968FF'))
+              .onClick(() => { this.onSharingHelp(); })
+          } else {
             Button(this.loading ? '读取中' : '刷新').fontSize(12).height(32).padding({ left: 10, right: 10 })
               .backgroundColor(Color.Transparent).fontColor(AppTheme.text('#5968FF'))
-              .enabled(!this.busy && !this.loading && this.supportsComputerHistory).onClick(() => { this.onRefresh(); })
-          }.width('100%')
-        }
+              .enabled(!this.loading).onClick(() => { this.onRefresh(); })
+          }
+        }.width('100%')
         if (this.notice) {
           Text(this.notice).fontSize(12).lineHeight(18).fontColor(AppTheme.text('#B94D4D')).width('100%')
         }

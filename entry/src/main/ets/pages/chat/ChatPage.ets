@@ -88,6 +88,7 @@ export struct ChatPage {
   onToggleTaskTrace: (id: string) => void = () => {};
   onToggleThinking: (id: string) => void = () => {};
   onRunCloudPlanner: () => Promise<void> = async () => {};
+  onDelegateImages: () => Promise<void> = async () => {};
   onCancelCloudChat: () => void = () => {};
   onCancelLocalChat: () => void = () => {};
   onSubmitCloudTask: () => Promise<void> = async () => {};
@@ -603,11 +604,25 @@ export struct ChatPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(AppTheme.text('#111827'))
             .maxLines(1)
-          Text('将随下一条消息发送')
-            .fontSize(10)
-            .fontColor(AppTheme.text('#7B8392'))
-            .margin({ top: 2 })
-            .maxLines(1)
+          if (this.isCloudMode()) {
+            Button('交给 Codex', { type: ButtonType.Normal })
+              .fontSize(12)
+              .fontColor(AppTheme.text('#3853CE'))
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0 })
+              .height(30)
+              .enabled(!this.isBusy())
+              .onClick(async (): Promise<void> => {
+                this.dismissChatInput();
+                await this.onDelegateImages();
+              })
+          } else {
+            Text('将随下一条消息发送')
+              .fontSize(10)
+              .fontColor(AppTheme.text('#7B8392'))
+              .margin({ top: 2 })
+              .maxLines(1)
+          }
         }
         .margin({ left: 10 })
         .alignItems(HorizontalAlign.Start)

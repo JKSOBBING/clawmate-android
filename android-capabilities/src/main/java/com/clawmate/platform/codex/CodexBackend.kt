@@ -83,7 +83,7 @@ class CodexBackend(
         runRequest(request, handlers)
 
     suspend fun startReserved(run: RunRecord, handlers: ChatHandlers) {
-        check(run.durable && run.status == "reserved" && !run.creatingTask && !run.submitted)
+        check(run.canStart())
         runRequest(ChatRequest(run.sessionId, run.taskText), handlers, run)
     }
 
@@ -137,7 +137,8 @@ class CodexBackend(
             if (target.effort.isNotEmpty()) {
                 val advertised = model.supportedReasoningEfforts.any { it.reasoningEffort == target.effort }
                 // Older connectors may report the default without enumerating the supported efforts.
-                val legacyDefault = previous != null && model.supportedReasoningEfforts.isEmpty() &&
+                val legacyDefault = (previous != null || run.durable && run.taskId.isNotEmpty()) &&
+                    model.supportedReasoningEfforts.isEmpty() &&
                     target.effort == model.defaultReasoningEffort
                 if (target.model.isEmpty() || (!advertised && !legacyDefault)) {
                     throw CodexValidationException("电脑端可用的思考强度已变更，请重新发起委托并选择")
@@ -150,7 +151,12 @@ class CodexBackend(
             transport.setArtifactChunkBytes(info?.artifactChunkBytes ?: 0L)
             val initialTurn = turnBody(run.requestId, request.text, emptyList(), run.model, run.effort)
 
-            val taskId = if (previous != null) {
+            val taskId = if (run.durable && run.taskId.isNotEmpty()) {
+                // A failed upload has a known empty desktop session. Resume that session,
+                // never an unrelated desktop session or one that somebody already used.
+                readEmptyReservedTask(run)
+                run.taskId
+            } else if (previous != null) {
                 run.taskId = previous.taskId
                 val envelope = transport.get("/v1/tasks/${previous.taskId}", timeoutMs = POLL_TIMEOUT_MS)
                 val task = envelope.task
@@ -182,15 +188,24 @@ class CodexBackend(
             if (!CodexTypes.isValidTaskId(taskId)) throw CodexValidationException("电脑返回的会话编号无效")
             run.taskId = taskId
             if (run.durable) {
+                run.creatingTask = false
                 saveRun(run)
                 stopBeforeSubmission(run, current)
             }
 
-            val attachments = uploadImages(run, request.imagePaths)
+            val attachments = if (run.durable && run.images.isNotEmpty()) {
+                uploadReservedImages(run, current, handlers).also {
+                    // A desktop user may have changed the session while attachments were in flight.
+                    readEmptyReservedTask(run)
+                    stopBeforeSubmission(run, current)
+                }
+            } else uploadImages(run, request.imagePaths)
             val turnBody = if (attachments.isEmpty()) initialTurn
                 else turnBody(run.requestId, request.text, attachments, run.model, run.effort)
             coroutineContext.ensureActive()
             // Record intent before the POST so a lost answer is reconciled by reading.
+            run.status = "starting"
+            run.error = ""
             run.submitted = true
             saveRun(run)
             current.submitted = true
@@ -214,6 +229,11 @@ class CodexBackend(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (run.durable && current.stopRequested && !run.submitted && !run.creatingTask) {
+                run.status = "cancelled"
+                run.error = "任务尚未下发"
+                saveRun(run)
+            }
             if (run.durable) recordProblem(run, e)
             when (e) {
                 is ChatBackendUnavailableException -> throw e
@@ -238,6 +258,7 @@ class CodexBackend(
         if (runId.isNotEmpty()) pendingStopId = runId
         active?.let { run -> if (runId.isEmpty() || run.id == runId) run.stopRequested = true }
         transport.cancelTaskUpdates()
+        transport.cancelUploads()
     }
 
     private suspend fun connect(connectionId: String, expectedIdentity: String = "") {
@@ -269,10 +290,50 @@ class CodexBackend(
             }
             val encoded = java.util.Base64.getEncoder().encodeToString(file.readBytes())
             val envelope = transport.postTyped(
-                "/v1/uploads",
+                CodexTransport.UPLOAD_ROUTE,
                 CodexUploadBody(workspaceId = run.workspaceId, name = file.name, base64 = encoded, image = true),
             )
             ids += envelope.attachment?.id ?: throw CodexValidationException("电脑未确认图片上传")
+        }
+        return ids
+    }
+
+    private suspend fun readEmptyReservedTask(run: RunRecord) {
+        if (!CodexTypes.isValidTaskId(run.taskId)) throw CodexValidationException("电脑返回的会话编号无效")
+        val task = transport.get("/v1/tasks/${run.taskId}", timeoutMs = SHORT_TIMEOUT_MS).task
+        if (task == null || task.id != run.taskId || task.workspaceId != run.workspaceId ||
+            task.status != "idle" || task.turnId.isNotEmpty() || !task.lastRequestId.isNullOrEmpty()
+        ) {
+            run.status = "failed"
+            throw CodexValidationException("电脑端会话已变化，任务未下发")
+        }
+    }
+
+    private suspend fun uploadReservedImages(run: RunRecord, current: ActiveRun, handlers: ChatHandlers): List<String> {
+        val ids = run.uploadedImageIds.toMutableList()
+        if (ids.size > run.images.size || ids.any { !CodexTypes.isValidTaskId(it) } || ids.toSet().size != ids.size) {
+            throw CodexValidationException("已上传附件的回执无效，任务未下发")
+        }
+        run.status = "uploading"
+        run.error = ""
+        saveRun(run)
+        for (index in ids.size until run.images.size) {
+            coroutineContext.ensureActive()
+            stopBeforeSubmission(run, current)
+            handlers.onStatus("uploading", "正在上传图片 ${index + 1}/${run.images.size}")
+            val source = run.images[index]
+            val bytes = source.verifiedBytes()
+            stopBeforeSubmission(run, current)
+            val upload = transport.postTyped(
+                CodexTransport.UPLOAD_ROUTE,
+                CodexUploadBody(run.workspaceId, source.name, java.util.Base64.getEncoder().encodeToString(bytes), image = true),
+            ).attachment
+            if (upload == null || !CodexTypes.isValidTaskId(upload.id) || upload.id in ids ||
+                upload.name != source.name || upload.size != source.size.toLong() || !upload.image
+            ) throw CodexValidationException("电脑未确认图片上传，任务未下发")
+            ids += upload.id
+            run.uploadedImageIds = ids.toList()
+            saveRun(run)
         }
         return ids
     }
@@ -493,6 +554,7 @@ class CodexBackend(
             run.creatingTask && run.taskId.isEmpty() -> "submissionUnknown"
             run.submitted && run.status !in setOf("completed", "failed") -> "disconnected"
             run.submitted -> run.status
+            run.status == "uploading" || run.status == "uploadFailed" -> "uploadFailed"
             else -> "failed"
         }
         run.error = error.message ?: "Codex 委托连接中断"
@@ -624,7 +686,13 @@ class CodexBackend(
         var revision: Long = 0,
         var approvals: List<CodexApproval> = emptyList(),
         var dailySubject: String = "",
-    )
+        val images: List<CodexImageSource> = emptyList(),
+        var uploadedImageIds: List<String> = emptyList(),
+    ) {
+        fun canStart(): Boolean = durable && !creatingTask && !submitted &&
+            (status == "reserved" ||
+                (images.isNotEmpty() && status in setOf("uploadFailed", "uploading", "starting") && CodexTypes.isValidTaskId(taskId)))
+    }
 
     /** Storage for delegation records, implemented in the app layer. */
     interface CodexRunStore {

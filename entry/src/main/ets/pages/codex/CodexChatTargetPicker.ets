@@ -18,6 +18,11 @@ interface DefaultTarget extends CodexChatTarget {
   settings: CodexDelegationSettings;
 }
 
+export interface VerifiedCodexTarget {
+  origin: string;
+  label: string;
+}
+
 function readDefaultTarget(raw: string = AppStorage.get<string>(CODEX_DELEGATION_DEFAULT_KEY) || ''): DefaultTarget | null {
   if (!raw) { return null; }
   try {
@@ -67,7 +72,7 @@ function requireDelegationSupport(info: CodexEnvelope): void {
   }
 }
 
-export async function validateConfiguredCodexTarget(target: CodexChatTarget): Promise<void> {
+export async function validateConfiguredCodexTarget(target: CodexChatTarget): Promise<VerifiedCodexTarget> {
   if (!target.connectionId || !target.workspaceId || !target.settings?.model) { throw new Error('请先设置默认 Codex 配置'); }
   const settings = target.settings;
   const connection = await CodexCredentialStore.load(target.connectionId);
@@ -77,7 +82,8 @@ export async function validateConfiguredCodexTarget(target: CodexChatTarget): Pr
     client.configure(connection);
     const info = await client.call('/v1/info');
     requireDelegationSupport(info);
-    if (!info.workspaces?.some((workspace: CodexWorkspace): boolean => workspace.id === target.workspaceId)) {
+    const workspace = info.workspaces?.find((item: CodexWorkspace): boolean => item.id === target.workspaceId);
+    if (!workspace) {
       throw new Error('默认工作目录已移除，请重新选择');
     }
     const model = info.models?.find((candidate: CodexModel): boolean => (candidate.model || candidate.id) === settings.model);
@@ -85,6 +91,8 @@ export async function validateConfiguredCodexTarget(target: CodexChatTarget): Pr
     if (settings.effort && !model.supportedReasoningEfforts?.some(item => item.reasoningEffort === settings.effort)) {
       throw new Error('默认思考强度已不可用，请重新选择');
     }
+    const computerName = readDefaultTarget()?.computerName || 'Codex 电脑';
+    return { origin: connection.origin, label: computerName + '（' + connection.origin + '） · ' + workspace.name };
   } finally { client.close(); }
 }
 
@@ -118,6 +126,7 @@ async function selectTarget(uiContext: UIContext, task: string, imageCount: numb
   const client = new CodexClient();
   let closed = false;
   let info: CodexEnvelope = {};
+  let verifiedOrigin = '';
   const loadProjects = async (index: number): Promise<void> => {
     const connection = await CodexCredentialStore.load(saved[index].id);
     if (closed) { return; }
@@ -126,6 +135,7 @@ async function selectTarget(uiContext: UIContext, task: string, imageCount: numb
     info = await client.call('/v1/info');
     if (!info.ready || !info.workspaces?.length) { throw new Error('电脑连接器尚未就绪或没有工作目录'); }
     if (configuring) { requireDelegationSupport(info); }
+    verifiedOrigin = connection.origin;
   };
   try {
     if (selected < 0) {
@@ -150,7 +160,7 @@ async function selectTarget(uiContext: UIContext, task: string, imageCount: numb
     if (index === null) { return null; }
     const workspace = workspaces[index];
     if (workspace === undefined) { return null; }
-    const project = computer.name + ' · ' + workspace.name;
+    const project = computer.name + '（' + verifiedOrigin + '） · ' + workspace.name;
     const summary = configuring ? project + '\n\n新的 Codex 委托会使用此配置。每项委托有独立会话，允许修改工作目录，额外操作仍需批准。' :
       project + '\n\n' + task + '\n\n将新建独立会话，允许工作目录内修改，额外操作请求批准。' +
         (imageCount > 0 ? '\n会发送本条消息附带的 ' + imageCount + ' 张图片。' : '') +
@@ -163,6 +173,6 @@ async function selectTarget(uiContext: UIContext, task: string, imageCount: numb
       saveDefaultTarget(ArkJSON.stringify(target));
     }
     if (useSecretary) { setSecretaryTarget(computer.id, workspace.id); }
-    return { connectionId: computer.id, workspaceId: workspace.id, settings: settings };
+    return { connectionId: computer.id, workspaceId: workspace.id, settings: settings, origin: verifiedOrigin };
   } finally { closed = true; client.close(); }
 }

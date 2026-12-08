@@ -145,10 +145,13 @@ await check('the source generator detects changed upstream method and configurat
 // commit/cancel/image integration rather than a reimplementation of the flow.
 const indexSource = read('entry/src/main/ets/pages/Index.ets');
 const send = indexSource.match(/  private async sendMessage\([^]*?\n  \}/)[0];
+const imageIntent = read('entry/src/main/ets/platform/CodexTool.ets')
+  .match(/export function codexImageDelegationTask\([^]*?\n\}/)[0];
 function sender({ failSave = false, failCreation = false, images = false, noSession = false } = {}) {
-  const value = record(); let sent, toast, discarded = [], cameraDeleted = false;
+  const value = record(); let sent, toast, delegated, discarded = [], cameraDeleted = false;
   const { Sender } = module('class Sender {\n' + send + '\n}', 'Sender', {
     ...types, ...budget, ChatContext, CHAT_MODE_CLOUD_AGENT: 'cloud_agent', nowIsoLocal: () => '2026-10-26',
+    codexImageDelegationTask: module(imageIntent, 'codexImageDelegationTask').codexImageDelegationTask,
     AppStorage: { get: key => key === 'chatContextCompressionThresholdPercent' ? '50' : '2' },
     AiServiceAccess: { requireAllowed() {} }, PrivacyConsent: { requireAccepted() {} },
     Bridge: { createBridge: () => ({ callMethod: async () => false }) }, DEFAULT_SHARED_AGENT_BUDGETS: {},
@@ -168,8 +171,9 @@ function sender({ failSave = false, failCreation = false, images = false, noSess
     ensureGeneration(generation) { if (generation !== this.generation) throw new Error('cancelled'); },
     createSession() { cameraDeleted = this.pendingImages.length > 0; this.pendingImages = []; this.generation++; if (failCreation) throw new Error('create failed'); this.activeRecord = types.createEmptyChatSession('new', 'cloud_agent', 1); this.messages = []; },
     persistChat() { this.activeRecord.messages = this.messages; if (failSave) throw new Error('disk unavailable'); },
-    clearPendingImages() { this.pendingImages = []; }, scheduleChatSave() {}, codexDelegation: () => undefined });
-  return { object, value, result: () => ({ sent, toast, discarded }) };
+    clearPendingImages() { this.pendingImages = []; }, scheduleChatSave() {}, codexDelegation: () => undefined,
+    async sendCodexImages(task) { delegated = task; } });
+  return { object, value, result: () => ({ sent, toast, discarded, delegated }) };
 }
 await check('actual send persists a summary with complete original history and one initial system message', async () => {
   const fixture = sender(); const original = fixture.value.messages[0].content;
@@ -187,6 +191,14 @@ await check('a completed transport with no assistant text leaves a visible retry
   assert.equal(notice.kind, 'context_notice');
   assert.equal(notice.streamingActive, false);
   assert.match(notice.content, /模型没有返回正文/);
+});
+await check('an explicit image delegation leaves the ordinary cloud Planner path untouched', async () => {
+  const fixture = sender({ images: true });
+  fixture.object.cloudInput = '/codex 按图整理报告';
+  await fixture.object.sendMessage();
+  assert.equal(fixture.result().delegated, '按图整理报告');
+  assert.equal(fixture.result().sent, undefined);
+  assert.deepEqual(fixture.object.pendingImages, ['camera://fixture']);
 });
 await check('stopping before the first token creates a visible notice and releases the next send', () => {
   const cancel = indexSource.match(/  private cancelChat\([^]*?\n  \}/)[0];

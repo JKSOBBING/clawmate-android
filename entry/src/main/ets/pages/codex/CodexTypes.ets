@@ -146,9 +146,21 @@ export interface CodexEnvelope {
 }
 
 export function codexLinkLabel(lastSuccess: number, lastFailure: number, now: number, checking: boolean = false): string {
-  if (lastFailure > 0 && lastFailure >= lastSuccess) { return checking ? '正在重连' : '连接已中断'; }
+  if (lastFailure > 0 && lastFailure >= lastSuccess) { return checking ? '正在重连电脑' : '电脑连接已中断'; }
   if (!lastSuccess || now - lastSuccess > 25000) { return '正在确认连接'; }
   return '已连接';
+}
+
+const DESKTOP_SHARING_FAILURE_PREFIXES: string[] = [
+  '电脑仍持有此会话', '未收到桌面会话快照', 'Codex 桌面协调握手不兼容',
+  'Codex 桌面连接超时', 'Codex 桌面请求超时', 'Codex 桌面连接已关闭',
+  'Codex 桌面连接已断开', 'Codex 桌面通道未连接', '桌面连接已断开',
+  '桌面共享连接已断开', '桌面会话已断开', '持有会话的桌面客户端已退出',
+  '共享后台连接已断开', '共享后台已断开', 'Codex daemon 连接已断开', '无法连接本机 Codex daemon'
+];
+
+export function codexDesktopSharingFailed(message: string): boolean {
+  return DESKTOP_SHARING_FAILURE_PREFIXES.some((prefix: string): boolean => message.startsWith(prefix));
 }
 
 export function mergeCodexTask(current: CodexTask | null, envelope: CodexEnvelope): CodexTask | undefined {

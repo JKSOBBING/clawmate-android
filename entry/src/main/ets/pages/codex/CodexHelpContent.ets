@@ -68,6 +68,7 @@ export function codexDownloads(): CodexDownload[] {
 
 export const CODEX_DOWNLOAD_NOTICE: string = '请先在电脑安装 Codex 桌面版或 CLI，再下载与你电脑芯片匹配的连接器。安装包未签名，Mac 未公证。';
 export const CODEX_PAIRING_NOTE: string = '配对码 5 分钟内有效，只能使用一次。请粘贴完整配对信息或导入配对文件；证书指纹不是 token。不要公开配对码和文件。';
+export const CODEX_DESKTOP_SHARING_HELP: string = '请先在电脑确认当前任务状态。任务结束后，在 ClawMate Codex 的连接设置里查看「桌面会话共享」，按界面提示开启共享，再用原 Codex 账号打开原会话。随后在手机「电脑会话」中刷新并打开同一条会话。';
 
 const DESKTOP_NOTES: string[] = [
   CODEX_PAIRING_NOTE,
@@ -96,7 +97,9 @@ function desktopGuide(platform: CodexPlatform): CodexGuide {
     { title: '启动手机连接', body: '点击「启动手机连接」，确认服务已启动。手机和电脑先连接同一个可互访的 Wi-Fi；异地连接请先按 Tailscale 教程组网。默认端口为 8787，以电脑实际显示为准。', command: '' },
     { title: '生成配对二维码', body: '在电脑「手机配对」选择手机能访问的本机地址：同一 Wi-Fi 选局域网 IP，Tailscale 选 100 开头的 IP。点击「生成配对信息」，保持二维码页面打开。', command: '' },
     { title: '手机扫码或粘贴配对', body: '手机打开 Codex → 创建连接 → 扫描二维码，核对电脑名称和地址后连接。也可导入电脑导出的配对文件，或粘贴完整配对信息；不要填写「连接保护」里的指纹。', command: '' },
-    { title: '开始第一条任务', body: '连接后选择项目，发送「概括这个项目的结构」。之后可在「我的连接」轻点电脑重连，右侧菜单可断开或删除连接。电脑端连接器需保持运行。', command: '' }
+    { title: '开始第一条任务', body: '连接后选择项目，发送「概括这个项目的结构」。之后可在「我的连接」轻点电脑重连，右侧菜单可断开或删除连接。电脑端连接器需保持运行。', command: '' },
+    { title: '在两端继续同一会话', body: CODEX_DESKTOP_SHARING_HELP + ' 若连接器仅支持接力，请先在电脑关闭这条会话，再从手机续发。若看不到共享入口，请核对连接器版本与所选项目。', command: '' },
+    { title: '接收任务成果', body: '任务回复中的文件卡会显示接收状态。接收完成后可以打开或导出，重连后会继续接收缺失文件。附件上传失败时，可在输入框上方重试该文件。', command: '' }
   );
   const links: CodexHelpLink[] = [{ title: '下载连接器', url: CODEX_RELEASE_URL },
     { title: '网页版指南', url: GUIDE_ROOT + platform + '.md' }];
@@ -152,11 +155,11 @@ export function codexTailscaleGuide(): CodexGuide {
   return {
     id: 'tailscale', title: 'Tailscale 组网教程',
     intro: '把手机和电脑、云服务器加入同一个虚拟局域网，即使不在同一个 Wi-Fi 下，也能互相连接。',
-    notice: '鸿蒙手机可以通过卓易通安装 Tailscale，使用微软或 Apple 账号登录，无需翻墙。',
+    notice: '在 Android 手机上安装 Tailscale，使用与电脑相同的账号登录。',
     steps: [
       { title: '电脑安装 Tailscale', body: 'Windows / macOS 从 Tailscale 官网下载安装。Linux 服务器可使用下方命令安装并启动，或查看 Linux 官方安装指南。', command:
         'curl -fsSL https://tailscale.com/install.sh | sh\nsudo tailscale up' },
-      { title: '手机通过卓易通安装', body: '在鸿蒙手机上打开卓易通，搜索并安装 Tailscale，安装后打开。', command: '' },
+      { title: '手机安装 Tailscale', body: '在 Android 手机上打开官方安装指南，按提示安装并打开 Tailscale。', command: '' },
       { title: '两端登录同一个账号', body: '电脑和手机都选择微软或 Apple 登录，并使用同一个账号。手机按提示允许 VPN 连接，保持 Tailscale 开启。两端请选择相同的登录方式。', command: '' },
       { title: '确认已加入同一网络', body: '登录后，在 Tailscale 设备列表中能看到电脑和手机，且两台设备都显示在线，即表示已加入同一个虚拟局域网。设备地址通常以 100. 开头。', command: '' }
     ],
