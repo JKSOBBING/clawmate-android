@@ -19,6 +19,7 @@ import { HomeNote, HomeNoteFilter, HomeNoteSource, SecretaryAssignment, Secretar
 import { HomeSecretaryDesk } from './HomeSecretaryDesk';
 import { SecretaryNoteCard } from './SecretaryNoteCard';
 import { SecretaryPortrait } from './SecretaryPortrait';
+import { HomeEmptyGuide, HomeGuidePlace } from './HomeEmptyGuide';
 import { DailyIssueDesk } from './daily/DailyIssueDesk';
 import { DailyIssueSection } from './daily/DailyIssueSection';
 
@@ -48,6 +49,7 @@ export struct HomePage {
     async (): Promise<string> => '';
   onSetRecommendationCompleted: (id: string, completed: boolean) => void = (): void => {};
   onDailyReview: () => void = (): void => {};
+  onOpenGuidePlace: (place: HomeGuidePlace) => void = (): void => {};
   onDelegate: (note: HomeNote, assignment: SecretaryAssignment, retry: boolean) => Promise<void> = async (): Promise<void> => {};
   onOpenJob: (job: SecretaryJob) => void = (): void => {};
   onOpenMailSettings: () => void = (): void => {};
@@ -121,6 +123,11 @@ export struct HomePage {
 
   private board(): HomeNote[] {
     return homeNoteBoard(this.boardReminders(), this.taskSuggestions, this.filter, this.showCompleted);
+  }
+
+  private emptyGuideVisible(): boolean {
+    return !this.taskSuggestionsLoading &&
+      homeNoteBoard(this.boardReminders(), this.taskSuggestions, 'all', true).length === 0;
   }
 
   private resizeHome(width: number, height: number): void {
@@ -386,6 +393,11 @@ export struct HomePage {
             (note.suggestion?.category || note.reminder?.tag || '') + '/' + String(note.completed) + '/' +
             String(note.canDelegate) + '/' + this.jobLabel(note.key))
         }.width('100%')
+      } else if (this.emptyGuideVisible()) {
+        if (this.filter === 'suggestion' && this.taskSuggestionError) {
+          Text(this.taskSuggestionError).fontSize(14).fontColor($r('app.color.ui_text_secondary'))
+        }
+        HomeEmptyGuide({ onOpen: this.onOpenGuidePlace })
       } else {
         Text(this.filter === 'suggestion' ? (this.taskSuggestionsLoading ? '正在整理推荐' :
           (this.taskSuggestionError || '暂时没有新推荐')) : '暂时没有待办事项')

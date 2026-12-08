@@ -13,6 +13,7 @@ import { DataManagerImageResolver } from './DataManagerImageResolver';
 import { addGalleryDomainRecords } from '../platform/GalleryDomainRecords';
 import { CollectionGalleryDetailViewModel } from './DataManagerTypes';
 import { GalleryMemorySync } from '../utils/gallery/GalleryMemorySync';
+import { PERSONAL_INFO_MEMORY_SCENE_ID } from '../utils/WorkflowSceneConfig';
 import { ChatMemorySync } from './ChatMemorySync';
 import { shouldOfferSyncReminder, syncSnapshotTimeMs } from './DataManagerSyncReminder';
 import {
@@ -210,9 +211,10 @@ export function homeProfileCompleteness(domains: HomeDomainViewModel[]): number 
 }
 
 function emptyCollectionViewModel(index: number): CollectionViewModel {
-  let title = collectionTabSpecByIndex(index).title || '采集记录';
+  const spec = collectionTabSpecByIndex(index);
   return {
-    title: title,
+    title: spec.title || '采集记录',
+    dateGroups: spec.tabIndex !== PERSONAL_INFO_MEMORY_SCENE_ID ? [] : undefined,
     countLabel: '0 条',
     lastUpdatedLabel: '暂无同步',
     groups: [],
@@ -753,6 +755,11 @@ export class DataManagerFacade {
     }
     if (targetGroupId.startsWith('capture-day/')) {
       const spec = collectionTabSpecByIndex(tabIndex);
+      // Non-chat groups can include locally analysed gallery entries awaiting indexing.
+      if (spec.tabId !== 'chat') {
+        const view = this.loadCollectionViewModel(tabIndex);
+        return view.dateGroups?.find((group: CollectionGroupViewModel): boolean => group.id === targetGroupId) || null;
+      }
       const events = this.indexService.query(spec.query, false).events;
       return captureDayGroups(events, [], (event: IndexedEvent): CollectionEventViewModel => this.collectionEventView(event), targetGroupId)[0] || null;
     }
@@ -803,7 +810,8 @@ export class DataManagerFacade {
     return {
       title: spec.title,
       countLabel: `${totalEvents} 条`,
-      dateGroups: spec.tabId === 'chat' ? captureDayGroups(events, groups, (event: IndexedEvent): CollectionEventViewModel => this.collectionEventView(event)) : undefined,
+      dateGroups: spec.tabIndex !== PERSONAL_INFO_MEMORY_SCENE_ID ?
+        captureDayGroups(events, groups, (event: IndexedEvent): CollectionEventViewModel => this.collectionEventView(event)) : undefined,
       lastUpdatedLabel: this.lastSyncLabel(events),
       groups: groups,
       rows: rows,

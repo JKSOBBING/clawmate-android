@@ -108,7 +108,11 @@ def addDeciderResources = { variant, endpoint ->
     }
     variant.sources.res.addGeneratedSourceDirectory(generate, { it.outputDirectory })
 }
-def modelProfilePath = providers.gradleProperty('clawmateExperienceModelProfile')
+def localModelProfilePath = providers.environmentVariable('LOCALAPPDATA')
+        .map { new File(it, 'ClawMate/Experience/models.json') }
+        .filter { it.isFile() }
+        .map { it.absolutePath }
+def modelProfilePath = providers.gradleProperty('clawmateExperienceModelProfile').orElse(localModelProfilePath)
 def modelProfile = layout.file(modelProfilePath.map { rootProject.file(it) })
 def profileDeciderOrigin = providers.fileContents(modelProfile).asText.map { contents ->
     def data = new groovy.json.JsonSlurper().parseText(contents)
@@ -117,7 +121,7 @@ def profileDeciderOrigin = providers.fileContents(modelProfile).asText.map { con
     }
     data.cloudDeciderBaseUrl
 }
-// Keep the exact upstream Decider pin for both experience releases and explicitly configured debug builds.
+// Keep the exact upstream Decider pin for builds with bundled models.
 def modelDeciderOrigin = providers.gradleProperty('clawmateExperienceDeciderOrigin')
         .orElse(profileDeciderOrigin).map { origin ->
     if (java.security.MessageDigest.getInstance('SHA-256').digest(origin.getBytes('UTF-8')).encodeHex().toString() !=

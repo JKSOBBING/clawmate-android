@@ -157,6 +157,10 @@ export struct CollectionPage {
       group.domain === String(this.collectionModule)).concat(this.currentView().groups);
   }
 
+  private showingCaptureDates(): boolean {
+    return this.byCaptureDate && this.currentView().dateGroups !== undefined;
+  }
+
   private groupCount(): number {
     return this.domainGroups().length;
   }
@@ -182,6 +186,13 @@ export struct CollectionPage {
   }
 
   private domainRecordCount(): number {
+    if (this.showingCaptureDates()) {
+      const records = new Set<string>();
+      for (const group of this.domainGroups()) {
+        for (const event of group.events) { records.add(event.id); }
+      }
+      return records.size;
+    }
     let count = parseInt(this.currentView().countLabel, 10) || 0;
     for (let group of this.floatingGroups) {
       if (group.domain === String(this.collectionModule)) { count += group.eventCount; }
@@ -204,6 +215,7 @@ export struct CollectionPage {
   }
 
   private groupSubtitle(group: CollectionGroupViewModel): string {
+    if (group.id.startsWith('capture-day/')) { return ''; }
     let source = group.source.trim();
     let time = group.time.trim();
     if (source.length === 0) {
@@ -403,7 +415,8 @@ export struct CollectionPage {
         if (this.scenePreviewCount !== count) { this.scenePreviewCount = count; }
       })
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        Text(this.domainRecordCount() + ' 条记录 · ' + this.groupCount() + ' 个主题')
+        Text(this.domainRecordCount() + ' 条记录 · ' + this.groupCount() +
+          (this.showingCaptureDates() ? ' 个日期分组' : ' 个主题'))
           .fontSize(13).fontColor($r('app.color.ui_text_secondary')).margin({ right: 10 })
         Text(this.syncLabel()).fontSize(13).fontColor($r('app.color.ui_text_muted'))
       }.width('100%')
@@ -451,14 +464,14 @@ export struct CollectionPage {
         }.width('100%')
         Text(group.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (group.source || group.time) {
+        if (this.groupSubtitle(group)) {
           Text(this.groupSubtitle(group)).fontSize(12).fontColor($r('app.color.ui_text_secondary'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.width('100%').constraintSize({ minHeight: 90 }).padding(12)
       .borderRadius(13).backgroundColor($r('app.color.ui_surface_soft'))
-      .accessibilityText([group.title, this.groupSubtitle(group), group.meta].join('，'))
+      .accessibilityText([group.title, this.groupSubtitle(group), group.meta].filter((part: string): boolean => !!part).join('，'))
       .onClick((): void => {
         if (group.id.startsWith('floating:')) { FloatingArchive.open(this.collectionModule, group.id.slice(9)); return; }
         const params: CollectionGroupRouteParams = { tabIndex: this.collectionModule, groupId: group.id };

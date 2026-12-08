@@ -179,8 +179,8 @@
     },
     {
       "path": "entry/src/main/ets/utils/ChatSessionStorage.ets",
-      "gitBlob": "eb95ed56869961031f7e9d51700333f2fe2be450",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
+      "gitBlob": "0b78ef00cc129e83601416913725b05fbdac4507",
+      "ref": "77d0e7c0363a6ed8b731ba543f05d3ea5d1e3559"
     },
     {
       "path": "entry/src/main/ets/datamanager/IndexService.ets",
@@ -269,8 +269,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/chat/ChatPage.ets",
-      "gitBlob": "08dd7c727e94344dfcf177407c0f3cedfd4d57f3",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
+      "gitBlob": "d129c0e52261161bfc6c48d13bcbed40e2f57d2a",
+      "ref": "77d0e7c0363a6ed8b731ba543f05d3ea5d1e3559"
     },
     {
       "path": "entry/src/main/ets/pages/chat/ChatAttachmentPolicy.ets",
@@ -319,8 +319,8 @@
     },
     {
       "path": "entry/src/main/ets/pages/chat/ChatSessionDrawer.ets",
-      "gitBlob": "d5466925f09424e8ab0d5c1bcba02bd07a091ba5",
-      "ref": "cd69b68bf16b9ed352be5073939eb24d042de583"
+      "gitBlob": "bab2ffbc621a3690efaa473126456900081c72cd",
+      "ref": "77d0e7c0363a6ed8b731ba543f05d3ea5d1e3559"
     },
     {
       "path": "entry/src/main/ets/pages/chat/ChatStreamDisplayPacer.ets",

@@ -3,6 +3,7 @@ import { DataManagerStorage } from '../datamanager/DataManagerStorage';
 import fs from '@ohos.file.fs';
 import { parseJsonCompat, stringifyJsonCompat } from './JsonCompat';
 import { decodeUtf8Compat, encodeUtf8Compat } from './TextEncodingCompat';
+import { AppLogger } from './AppLogger';
 import {
   CHAT_MESSAGE_KIND_CHAT,
   ChatAssistantThinkingParts,
@@ -119,7 +120,8 @@ export class ChatSessionStorage {
     let encoded = encodeUtf8Compat(content);
     let file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, encoded.buffer);
+      const written = fs.writeSync(file.fd, encoded.buffer);
+      if (written !== encoded.byteLength) { throw new Error('会话文件写入不完整'); }
     } finally {
       fs.closeSync(file);
     }
@@ -147,8 +149,18 @@ export class ChatSessionStorage {
         return [];
       }
       let parsed = parseJsonCompat<ChatSessionIndex>(ChatSessionStorage.readText(ChatSessionStorage.indexPath(filesDir)));
-      return ChatSessionStorage.sortSessions(ChatSessionStorage.normalizeSummaries(parsed.sessions === undefined ? [] :
-        parsed.sessions));
+      const sessions = (parsed.sessions || []).filter((session: ChatSessionSummary): boolean =>
+        ChatSessionStorage.validSessionId(session.id));
+      // Records are authoritative after a delete. Do not resurrect a row if its index write failed.
+      try {
+        const records = new Set<string>(ChatSessionStorage.listChildNames(ChatSessionStorage.sessionsDir(filesDir)));
+        return ChatSessionStorage.sortSessions(sessions.filter((session: ChatSessionSummary): boolean =>
+          records.has(ChatSessionStorage.sessionFileName(session.id))));
+      } catch (error) {
+        AppLogger.warnCause('ChatSessionStorage', '无法读取会话目录', error as Error);
+        return ChatSessionStorage.sortSessions(sessions.filter((session: ChatSessionSummary): boolean =>
+          ChatSessionStorage.sessionExists(filesDir, session.id)));
+      }
     } catch (e) {
       try {
         let brokenPath = ChatSessionStorage.indexPath(filesDir) + '.broken.' + String(new Date().getTime());
@@ -164,7 +176,15 @@ export class ChatSessionStorage {
     let index: ChatSessionIndex = {
       sessions: ChatSessionStorage.sortSessions(ChatSessionStorage.normalizeSummaries(sessions))
     };
-    ChatSessionStorage.writeText(ChatSessionStorage.indexPath(filesDir), stringifyJsonCompat(index as Object, 2));
+    const path = ChatSessionStorage.indexPath(filesDir);
+    const temporary = path + '.tmp';
+    try {
+      ChatSessionStorage.writeText(temporary, stringifyJsonCompat(index as Object, 2));
+      fs.renameSync(temporary, path);
+    } catch (error) {
+      try { fs.unlinkSync(temporary); } catch (cleanup) { }
+      throw error as Error;
+    }
   }
 
   static sortSessions(sessions: ChatSessionSummary[]): ChatSessionSummary[] {
@@ -318,20 +338,44 @@ export class ChatSessionStorage {
   }
 
   static deleteSession(filesDir: string, sessionId: string): boolean {
-    new MemoryChangeJournal(filesDir, new DataManagerStorage()).mark('chat', sessionId);
+    return ChatSessionStorage.deleteSessions(filesDir, [sessionId]).length > 0;
+  }
+
+  static deleteSessions(filesDir: string, sessionIds: string[]): string[] {
+    const ids = Array.from(new Set<string>(sessionIds.filter((id: string): boolean => ChatSessionStorage.validSessionId(id))));
+    if (!filesDir || ids.length === 0) { return []; }
     ChatSessionStorage.ensureWorkspace(filesDir);
-    let path = ChatSessionStorage.sessionPath(filesDir, sessionId);
-    if (ChatSessionStorage.pathExists(path)) {
+    let records: Set<string>;
+    try {
+      records = new Set<string>(ChatSessionStorage.listChildNames(ChatSessionStorage.sessionsDir(filesDir)));
+    } catch (error) {
+      AppLogger.warnCause('ChatSessionStorage', '无法读取要删除的会话目录', error as Error);
+      return [];
+    }
+    const journal = new MemoryChangeJournal(filesDir, new DataManagerStorage());
+    const deleted: string[] = [];
+    for (const id of ids) {
       try {
-        fs.unlinkSync(path);
-      } catch (e) {
-        return false;
+        journal.mark('chat', id);
+        if (records.has(ChatSessionStorage.sessionFileName(id))) { fs.unlinkSync(ChatSessionStorage.sessionPath(filesDir, id)); }
+        ChatSessionStorage.deleteSessionAssetsDir(filesDir, id);
+        deleted.push(id);
+      } catch (error) {
+        AppLogger.warnCause('ChatSessionStorage', '无法删除会话', error as Error);
       }
     }
-    ChatSessionStorage.deleteSessionAssetsDir(filesDir, sessionId);
-    ChatSessionStorage.removeFromIndex(filesDir, sessionId);
-    return true;
+    if (deleted.length > 0) {
+      try {
+        ChatSessionStorage.saveIndex(filesDir, ChatSessionStorage.loadIndex(filesDir));
+      } catch (error) {
+        // The record deletion succeeded. Keep the previous index intact; loadIndex hides missing records.
+        AppLogger.warnCause('ChatSessionStorage', '会话已删除，暂未能更新历史列表', error as Error);
+      }
+    }
+    return deleted;
   }
+
+  private static validSessionId(id: string): boolean { return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id); }
 
   static nextSessionAfterDelete(filesDir: string, deletedId: string): ChatSessionSummary | null {
     let sessions = ChatSessionStorage.loadIndex(filesDir).filter((item: ChatSessionSummary) => item.id !== deletedId);
@@ -513,19 +557,13 @@ export class ChatSessionStorage {
   }
 
   private static listChildNames(path: string): string[] {
-    try {
-      let entries = fs.listFileSync(path) as ListFileEntry[];
-      let names: string[] = [];
-      for (let i = 0; i < entries.length; i++) {
-        let name = ChatSessionStorage.normalizeListFileEntry(entries[i]);
-        if (name.length > 0) {
-          names.push(name);
-        }
-      }
-      return names;
-    } catch (e) {
-      return [];
+    let entries = fs.listFileSync(path) as ListFileEntry[];
+    let names: string[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      let name = ChatSessionStorage.normalizeListFileEntry(entries[i]);
+      if (name.length > 0) { names.push(name); }
     }
+    return names;
   }
 
   private static isDirectory(path: string): boolean {

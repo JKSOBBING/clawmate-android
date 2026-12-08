@@ -290,4 +290,88 @@ await check('missing GGUF or cancelled source selection retains the draft withou
     assert.equal(fixture.object.localInput, '只保留原始问题'); assert.equal(fixture.object.messages.length, 0);
   }
 });
+
+await check('confirmed bulk deletion cancels the active writer before unlinking and keeps the history open', async () => {
+  const source = indexSource.match(/^  private async deleteSessions\([^]*?^  \}/m)?.[0];
+  assert.ok(source);
+  let confirm;
+  let confirmations = 0;
+  let cancellations = 0;
+  let wroteAfterDelete = false;
+  const toast = [];
+  const sessions = [{ id: 'active' }, { id: 'protected', pinned: true }, { id: 'other' }];
+  const { DeleteHost } = module('class DeleteHost { ' + source + ' }', 'DeleteHost', {
+    $r: value => value,
+    DialogAlignment: { Center: 0 },
+    ShadowStyle: { OUTER_DEFAULT_MD: 0 },
+    promptAction: { showDialog: ({ message }) => {
+      confirmations++;
+      assert.match(message, /2 个会话/);
+      return new Promise(resolve => { confirm = resolve; });
+    } },
+    ChatSessionStorage: { deleteSessions(_dir, ids) {
+      assert.equal(cancellations, 1);
+      assert.equal(host.saveTimer, -1);
+      assert.deepEqual(Array.from(ids), ['active', 'protected']);
+      return ['active'];
+    } },
+    AppLogger: { warnCause: (_, __, error) => assert.fail(error) },
+    showToastSafely: message => toast.push(message)
+  });
+  const host = Object.assign(new DeleteHost(), {
+    sessions, sessionId: 'active', activeRecord: { id: 'active' }, messages: [{ content: '正在生成' }],
+    drawer: true, saveTimer: setTimeout(() => { wroteAfterDelete = true; }, 20),
+    stopVoice() {}, stopAsr() {}, clearPendingImages() {}, cancelChat() { cancellations++; },
+    context() { return { filesDir: '/fixture' }; }, reloadSessions() { this.sessions = sessions.slice(1); },
+    async selectSession(id, closeDrawer) {
+      assert.equal(this.activeRecord, null);
+      assert.equal(closeDrawer, false);
+      this.sessionId = id;
+    }
+  });
+  const deletion = host.deleteSessions(['active', 'active', 'protected', 'missing']);
+  assert.deepEqual(Array.from(await host.deleteSessions(['other'])), []);
+  confirm({ index: 1 });
+  assert.deepEqual(Array.from(await deletion), ['active']);
+  assert.equal(confirmations, 1);
+  assert.equal(host.sessionId, 'protected');
+  assert.equal(host.drawer, true);
+  assert.match(toast[0], /1 个删除失败/);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(wroteAfterDelete, false);
+});
+
+await check('companion memory is searched with the latest turn and a superseded result is never sent to the model', async () => {
+  const source = indexSource.match(/^  private async sendComfort\([^]*?^  \}/m)?.[0];
+  assert.ok(source);
+  let finishSearch;
+  let inSearch = false;
+  const input = [{ id: 'first', role: 'assistant', content: '你好' }, { id: 'turn', role: 'user', content: '上次读的那本书是什么' }];
+  let currentSession = { id: 7, sending: true, messages: input };
+  const { ComfortHost } = module('class ComfortHost { ' + source + ' }', 'ComfortHost', {
+    MemorySemanticSearch: class {
+      async searchConversation(question, background) {
+        assert.equal(question, input[1].content);
+        assert.equal(background, '当前话题');
+        inSearch = true;
+        return await new Promise(resolve => { finishSearch = resolve; });
+      }
+    },
+    homeComfortSearchBackground: () => '当前话题',
+    MemorySearchTool: { conversationContext: () => assert.fail('A superseded reply must discard its memory') },
+    AppLogger: { warn() {} }
+  });
+  const host = Object.assign(new ComfortHost(), {
+    authorizeCloud: async () => {}, cloudOptions: () => ({ ...config }), ensureMemorySearchAccess() {},
+    facade: { hasBuiltIndexes: () => true }, comfort: { get: () => currentSession },
+    client: { chatCompletion: () => assert.fail('A superseded turn must not send a reply') }
+  });
+  const pending = host.sendComfort({ id: 'books' }, input);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inSearch, true);
+  currentSession = { id: 8, sending: false, messages: [] };
+  finishSearch({ events: [{ summary: '旧记录' }], mode: 'semantic' });
+  await assert.rejects(pending, /本轮陪聊已结束/);
+});
+
 console.log(JSON.stringify({ passed, scope: 'Pinned HarmonyOS summary orchestration, cancellation, local and cloud chat routing with controlled model ports' }));
