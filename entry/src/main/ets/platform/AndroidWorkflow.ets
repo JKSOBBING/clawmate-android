@@ -1,6 +1,7 @@
 import { dailyLogEntryBlocks, dailyLogMaxEntryId } from '../utils/DailyLogEntryIdentity';
 import Bridge from '@arkui-x.bridge';
 import { WorkflowTask, WorkflowDefinition, WorkflowStep } from '../utils/WorkflowTypes';
+import { prepareWorkflowTaskInputs } from '../utils/WorkflowTaskInputs';
 import { WorkflowStorage } from '../utils/WorkflowStorage';
 import { WorkflowCancellation } from '../utils/WorkflowCancellation';
 import { DataManagerFacade } from '../datamanager/DataManagerFacade';
@@ -79,6 +80,7 @@ export class AndroidWorkflow {
       cancellation.throwIfCancelled();
       let raw = WorkflowStorage.readTaskWorkflowJson(filesDir, task);
       let definition = JSON.parse(raw) as WorkflowDefinition;
+      if (prepareWorkflowTaskInputs(definition)) { raw = JSON.stringify(definition); }
       let steps = definition.steps || [];
       const directChatCapture = AndroidWorkflow.containsStep(steps, (step: WorkflowStep): boolean =>
         step.type === 'gui_task' && typeof step.conversation_title === 'string' && step.conversation_title.trim().length > 0) &&

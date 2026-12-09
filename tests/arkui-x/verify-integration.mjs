@@ -11,6 +11,7 @@ function module(file, names, ports = {}) {
   if (names.split(',').includes('AndroidWorkflow')) {
     const { Bridge, ...otherPorts } = ports;
     ports = { ...module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'),
+      ...module('entry/src/main/ets/utils/WorkflowTaskInputs.ets', 'prepareWorkflowTaskInputs'),
       Bridge: { createBridge: (...args) => ({
         async registerMethod() {}, async unRegisterMethod() {}, ...Bridge.createBridge(...args)
       }) }, ...otherPorts };
@@ -331,32 +332,47 @@ await check('the home calendar reads only configured sources and persists comple
   await home.refresh((_calendar, _mail, items) => assert.equal(items[0].completed, true));
 });
 
-await check('contact drafts survive pauses and read back the last saved contact for each card', () => {
+await check('task-input drafts survive pauses and keep fields separate across tasks', () => {
   const page = fs.readFileSync(generated + 'pages/task/TaskPage.ets','utf8');
+  const { workflowTaskInputValue } = module(workflowSources + 'utils/WorkflowTaskInputs.ets', 'workflowTaskInputValue');
   function method(name) {
     const expression = new RegExp('^  private (' + name + '\\([\\s\\S]*?^  \\})','m');
     return runInNewContext(stripTypeScriptTypes('({' + page.match(expression)[1] + '}).' + name), {
+      workflowTaskInputValue,
       setTimeout() { throw Error('editing must not replace an active input'); }
     });
   }
-  const cards = ['default_weixin_today_chat','default_weixin_chat'].map(id => ({id, name:'初始'}));
-  const saved = new Map(cards.map(card => [card.id,card]));
-  const view = {cardContextDrafts:{}, findTask:id=>saved.get(id),taskContextMap:task=>({contact_name:task.name}),
-    clearTaskContextSaveTimer(){},setTaskContextDraft(id,v){this.cardContextDrafts[id]=v;},
-    removeTaskContextDraft(id){delete this.cardContextDrafts[id];},isTaskExecutionBusy:()=>false,
-    persistTaskContextDraft(id,name){saved.set(id,{id,name});this.removeTaskContextDraft(id);} };
-  for (const name of ['taskContactNameOriginalText','taskContactNameDraftForTask','syncTaskContextDraft','flushTaskContextDrafts']) {
+  const contact = { key: 'contact_name', label: '联系人或群名', required: true };
+  const keyword = { key: 'keyword', label: '搜索关键词', required: true, default_value: '默认主题' };
+  const cards = [{ id: 'default_weixin_today_chat' }, { id: 'default_xhs_public_notes' }];
+  const saved = new Map(cards.map(card => [card.id, { contact_name: '初始' }]));
+  const view = { cardContextDrafts: {}, taskInputWorkflow: task => ({ context: saved.get(task.id) }),
+    clearTaskContextSaveTimer() {}, isTaskExecutionBusy: () => false,
+    persistTaskContextDraft(id) {
+      saved.set(id, { ...saved.get(id), ...this.cardContextDrafts[id] });
+      this.removeTaskContextDraft(id);
+    } };
+  for (const name of ['savedTaskInputValue','taskInputDraft','setTaskContextDraft','removeTaskContextDraft',
+    'syncTaskContextDraft','flushTaskContextDrafts']) {
     view[name]=method(name);
   }
   for (const card of cards) {
-    view.editingContactId=card.id;
+    view.editingTaskInputId = card.id;
     for (const value of ['','阿','阿 '+card.id]) {
-      view.syncTaskContextDraft(card,value);
-      assert.equal(view.taskContactNameDraftForTask(card),value);
+      view.syncTaskContextDraft(card, contact, value);
+      assert.equal(view.taskInputDraft(card, contact), value);
     }
+    assert.equal(view.taskInputDraft(card, keyword), '默认主题');
+    view.syncTaskContextDraft(card, keyword, '临时主题');
+    view.syncTaskContextDraft(card, keyword, '默认主题');
+    assert.equal(view.taskInputDraft(card, contact), '阿 '+card.id);
+    view.syncTaskContextDraft(card, keyword, '主题 '+card.id);
   }
   assert.equal(view.flushTaskContextDrafts(),true);
-  for (const card of cards) assert.equal(view.taskContactNameDraftForTask(card),'阿 '+card.id);
+  for (const card of cards) {
+    assert.equal(view.taskInputDraft(card, contact), '阿 '+card.id);
+    assert.equal(view.taskInputDraft(card, keyword), '主题 '+card.id);
+  }
 });
 
 await check('all task cards use the same interactive workflow entry in phone mode', async () => {
@@ -372,12 +388,15 @@ await check('all task cards use the same interactive workflow entry in phone mod
     WorkflowCancellation: class {},
     WorkflowStorage: { updateTaskRun: () => calls.push('record'), loadTasks: () => [] },
     AppLogger: { info() {}, errorCause(_tag, _message, error) { throw error; } },
+    showToastSafely: message => calls.push(message),
     setTimeout
   });
   let task = { id: 'default_alipay_bill', enabled: true };
   const view = {
     taskControlMode: 'phone', isTaskExecutionBusy: () => false, flushTaskContextDrafts: () => true,
-    findTask: () => task, invalidateFileStats() {},
+    cardContextDrafts: {},
+    findTask: () => task, taskInputError: () => '', invalidateFileStats() {},
+    openTaskHomeInfo: opened => { assert.equal(opened, task); calls.push('inputs'); },
     runSelectedWorkflow: async (_task, _cancel, interactive) => {
       assert.equal(interactive, true); calls.push('workflow');
     }, onEnsureDesktopCompanion: async () => { calls.push('pc'); return false; }
@@ -387,6 +406,9 @@ await check('all task cards use the same interactive workflow entry in phone mod
   task = { id: 'new-custom-workflow', enabled: true, isUserModified: true };
   await runTask.call(view, task);
   assert.deepEqual(calls.splice(0), ['record', 'workflow']);
+  view.taskInputError = () => '请填写「搜索关键词」';
+  await runTask.call(view, task);
+  assert.deepEqual(calls.splice(0), ['inputs', '请填写「搜索关键词」']);
   view.taskControlMode = 'pc'; task = { ...task, isUserModified: false };
   await runTask.call(view, task);
   assert.deepEqual(calls, ['pc']);
@@ -529,6 +551,113 @@ await check('the graph editor creates library nodes and preserves saved node fie
   assert.deepEqual(JSON.parse(JSON.stringify(pair[1].inputs)), { ...summary.inputs, question:'新提示词' });
   assert.match(page, /WorkflowNodeForm\(\{[\s\S]*?schemaType: this.selectedStep\(\)!.type/);
   assert.match(page, /workflowValidateEditor/);
+});
+
+await check('operation node previews expose the mode without revealing instructions', () => {
+  const page = fs.readFileSync(workflowSources + 'pages/task/TaskPage.ets', 'utf8');
+  const match = page.match(/^  private (taskEditorNodeSummary\([^]*?^  \})/m);
+  assert.ok(match);
+  const view = runInNewContext(stripTypeScriptTypes('({' + match[1] + '})'));
+  view.taskEditorDisplayStep = item => item.step;
+  view.taskEditorNodeType = () => '打开应用';
+  view.taskEditorNodeDetails = () => '微信';
+  view.taskEditorNodeTitle = () => '打开应用';
+  for (const [mode, label] of [[undefined, '按说明操作'], ['model', '按说明操作'],
+    ['swipe', '固定滑动'], ['wait', '等待'], ['position', '定位首尾']]) {
+    const step = { type: 'gui_task', action: 'gui_operation', operation_mode: mode, task_description: '搜索私有联系人' };
+    assert.equal(view.taskEditorNodeSummary({ step }), label);
+  }
+  assert.equal(view.taskEditorNodeSummary({ step: { type: 'gui_task', action: 'collection_open_app' } }), '微信');
+});
+
+await check('node renaming keeps the selected draft and nested steps in sync', () => {
+  const page = fs.readFileSync(workflowSources + 'pages/task/TaskPage.ets', 'utf8');
+  const methods = ['openTaskEditorNodeRename', 'saveTaskEditorNodeRename'].map(name => {
+    const match = page.match(new RegExp('^  private (' + name + '\\([^]*?^  \\})', 'm'));
+    assert.ok(match, name);
+    return match[1];
+  });
+  const view = runInNewContext(stripTypeScriptTypes('({' + methods.join(',\n') + '})'));
+  const path = 'root:1/steps:0';
+  const steps = { then_steps: [{ id: 3 }], else_steps: [{ id: 4 }] };
+  const step = { id: 2, type: 'if', name: '旧名称', ...steps };
+  let changes = 0;
+  let draft = {};
+  Object.assign(view, {
+    selectedPath: path, closeTaskEditorNodeActions() {}, finishNodeEdit: () => true,
+    stepByPath: key => key === path ? step : null,
+    markWorkflowChanged: () => { changes++; },
+    loadNodeDraft: () => { draft = { ...step }; }
+  });
+  view.openTaskEditorNodeRename(path);
+  assert.equal(view.nodeRenameDraft, '旧名称');
+  view.nodeRenameDraft = '  新名称  ';
+  view.saveTaskEditorNodeRename();
+  assert.equal(draft.name, '新名称');
+  assert.equal(step.then_steps, steps.then_steps);
+  assert.equal(step.else_steps, steps.else_steps);
+  assert.equal(view.nodeRenameOpen, false);
+  view.openTaskEditorNodeRename(path);
+  view.nodeRenameDraft = '  ';
+  view.saveTaskEditorNodeRename();
+  assert.equal(draft.name, undefined);
+  assert.equal(changes, 2);
+});
+
+await check('folded loop bodies retain drafts and expansion follows nodes through structural edits', () => {
+  const page = fs.readFileSync(workflowSources + 'pages/task/TaskPage.ets', 'utf8');
+  const names = ['makePath', 'parsePath', 'toggleLoopBody', 'revealAncestorLoopBodies', 'expandedLoopSteps',
+    'findTaskEditorNodePath', 'readBranchSteps', 'markWorkflowStructureChanged', 'restorePendingStructureSelection'];
+  const methods = names.map(name => {
+    const match = page.match(new RegExp('^  private (' + name + '\\([^]*?^  \\})', 'm'));
+    assert.ok(match, name);
+    return match[1];
+  });
+  const view = runInNewContext(stripTypeScriptTypes('({' + methods.join(',\n') + '})'), {
+    ROOT_BRANCH: 'root', CHILD_BRANCH_STEPS: 'steps', CHILD_BRANCH_THEN: 'then', CHILD_BRANCH_ELSE: 'else'
+  });
+  const inner = { id: 7, type: 'loop', steps: [{ id: 1, type: 'gui_task' }] };
+  const outer = { id: 7, type: 'loop', steps: [inner] };
+  let allowFinish = false;
+  const loaded = [];
+  Object.assign(view, {
+    expandedLoopPaths: [], selectedPath: '', editorWorkflow: { steps: [outer] }, flowGraphVersion: 0,
+    closeTaskEditorNodeActions() {}, cloneWorkflow: workflow => workflow, syncEditorTextFromWorkflow() {},
+    syncFlowRenderSteps() {}, flushPendingTemplateInsert() {},
+    loadNodeDraft: path => loaded.push(path),
+    stepByPath(path) {
+      let children = this.editorWorkflow.steps;
+      let step = null;
+      for (const part of this.parsePath(path)) {
+        step = children?.[part.index];
+        children = step?.steps;
+      }
+      return step ?? null;
+    },
+    selectStep(path) { if (allowFinish) { this.selectedPath = path; } }
+  });
+  const originalRoot = 'root:0';
+  const originalInner = originalRoot + '/steps:0';
+  view.toggleLoopBody(originalRoot);
+  view.toggleLoopBody(originalInner);
+  view.selectedPath = originalInner + '/steps:0';
+  view.toggleLoopBody(originalRoot);
+  assert.deepEqual(Array.from(view.expandedLoopPaths), [originalRoot, originalInner]);
+  allowFinish = true;
+  view.toggleLoopBody(originalRoot);
+  assert.equal(view.selectedPath, '');
+  assert.deepEqual(Array.from(view.expandedLoopPaths), [originalInner]);
+
+  const expandedNodes = view.expandedLoopSteps();
+  view.editorWorkflow.steps.unshift({ id: 3, type: 'gui_task' });
+  view.pendingStructureSelectionPath = '';
+  view.markWorkflowStructureChanged(expandedNodes);
+  assert.deepEqual(Array.from(view.expandedLoopPaths), ['root:1/steps:0']);
+  view.pendingStructureSelectionPath = 'root:1/steps:0/steps:0';
+  view.restorePendingStructureSelection();
+  assert.deepEqual(Array.from(view.expandedLoopPaths).sort(), ['root:1', 'root:1/steps:0']);
+  assert.equal(view.selectedPath, 'root:1/steps:0/steps:0');
+  assert.deepEqual(loaded, ['root:1/steps:0/steps:0']);
 });
 
 await check('the task editor opens directly and owns navigation until closed', () => {
@@ -918,7 +1047,7 @@ await check('stock and copied chat tasks save from an explicit node independentl
       const run = () => AndroidWorkflow.run('/fixture',{id:taskId},{throwIfCancelled(){},isCancelled:()=>false,setHandler(){}},
         undefined,manual,!manual,batch);
       if (!contact) {
-        await assert.rejects(run, /请先填写本次采集的会话名称/);
+        await assert.rejects(run, /请填写「联系人或群聊名称」/);
         assert.equal(direct,undefined);
       } else {
         assert.equal(await run(),save);

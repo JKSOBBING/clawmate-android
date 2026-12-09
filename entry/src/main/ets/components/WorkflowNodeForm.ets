@@ -5,9 +5,12 @@ import { TaskSettingsDialog } from './TaskSettingsDialog';
 import { WorkflowConditionChoice } from '../utils/WorkflowConditionChoices';
 import { WorkflowSwipeConfig } from '../platform/WorkflowSwipeConfig';
 import { WorkflowFormCatalog, WorkflowFormField, WorkflowFormOption } from '../utils/WorkflowFormCatalog';
+import { showToastSafely } from '../utils/PromptSafe';
 import { formDisplayValue, formFieldVisible, formNeedsJson, initialFormValue, parseFormCoordinates,
   parseFormNumber, readFormValue, writeFormValue } from '../utils/WorkflowFormValues';
-import { WorkflowCondition, WorkflowJsonMap, WorkflowJsonValue } from '../utils/WorkflowTypes';
+import { isWorkflowTaskInputOperation, workflowStepTaskInputs, workflowTaskInputError,
+  workflowTaskInputLimit, WORKFLOW_TASK_INPUT_MAX_LENGTH } from '../utils/WorkflowTaskInputs';
+import { WorkflowCondition, WorkflowJsonMap, WorkflowJsonValue, WorkflowStep, WorkflowTaskInput } from '../utils/WorkflowTypes';
 
 interface InstalledApp {
   label: string;
@@ -79,6 +82,9 @@ export struct WorkflowNodeForm {
   @Prop @Watch('acceptNode') nodeJson: string = '{}';
   @Prop @Watch('selectNode') bindingKey: string = '';
   @Prop conditionChoices: WorkflowConditionChoice[] = [];
+  @Prop availableTaskInputs: WorkflowTaskInput[] = [];
+  @Prop reservedTaskInputKeys: string[] = [];
+  @Prop protectedTaskInputKeys: string[] = [];
   onNodeChange: (json: string) => void = (_json: string): void => {};
   onValidityChange: (message: string) => void = (_message: string): void => {};
 
@@ -93,6 +99,15 @@ export struct WorkflowNodeForm {
   @State private appMessage: string = '';
   @State private manualPackagePath: string = '';
   @State private numericTextPath: string = '';
+  @State private taskInputEditorOpen: boolean = false;
+  @State private taskInputLabel: string = '';
+  @State private taskInputRequired: boolean = true;
+  @State private taskInputDefault: string = '';
+  @State private taskInputMessage: string = '';
+  @State private editingTaskInputKey: string = '';
+  private selectionPath: string = '';
+  private selectionStart: number = 0;
+  private selectionEnd: number = 0;
   private appRequest: number = 0;
   private fixedLoopTimes?: WorkflowJsonValue;
   private conditionalLoopTimes?: WorkflowJsonValue;
@@ -110,6 +125,8 @@ export struct WorkflowNodeForm {
     this.closeAppPicker();
     this.manualPackagePath = '';
     this.numericTextPath = '';
+    this.taskInputEditorOpen = false;
+    this.selectionPath = '';
     this.fixedLoopTimes = undefined;
     this.conditionalLoopTimes = undefined;
     this.loopExitCondition = undefined;
@@ -136,6 +153,7 @@ export struct WorkflowNodeForm {
   }
 
   private editorFieldVisible(key: string): boolean {
+    if (key === 'name') { return false; }
     if (this.schemaType === 'loop') {
       if (key === 'times') { return !this.isConditionalLoop(); }
       if (key === 'max_times' || key === 'break_if') { return this.isConditionalLoop(); }
@@ -450,6 +468,132 @@ export struct WorkflowNodeForm {
     return Math.min(field.max ?? initial, Math.max(field.min ?? initial, typeof value === 'number' ? value : initial));
   }
 
+  private ownsTaskInputs(): boolean {
+    return isWorkflowTaskInputOperation(this.values as Object as WorkflowStep);
+  }
+
+  private declaredTaskInputs(): WorkflowTaskInput[] {
+    return workflowStepTaskInputs(this.values as Object as WorkflowStep);
+  }
+
+  private taskInputChoices(): WorkflowTaskInput[] {
+    const fields = new Map<string, WorkflowTaskInput>();
+    for (const field of this.declaredTaskInputs().concat(this.availableTaskInputs)) {
+      if (!fields.has(field.key)) { fields.set(field.key, field); }
+    }
+    return Array.from(fields.values());
+  }
+
+  private nextTaskInputKey(): string {
+    const keys = this.taskInputChoices().map((field: WorkflowTaskInput): string => field.key)
+      .concat(this.reservedTaskInputKeys);
+    let suffix = 1;
+    while (keys.includes('text_input_' + suffix.toString())) { suffix++; }
+    return 'text_input_' + suffix.toString();
+  }
+
+  private taskInputReference(key: string): string { return '$' + '{context.' + key + '}'; }
+
+  private taskInputLine(field: WorkflowTaskInput): string {
+    return field.label + '：' + this.taskInputReference(field.key);
+  }
+
+  private taskInputMenu(field: WorkflowFormField, path: string): MenuElement[] {
+    return this.taskInputChoices().map((input: WorkflowTaskInput): MenuElement => ({
+      value: input.label, action: (): void => { this.insertTaskInputReference(field, path, input.key); }
+    }));
+  }
+
+  private hasTaskInputMenu(path: string): boolean {
+    return this.ownsTaskInputs() && this.taskInputChoices().length > 0 &&
+      (path === 'task_description' || path === 'ready_text' || path === 'conversation_title');
+  }
+
+  private rememberTaskInputSelection(path: string, start: number, end: number): void {
+    if (path !== 'task_description' && path !== 'ready_text' && path !== 'conversation_title') { return; }
+    this.selectionPath = path;
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+
+  private insertTaskInputReference(field: WorkflowFormField, path: string, key: string): void {
+    const text = this.textValue(field, path);
+    const token = this.taskInputReference(key);
+    const start = this.selectionPath === path ? Math.min(this.selectionStart, text.length) : text.length;
+    const end = this.selectionPath === path ? Math.min(this.selectionEnd, text.length) : text.length;
+    this.editText(field, path, text.slice(0, start) + token + text.slice(end));
+    this.selectionPath = '';
+  }
+
+  private openTaskInputEditor(input?: WorkflowTaskInput): void {
+    this.editingTaskInputKey = input?.key ?? '';
+    this.taskInputLabel = input?.label ?? '';
+    this.taskInputRequired = input ? input.required === true : true;
+    this.taskInputDefault = input?.default_value ?? '';
+    this.taskInputMessage = '';
+    this.taskInputEditorOpen = true;
+  }
+
+  private taskInputDefaultLimit(): number {
+    const current = this.declaredTaskInputs().find((input: WorkflowTaskInput): boolean =>
+      input.key === this.editingTaskInputKey);
+    return current ? workflowTaskInputLimit(current) : WORKFLOW_TASK_INPUT_MAX_LENGTH;
+  }
+
+  private saveTaskInput(): void {
+    const label = this.taskInputLabel.trim();
+    if (!label) { return; }
+    const inputs = this.declaredTaskInputs();
+    const previous = inputs.find((input: WorkflowTaskInput): boolean => input.key === this.editingTaskInputKey);
+    const input: WorkflowTaskInput = { key: previous?.key ?? this.nextTaskInputKey(), label,
+      required: this.taskInputRequired };
+    const defaultValue = this.taskInputDefault.trim();
+    if (defaultValue) {
+      const error = workflowTaskInputError(input, defaultValue);
+      if (error) { this.taskInputMessage = error; return; }
+      input.default_value = defaultValue;
+    }
+
+    const description = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'task_description');
+    if (description) {
+      const text = this.textValue(description, 'task_description');
+      const line = this.taskInputLine(input);
+      const next = previous ?
+        text.split('\n').map((row: string): string => row === this.taskInputLine(previous) ? line : row).join('\n') :
+        (text.trimEnd().length > 0 ? text.trimEnd() + '\n' + line : line);
+      if (next !== text && (description.max === undefined || next.length <= description.max)) {
+        this.values = writeFormValue(this.values, 'task_description', next);
+        this.drafts = this.copyExcept(this.drafts, 'task_description');
+        this.errors = this.copyExcept(this.errors, 'task_description');
+      } else if (!previous && next !== text) {
+        showToastSafely('操作说明已满，可在说明中手动插入引用');
+      }
+    }
+    this.taskInputEditorOpen = false;
+    this.setValue('task_inputs', previous ? inputs.map((field: WorkflowTaskInput): WorkflowTaskInput =>
+      field.key === input.key ? input : field) : inputs.concat([input]));
+  }
+
+  private removeTaskInput(input: WorkflowTaskInput): void {
+    const description = this.formFields().find((field: WorkflowFormField): boolean => field.key === 'task_description');
+    const text = description ? this.textValue(description, 'task_description') : '';
+    const next = text.split('\n').filter((row: string): boolean => row !== this.taskInputLine(input)).join('\n');
+    const token = this.taskInputReference(input.key);
+    if (this.protectedTaskInputKeys.includes(input.key) || next.includes(token) ||
+      Object.keys(this.values).some((key: string): boolean => key !== 'task_inputs' && key !== 'task_description' &&
+        ArkJSON.stringify(this.values[key]).includes(token))) {
+      showToastSafely('请先移除流程中对「' + input.label + '」的引用');
+      return;
+    }
+    if (next !== text) {
+      this.values = writeFormValue(this.values, 'task_description', next);
+      this.drafts = this.copyExcept(this.drafts, 'task_description');
+      this.errors = this.copyExcept(this.errors, 'task_description');
+    }
+    const inputs = this.declaredTaskInputs().filter((field: WorkflowTaskInput): boolean => field.key !== input.key);
+    this.setValue('task_inputs', inputs);
+  }
+
   @Builder SmallButton(label: string | (() => string), tap: () => void, destructive: boolean = false,
     height: number = 36) {
     Button(typeof label === 'string' ? label : label(), { type: ButtonType.Normal })
@@ -466,6 +610,7 @@ export struct WorkflowNodeForm {
         .padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(12)
         .backgroundColor(AppTheme.inputBackground()).accessibilityText(field.label)
         .onChange((raw: string) => { this.editText(field, path, raw); })
+        .onTextSelectionChange((start: number, end: number) => { this.rememberTaskInputSelection(path, start, end); })
     } else {
       TextInput({ text: this.textValue(field, path), placeholder: field.allowVariable ? '整数或工作流变量' :
         (path === 'seconds' || path === 'duration_ms') && typeof field.initial === 'number' ? String(field.initial) : '' })
@@ -474,7 +619,78 @@ export struct WorkflowNodeForm {
         .padding({ left: 12, right: 12 }).borderRadius(12)
         .backgroundColor(AppTheme.inputBackground()).accessibilityText(field.label)
         .onChange((raw: string) => { this.editText(field, path, raw); })
+        .onTextSelectionChange((start: number, end: number) => { this.rememberTaskInputSelection(path, start, end); })
     }
+  }
+
+  @Builder private TaskInputsPanel() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Column({ space: 3 }) {
+          Text('任务输入').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
+          Text('在「任务信息」中填写').fontSize(11).fontColor($r('app.color.ui_text_secondary'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button('＋ 添加文本框', { type: ButtonType.Normal }).height(36).fontSize(12).flexShrink(0)
+          .padding({ left: 7, right: 7 }).borderRadius(8).fontColor($r('app.color.ui_accent_blue'))
+          .backgroundColor($r('app.color.ui_soft_blue')).onClick((): void => { this.openTaskInputEditor(); })
+          .bindContentCover($$this.taskInputEditorOpen, this.TaskInputDialog(),
+            { modalTransition: ModalTransition.NONE, enableSafeArea: true })
+      }.width('100%')
+      ForEach(this.declaredTaskInputs(), (input: WorkflowTaskInput) => {
+        Divider().strokeWidth(1).color($r('app.color.ui_border'))
+        Row({ space: 4 }) {
+          Text(input.label).fontSize(14).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (input.required) {
+            Text('必填').fontSize(11).fontColor($r('app.color.ui_text_secondary'))
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 }).flexShrink(0)
+              .backgroundColor($r('app.color.ui_surface_muted')).borderRadius(5)
+          }
+          this.SmallButton('编辑', () => { this.openTaskInputEditor(input); }, false, 34)
+          this.SmallButton('移除', () => { this.removeTaskInput(input); }, true, 34)
+        }.width('100%')
+      }, (input: WorkflowTaskInput): string => this.bindingKey + '/' + input.key + '/' +
+        input.label + '/' + String(input.required) + '/' + (input.default_value ?? ''))
+    }.width('100%').padding(10).backgroundColor($r('app.color.ui_surface_soft'))
+      .border({ width: 1, color: $r('app.color.ui_border') }).borderRadius(12)
+  }
+
+  @Builder private TaskInputDialog() {
+    TaskSettingsDialog({
+      title: this.editingTaskInputKey.length > 0 ? '编辑任务输入' : '添加文本框',
+      onClose: (): void => { this.taskInputEditorOpen = false; },
+      contentBuilder: (): void => { this.TaskInputDialogFields(); }
+    })
+  }
+
+  @Builder private TaskInputDialogFields() {
+    Column({ space: 8 }) {
+      this.TaskInputTextBox('显示名称', '例如：搜索关键词', this.taskInputLabel, 48,
+        (value: string): void => { this.taskInputLabel = value; })
+      this.TaskInputTextBox('默认值（可选）', '用户未配置时使用', this.taskInputDefault, this.taskInputDefaultLimit(),
+        (value: string): void => { this.taskInputDefault = value; this.taskInputMessage = ''; })
+      Row() {
+        Text('必填').fontSize(14).fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.taskInputRequired })
+          .selectedColor($r('app.color.ui_accent_blue')).accessibilityText('必填')
+          .onChange((required: boolean): void => { this.taskInputRequired = required; })
+      }.width('100%').height(42)
+      if (this.taskInputMessage) {
+        Text(this.taskInputMessage).fontSize(12).fontColor($r('app.color.ui_accent_red')).width('100%')
+      }
+      Button('保存', { type: ButtonType.Capsule }).width('100%').height(44)
+        .fontColor($r('app.color.ui_text_on_fill')).backgroundColor($r('app.color.ui_accent_blue'))
+        .enabled(this.taskInputLabel.trim().length > 0).onClick((): void => { this.saveTaskInput(); })
+    }.width('100%')
+  }
+
+  @Builder private TaskInputTextBox(label: string, placeholder: string, value: string, limit: number,
+    onChange: (raw: string) => void) {
+    Text(label).fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+    TextInput({ text: value, placeholder: placeholder }).maxLength(limit).width('100%').height(42)
+      .fontSize(14).fontColor($r('app.color.ui_text_primary')).placeholderColor($r('app.color.ui_text_placeholder'))
+      .caretColor($r('app.color.ui_accent_blue')).backgroundColor(AppTheme.inputBackground()).borderRadius(10)
+      .accessibilityText(label).onChange(onChange)
   }
 
   @Builder AppEditor(field: WorkflowFormField, path: string) {
@@ -545,30 +761,36 @@ export struct WorkflowNodeForm {
   }
 
   @Builder private ChoiceButton(label: string, selected: () => boolean, choose: () => void) {
-    Button(label, { type: ButtonType.Normal }).layoutWeight(1).height(38)
-      .padding({ left: 4, right: 4 }).fontSize(13).fontWeight(FontWeight.Medium).borderRadius(9)
-      .fontColor(selected() ? $r('app.color.ui_accent_blue') : $r('app.color.ui_text_secondary'))
-      .backgroundColor(selected() ? $r('app.color.ui_surface') : Color.Transparent)
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(13).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
+        .fontColor(selected() ? $r('app.color.ui_accent_blue') : $r('app.color.ui_text_secondary'))
+    }
+      .layoutWeight(1).constraintSize({ minHeight: 36 }).borderRadius(8)
+      .padding({ left: 4, right: 4, top: 5, bottom: 5 })
+      .backgroundColor(selected() ? $r('app.color.ui_soft_blue') : $r('app.color.ui_surface'))
+      .borderWidth(1).borderColor(selected() ? $r('app.color.ui_accent_blue') : $r('app.color.ui_border'))
       .accessibilityText(label + (selected() ? '，已选中' : '')).onClick(choose)
   }
 
   @Builder private OperationChoices(field: WorkflowFormField, path: string) {
-    Row({ space: 3 }) {
+    Flex({ wrap: FlexWrap.Wrap }) {
       ForEach(field.options ?? [], (option: WorkflowFormOption): void => {
-        this.ChoiceButton(option.label, () => this.isSelectedOption(field, path, option), () => {
-          if (!this.isSelectedOption(field, path, option)) { this.reset(path, option.value); }
-        })
+        Row() {
+          this.ChoiceButton(option.label, () => this.isSelectedOption(field, path, option), () => {
+            if (!this.isSelectedOption(field, path, option)) { this.reset(path, option.value); }
+          })
+        }.width(path === 'operation_mode' ? '50%' : '25%').padding(2)
       }, (option: WorkflowFormOption): string => option.value)
-    }.width('100%').padding(3).backgroundColor(AppTheme.inputBackground()).borderRadius(12)
+    }.width('100%')
   }
 
   @Builder private LoopModeChoices() {
     Column({ space: 6 }) {
-      Text('循环方式').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
-      Row({ space: 3 }) {
+      Text('循环方式').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
+      Row({ space: 4 }) {
         this.ChoiceButton('固定次数', () => !this.isConditionalLoop(), () => { this.configureLoop(false); })
         this.ChoiceButton('条件成立时停止', () => this.isConditionalLoop(), () => { this.configureLoop(true); })
-      }.width('100%').padding(3).backgroundColor(AppTheme.inputBackground()).borderRadius(12)
+      }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -672,28 +894,27 @@ export struct WorkflowNodeForm {
 
   @Builder Field(field: WorkflowFormField, path: string, arrayItem: boolean, compact: boolean) {
     Column({ space: compact ? 4 : 6 }) {
-      Row({ space: 6 }) {
-        Text(field.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
+      Row({ space: 4 }) {
+        Text(field.label).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
           .layoutWeight(1)
         if (this.foldable(field, arrayItem) && this.has(path) && !formNeedsJson(field, this.value(path))) {
           this.SmallButton(() => this.openGroups.includes(path) ? '收起' : '展开' +
             (field.kind === 'array' ? '（' + this.arraySize(path) + '）' : ''),
-            () => { this.toggleGroup(path); }, false, compact ? 30 : 36)
+            () => { this.toggleGroup(path); }, false, 30)
         }
         if ((this.has(path) || this.errors[path]) && !arrayItem && !field.required && !field.readOnly) {
-          this.SmallButton('恢复默认', () => { this.reset(path, undefined); }, false, compact ? 30 : 36)
+          this.SmallButton('恢复默认', () => { this.reset(path, undefined); }, false, 30)
         }
         if (field.kind === 'boolean' && !field.readOnly) {
           if (!this.has(path)) {
-            this.SmallButton('设置', () => { this.configure(field, path); }, false, compact ? 30 : 36)
+            this.SmallButton('设置', () => { this.configure(field, path); }, false, 30)
           } else if (typeof this.value(path) === 'boolean') {
             Toggle({ type: ToggleType.Switch, isOn: this.value(path) === true })
               .selectedColor($r('app.color.ui_accent_blue')).width(44).height(28).flexShrink(0)
               .accessibilityText(field.label).onChange((value: boolean) => { this.setValue(path, value); })
           }
         }
-      }.width('100%')
-      if (!compact && field.hint) { this.FieldHint(field.hint) }
+      }.width('100%').constraintSize({ minHeight: 24 })
       if (field.readOnly) {
         Text(formDisplayValue(this.value(path), false) || '—').fontSize(14).fontColor($r('app.color.ui_text_secondary'))
       } else if (field.kind === 'natural_condition') {
@@ -739,50 +960,55 @@ export struct WorkflowNodeForm {
         this.TextEditor(field, path)
       }
       if (this.errors[path]) { Text(this.errors[path]).fontSize(12).fontColor($r('app.color.ui_accent_red')) }
-      if (compact && field.hint) { this.FieldHint(field.hint) }
+      if (this.hasTaskInputMenu(path)) {
+        Button('插入任务输入', { type: ButtonType.Normal }).height(32).fontSize(12)
+          .padding({ left: 8, right: 8 }).borderRadius(8).fontColor($r('app.color.ui_accent_blue'))
+          .backgroundColor($r('app.color.ui_soft_blue')).bindMenu(this.taskInputMenu(field, path))
+      }
+      if (field.hint) { this.FieldHint(field.hint) }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder private AdvancedSection() {
-    Column() {
-      Divider().strokeWidth(1).color($r('app.color.ui_border'))
+    Column({ space: 1 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          Text('高级配置').fontSize(13).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ui_text_secondary')).layoutWeight(1)
+          Text('高级配置').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
+            .layoutWeight(1)
           SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(12).fontColor([$r('app.color.ui_text_secondary')])
             .rotate({ angle: this.advanced ? 180 : 0 })
         }.width('100%')
       }
-      .width('100%').height(44).padding({ left: 2, right: 4 }).borderRadius(10)
+      .width('100%').height(44).padding({ left: 10, right: 10 }).borderRadius(10)
       .backgroundColor(Color.Transparent).accessibilityText(this.advanced ? '收起高级配置' : '展开高级配置')
       .onClick((): void => { this.advanced = !this.advanced; })
       if (this.advanced) {
-        Column({ space: 8 }) {
+        Column() {
           ForEach(this.visibleFields(true), (field: WorkflowFormField) => {
-            Column() {
-              this.Field(field, field.key, false, true)
-            }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 10 })
-              .backgroundColor($r('app.color.ui_surface')).borderRadius(10)
+            Divider().strokeWidth(1).color($r('app.color.ui_border'))
+            Column() { this.Field(field, field.key, false, true) }
+              .width('100%').padding({ top: 8, bottom: 8 })
           }, (field: WorkflowFormField) => this.bindingKey + '.' + this.fieldKey(field))
-        }.width('100%').padding(8).backgroundColor($r('app.color.ui_surface_soft')).borderRadius(12)
+        }.width('100%').padding({ left: 10, right: 10, bottom: 3 })
       }
-    }.width('100%')
+    }.width('100%').backgroundColor($r('app.color.ui_surface_soft'))
+      .border({ width: 1, color: $r('app.color.ui_border') }).borderRadius(12)
   }
 
   build() {
     Column({ space: 14 }) {
       if (this.schemaType === 'loop' || this.visibleFields(false).length > 0) {
-        Text('基础设置').fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_secondary'))
-          .width('100%')
+        Column({ space: 12 }) {
+          if (this.schemaType === 'loop') { this.LoopModeChoices() }
+          ForEach(this.visibleFields(false), (field: WorkflowFormField) => {
+            this.Field(field, field.key, false, false)
+          }, (field: WorkflowFormField) => this.bindingKey + '.' + this.fieldKey(field))
+        }.width('100%').alignItems(HorizontalAlign.Start)
       }
-      if (this.schemaType === 'loop') { this.LoopModeChoices() }
-      ForEach(this.visibleFields(false), (field: WorkflowFormField) => {
-        this.Field(field, field.key, false, false)
-      }, (field: WorkflowFormField) => this.bindingKey + '.' + this.fieldKey(field))
+      if (this.ownsTaskInputs()) { this.TaskInputsPanel() }
       if (this.visibleFields(true).length > 0) {
         this.AdvancedSection()
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 6, bottom: 4 })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 6, bottom: 8 })
   }
 }

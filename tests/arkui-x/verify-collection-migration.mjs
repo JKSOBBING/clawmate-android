@@ -55,10 +55,21 @@ assert.equal(eleSave.allow_empty, true);
 
 const [, nearOpenChat, nearFirstShot, nearFirstRead, nearPages] = JSON.parse(readConfig('default_weixin_chat')).steps;
 assert.equal(nearOpenChat.conversation_title, '${context.contact_name}');
+assert.deepEqual(nearOpenChat.task_inputs, [{ key: 'contact_name', label: '联系人或群聊名称', required: true }]);
 assert.equal(nearFirstShot.action, 'screenshot');
 assert.equal(nearFirstRead.inputs.time_context, 'capture_only');
 assert.equal(nearPages.times, 4);
 assert.equal(nearPages.steps[1].condition.left, nearPages.break_if.left);
+for (const id of ['default_weixin_chat', 'default_weixin_today_chat']) {
+  const saved = JSON.parse(readConfig(id));
+  const conversation = saved.steps.find(step => step.conversation_title === '${context.contact_name}');
+  delete conversation.task_inputs;
+  saved.context.contact_name = '已保存群名';
+  const migrated = migrate(JSON.stringify(saved), weibo, xhs);
+  conversation.task_inputs = nearOpenChat.task_inputs;
+  assert.deepEqual(JSON.parse(migrated), saved);
+  assert.equal(migrate(migrated, weibo, xhs), migrated);
+}
 
 const [weiboOpen, weiboNavigate, weiboLoop, weiboSave] = JSON.parse(weibo).steps;
 const weiboStart = [weiboOpen, weiboNavigate, weiboLoop.steps[0]];
@@ -164,13 +175,39 @@ const [open, reveal, search, read, save] = converted.steps;
 assert.deepEqual([open.id, search.id], [11, 12]);
 assert.equal(open.name, '已有打开节点');
 assert.equal(reveal.allow_text_input, false);
-assert.match(search.task_description, /自定义关键词.*指定分类/);
-assert.match(search.ready_text, /自定义关键词.*公开笔记卡片/);
+assert.match(search.task_description, /\$\{context\.keyword\}.*指定分类/);
+assert.match(search.ready_text, /\$\{context\.keyword\}.*公开笔记卡片/);
+assert.deepEqual(search.task_inputs, [{ key: 'keyword', label: '搜索关键词', required: true, default_value: '自定义关键词' }]);
 assert.equal(search.max_steps, 17);
 assert.equal(read.task_description, '只采集可见标题');
 assert.equal(read.page_limit, 2);
 assert.equal(read.item_limit, 15);
 assert.equal(save.action, 'collection_preview');
+
+const savedNotes = JSON.parse(xhs);
+const savedSearch = savedNotes.steps.find(step => step.name === '输入关键词并搜索');
+delete savedSearch.task_inputs;
+savedSearch.task_description = savedSearch.task_description.replace('${context.keyword}', '苏州园林');
+savedSearch.ready_text = savedSearch.ready_text.replace('${context.keyword}', '苏州园林');
+savedSearch.max_steps = 15;
+savedNotes.context = { user_option: '继续保留' };
+const upgradedNotes = migrate(JSON.stringify(savedNotes), weibo, xhs);
+const expectedNotes = structuredClone(savedNotes);
+expectedNotes.context.keyword = '苏州园林';
+Object.assign(expectedNotes.steps[2], {
+  task_description: savedSearch.task_description.replace('苏州园林', '${context.keyword}'),
+  ready_text: savedSearch.ready_text.replace('苏州园林', '${context.keyword}'),
+  task_inputs: [{ key: 'keyword', label: '搜索关键词', required: true, default_value: '苏州园林' }],
+});
+assert.deepEqual(JSON.parse(upgradedNotes), expectedNotes);
+assert.equal(migrate(upgradedNotes, weibo, xhs), upgradedNotes);
+savedNotes.context.keyword = '另一个搜索的值';
+const collision = JSON.parse(migrate(JSON.stringify(savedNotes), weibo, xhs));
+assert.deepEqual(collision.context, { ...savedNotes.context, keyword_2: '苏州园林' });
+assert.match(collision.steps[2].ready_text, /\$\{context\.keyword_2\}/);
+savedSearch.task_inputs = [];
+const disabledNotes = JSON.stringify(savedNotes);
+assert.equal(migrate(disabledNotes, weibo, xhs), disabledNotes);
 
 const nested = { steps: [{ id: 1, type: 'loop', times: 2, steps: [{ id: 1, type: 'if',
   then_steps: [{ id: 1, type: 'gui_action', action: 'swipe_with_coords', start_x: 10, start_y: 40, end_x: 10, end_y: 80, duration_ms: 700 }],

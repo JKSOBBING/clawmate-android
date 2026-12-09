@@ -11,6 +11,7 @@ function read(file) {
 
 const values = read('utils/WorkflowFormValues.ets').replace(/^export /gm, '');
 const swipeConfig = read('platform/WorkflowSwipeConfig.ets').replace(/^export /gm, '');
+const taskInputs = read('utils/WorkflowTaskInputs.ets').replace(/^export /gm, '');
 // Execute only the state and validation methods of the form in this source harness.
 const formSource = read('components/WorkflowNodeForm.ets');
 const formStart = formSource.indexOf('export struct WorkflowNodeForm {');
@@ -21,8 +22,9 @@ const form = formSource.slice(formStart, formEnd)
   .replace(/@(?:Prop|State)\s+|@Watch\('[^']+'\)\s+/g, '');
 const schemas = new Map();
 const { WorkflowNodeForm, formNeedsJson } = runInArkUIContext(
-  stripTypeScriptTypes(values + '\n' + swipeConfig + '\n' + form + '\n}\n({WorkflowNodeForm, formNeedsJson});'),
-  { ArkJSON: JSON, WorkflowFormCatalog: { fieldsFor: type => schemas.get(type) ?? [] } });
+  stripTypeScriptTypes(values + '\n' + swipeConfig + '\n' + taskInputs + '\n' + form +
+    '\n}\n({WorkflowNodeForm, formNeedsJson});'),
+  { ArkJSON: JSON, WorkflowFormCatalog: { fieldsFor: type => schemas.get(type) ?? [] }, showToastSafely() {} });
 
 const releaseForm = new URL('../../.arkui-x-validation/application/project/entry/build/default/cache/default/' +
   'default@CompileArkTS/esmodule/release/entry/src/main/ets/components/WorkflowNodeForm.ts', import.meta.url);
@@ -32,14 +34,14 @@ test('the compiled ArkUI release component can render basic and advanced fields 
     // A source-only test executes TypeScript getters that the ArkUI component compiler may omit.
     const source = fs.readFileSync(releaseForm, 'utf8').replace(/^import\s+[^;]+;\s*/gm, '')
       .replace(/^export class /gm, 'class ');
-    const fields = [{ key: 'name' }, { key: 'on_error', advanced: true }];
+    const fields = [{ key: 'name' }, { key: 'duration_ms' }, { key: 'on_error', advanced: true }];
     const instance = runInArkUIContext(stripTypeScriptTypes(values + '\n' + source) +
       '\nObject.create(WorkflowNodeForm.prototype);',
       { ViewPU: class {}, WorkflowFormCatalog: { fieldsFor: type => type === 'gui_task' ? fields : [] } });
     instance.__schemaType = { get: () => 'gui_task' };
     instance.__values = { get: () => ({ name: '历史记录' }) };
-    assert.deepEqual(instance.visibleFields(false), [fields[0]]);
-    assert.deepEqual(instance.visibleFields(true), [fields[1]]);
+    assert.deepEqual(instance.visibleFields(false), [fields[1]]);
+    assert.deepEqual(instance.visibleFields(true), [fields[2]]);
   });
 
 function select(fields, node, type = String(schemas.size)) {
@@ -59,6 +61,58 @@ function select(fields, node, type = String(schemas.size)) {
   return { form, changes, errors };
 }
 
+test('instruction operations define multiple task inputs with non-colliding keys and stable references', () => {
+  const description = { key: 'task_description', kind: 'multiline', label: '操作说明', max: 1000 };
+  const { form, changes } = select([description],
+    { id: 4, type: 'gui_task', action: 'gui_operation', task_description: '打开搜索页' }, 'gui_task');
+  form.reservedTaskInputKeys = ['text_input_1'];
+  form.availableTaskInputs = [{ key: 'text_input_2', label: '另一个节点的输入' }];
+  assert.equal(form.ownsTaskInputs(), true);
+  form.openTaskInputEditor();
+  form.taskInputLabel = '搜索关键词';
+  form.taskInputDefault = '上海城市漫步';
+  form.saveTaskInput();
+  const first = changes.at(-1).task_inputs[0];
+  assert.deepEqual(first, { key: 'text_input_3', label: '搜索关键词', required: true, default_value: '上海城市漫步' });
+  assert.equal(changes.at(-1).task_description, '打开搜索页\n搜索关键词：${context.text_input_3}');
+  form.openTaskInputEditor();
+  form.taskInputLabel = '排除关键词';
+  form.taskInputRequired = false;
+  form.saveTaskInput();
+  assert.deepEqual(changes.at(-1).task_inputs.map(input => input.key), ['text_input_3', 'text_input_4']);
+  form.openTaskInputEditor(first);
+  form.taskInputLabel = '关键词';
+  form.saveTaskInput();
+  assert.equal(changes.at(-1).task_inputs[0].key, 'text_input_3');
+  assert.match(changes.at(-1).task_description, /关键词：\$\{context\.text_input_3\}/);
+  for (const input of changes.at(-1).task_inputs) form.removeTaskInput(input);
+  assert.deepEqual(changes.at(-1).task_inputs, []);
+  assert.equal(changes.at(-1).task_description, '打开搜索页');
+  form.setValue('operation_mode', 'swipe');
+  assert.equal(form.ownsTaskInputs(), false);
+});
+
+test('existing task inputs can replace selected text and shared fields cannot be removed while linked', () => {
+  const description = { key: 'task_description', kind: 'multiline', label: '操作说明', max: 1000 };
+  const marker = { key: 'ready_text', kind: 'text', label: '到达标志文字' };
+  const input = { key: 'keyword', label: '搜索关键词', required: true };
+  const { form, changes } = select([description, marker],
+    { id: 1, type: 'gui_task', action: 'gui_operation', operation_mode: 'model',
+      task_description: '搜索关键词：${context.keyword}', ready_text: '搜索页显示示例', task_inputs: [input] }, 'gui_task');
+  form.availableTaskInputs = [input, { key: 'topic', label: '已有话题' }];
+  assert.deepEqual(Array.from(form.taskInputChoices(), field => field.key), ['keyword', 'topic']);
+  form.rememberTaskInputSelection('ready_text', 5, 7);
+  form.insertTaskInputReference(marker, 'ready_text', 'topic');
+  assert.equal(changes.at(-1).ready_text, '搜索页显示${context.topic}');
+  form.protectedTaskInputKeys = ['keyword'];
+  form.removeTaskInput(input);
+  assert.deepEqual(changes.at(-1).task_inputs, [input]);
+  form.protectedTaskInputKeys = [];
+  form.removeTaskInput(input);
+  assert.deepEqual(changes.at(-1).task_inputs, []);
+  assert.equal(changes.at(-1).ready_text, '搜索页显示${context.topic}');
+});
+
 test('fixed swipes retain manual edits and rebuild generated coordinates when the direction changes', () => {
   const node = { action: 'gui_operation', operation_mode: 'swipe', direction: 'down',
     swipe_basis: 'v1:1080x2374@480:window:down', start_x: 540, start_y: 600, end_x: 540, end_y: 1780,
@@ -77,9 +131,10 @@ test('fixed swipes retain manual edits and rebuild generated coordinates when th
 });
 
 test('opening a form leaves legacy and omitted fields intact; resetting differs from an explicit empty list', () => {
-  const value = { future: { settings: [1, 'x'] }, arrival: { all: [{ text: '订单' }] } };
-  const { form, changes } = select([], value);
+  const value = { name: '查看历史记录', future: { settings: [1, 'x'] }, arrival: { all: [{ text: '订单' }] } };
+  const { form, changes } = select([{ key: 'name', label: '节点名称', kind: 'text' }], value);
   assert.equal(changes.length, 0);
+  assert.equal(form.visibleFields(false).length, 0);
   form.reset('arrival.ocr_fallback', []);
   assert.deepEqual(changes.at(-1), { ...value, arrival: { ...value.arrival, ocr_fallback: [] } });
   form.reset('arrival.ocr_fallback', undefined);

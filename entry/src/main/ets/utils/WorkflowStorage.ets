@@ -1023,7 +1023,7 @@ export class WorkflowStorage {
     return tasks;
   }
 
-  static updateTaskContextValue(filesDir: string, taskId: string, key: string, value: WorkflowJsonValue): WorkflowTask[] {
+  static updateTaskContextValues(filesDir: string, taskId: string, values: WorkflowJsonMap): WorkflowTask[] {
     let tasks = WorkflowStorage.loadTasks(filesDir);
     let currentTask: WorkflowTask | null = null;
     for (let i = 0; i < tasks.length; i++) {
@@ -1035,9 +1035,12 @@ export class WorkflowStorage {
     if (!currentTask) {
       throw new Error('Workflow 已不存在');
     }
-    let workflow = WorkflowStorage.validateWorkflowJson(WorkflowStorage.readTaskWorkflowJson(filesDir, currentTask), false);
+    const previousJson = WorkflowStorage.readStoredTaskWorkflowJson(filesDir, currentTask);
+    let workflow = WorkflowStorage.validateWorkflowJson(WorkflowStorage.normalizeCollectionGraph(taskId, previousJson), false);
     let context: WorkflowJsonMap = workflow.context ? workflow.context : {};
-    context[key] = value;
+    for (const key of Object.keys(values)) {
+      context[key] = values[key];
+    }
     workflow.context = context;
     let rawJson = stringifyJsonCompat(workflow as Object, 2);
     let nextTask = WorkflowStorage.createTaskFromJson(filesDir, currentTask.sceneId, rawJson, currentTask.id);
@@ -1050,7 +1053,14 @@ export class WorkflowStorage {
     let preparedTask = WorkflowStorage.prepareTaskForUpsert(filesDir, nextTask);
     let nextTasks = WorkflowStorage.replaceTaskInList(tasks, preparedTask);
     WorkflowStorage.writeConfig(filesDir, preparedTask);
-    WorkflowStorage.writeTaskIndex(filesDir, nextTasks);
+    try {
+      WorkflowStorage.writeTaskIndex(filesDir, nextTasks);
+    } catch (error) {
+      preparedTask.workflowJson = previousJson;
+      try { WorkflowStorage.writeConfig(filesDir, preparedTask); }
+      catch (restoreError) { AppLogger.errorCause('WorkflowStorage', 'Task input rollback failed', restoreError as Error); }
+      throw error as Error;
+    }
     return nextTasks;
   }
 

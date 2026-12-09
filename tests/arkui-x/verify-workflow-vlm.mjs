@@ -6,6 +6,7 @@ function module(file, name, ports = {}) {
   if (name === 'AndroidWorkflow') {
     const { Bridge, ...otherPorts } = ports;
     ports = { isAndroidScreenStep: module('entry/src/main/ets/platform/TaskServices.ets', 'isAndroidScreenStep'),
+      prepareWorkflowTaskInputs: module('entry/src/main/ets/utils/WorkflowTaskInputs.ets', 'prepareWorkflowTaskInputs'),
       Bridge: { createBridge: (...args) => ({
         async registerMethod() {}, async unRegisterMethod() {}, ...Bridge.createBridge(...args)
       }) }, ...otherPorts };

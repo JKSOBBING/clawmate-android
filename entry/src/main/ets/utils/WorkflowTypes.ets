@@ -33,6 +33,13 @@ export interface WorkflowToolInputs {
   time_context?: string;
 }
 
+export interface WorkflowTaskInput {
+  key: string;
+  label: string;
+  required?: boolean;
+  default_value?: string;
+}
+
 export interface WorkflowStep {
   id: string | number;
   type: string;
@@ -41,6 +48,7 @@ export interface WorkflowStep {
   extract_result?: boolean;
   extract_result_screenshot_count?: number;
   task_description?: string;
+  task_inputs?: WorkflowTaskInput[];
   device?: string;
   use_qwen3?: boolean;
   use_e2e?: boolean;

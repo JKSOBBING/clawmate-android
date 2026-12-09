@@ -1,4 +1,4 @@
-import { WorkflowDefinition, WorkflowStep } from '../utils/WorkflowTypes';
+import { WorkflowDefinition, WorkflowJsonMap, WorkflowStep } from '../utils/WorkflowTypes';
 
 class CollectionNodeIds {
   private used: Set<string> = new Set<string>();
@@ -40,6 +40,8 @@ const FORMER_WEIBO_OPEN_MARKER: string = '微博实时热搜主榜';
 const LEGACY_WEIBO_ENTRY: string = '如果已看到微博实时热搜主榜的数字名次和标题，直接结束。否则点击底部「发现」，打开「更多热搜」，进入「热搜」标签，核实显示带数字名次和标题的主榜。';
 const PREVIOUS_WEIBO_ENTRY: string = '从微博当前可见页面进入实时热搜主榜。已显示主榜的数字名次和标题时，核实后直接结束。否则点击底部「发现」，寻找并打开「更多热搜」。如先看到热搜预览或榜单标签，打开完整热搜榜并切换到「热搜」，核实显示带数字名次和标题的主榜。';
 const CONTACT_REF: string = '${context.contact_name}';
+const XHS_KEYWORD_REF: string = '${context.keyword}';
+const XHS_DEFAULT_KEYWORD: string = '上海城市漫步';
 const FORMER_CHAT_OPEN_GOAL: string = '打开指定联系人的聊天，逐页核对截图中的消息。';
 
 function hasWechatLaunch(steps: WorkflowStep[]): boolean {
@@ -65,10 +67,12 @@ export function migrateCollectionWorkflow(raw: string, weiboRaw: string, xhsRaw:
       JSON.parse(xhsRaw) as WorkflowDefinition : undefined;
     const wechat = hasWechatLaunch(workflow.steps);
     const chatCapture = wechat && raw.includes('"capture_only"') && raw.includes('"contact_name"');
-    let changed = xhs !== undefined && previousPublicNotes && migrateRefactorPublicNotes(workflow, xhs);
-    changed = migrateSteps(workflow.steps, wechat, weibo, xhs) || changed;
+    const context: WorkflowJsonMap = workflow.context || {};
+    let changed = xhs !== undefined && previousPublicNotes && migrateRefactorPublicNotes(workflow, xhs, context);
+    changed = migrateSteps(workflow.steps, wechat, context, weibo, xhs) || changed;
     const ids = new CollectionNodeIds(workflow.steps, true);
-    changed = materializeCollectionSteps(workflow.steps, ids, chatCapture, workflow.context?.['contact_name'] !== undefined) || changed;
+    changed = materializeCollectionSteps(workflow.steps, ids, chatCapture, context) || changed;
+    if (!workflow.context && Object.keys(context).length > 0) { workflow.context = context; }
     if (chatCapture && !hasSaveNode(workflow.steps)) {
       workflow.steps.push({ id: ids.next(), type: 'android_accessibility', action: 'collection_preview',
         name: '保存聊天记录', result_source: 'summaries', on_error: 'stop' });
@@ -86,7 +90,7 @@ function hasSaveNode(steps: WorkflowStep[]): boolean {
 }
 
 function materializeCollectionSteps(steps: WorkflowStep[], ids: CollectionNodeIds, chatCapture: boolean,
-  hasContact: boolean, inheritedPackage: string = '', inheritedWeiboBoard: boolean = false): boolean {
+  context: WorkflowJsonMap, inheritedPackage: string = '', inheritedWeiboBoard: boolean = false): boolean {
   let changed = false;
   let targetPackage = inheritedPackage;
   let isWeiboBoard = inheritedWeiboBoard;
@@ -143,7 +147,7 @@ function materializeCollectionSteps(steps: WorkflowStep[], ids: CollectionNodeId
         changed = true;
       }
       const contact = targetPackage === 'com.tencent.mm' && !step.route?.length && !explicitChat && !oldChatGoal ?
-        step.contact_name || (hasContact ? CONTACT_REF : '') : '';
+        step.contact_name || (context['contact_name'] !== undefined ? CONTACT_REF : '') : '';
       changed = changed || step.start_position !== undefined || step.contact_name !== undefined;
       const additions = openOperations(step, ids, contact,
         chatCapture && !!contact ? 'last' : '');
@@ -153,6 +157,15 @@ function materializeCollectionSteps(steps: WorkflowStep[], ids: CollectionNodeId
       if (additions.length > 0) {
         steps.splice(index + 1, 0, ...additions);
         changed = true;
+      }
+    }
+    if (step.type === 'gui_task' && step.action === 'gui_operation' &&
+      (!step.operation_mode || step.operation_mode === 'model') && step.task_inputs === undefined) {
+      if (targetPackage === 'com.tencent.mm' && step.conversation_title === CONTACT_REF) {
+        step.task_inputs = [{ key: 'contact_name', label: '联系人或群聊名称', required: true }];
+        changed = true;
+      } else if (targetPackage === 'com.xingin.xhs') {
+        changed = migrateSavedXhsSearchInput(step, context) || changed;
       }
     }
     if (targetPackage === 'com.sina.weibo' && step.action === 'gui_operation' &&
@@ -165,7 +178,7 @@ function materializeCollectionSteps(steps: WorkflowStep[], ids: CollectionNodeId
     }
     if (chatCapture && step.type === 'loop') { changed = materializeHistoryCondition(step) || changed; }
     for (const branch of [step.steps, step.then_steps, step.else_steps]) {
-      if (branch) { changed = materializeCollectionSteps(branch, ids, chatCapture, hasContact, targetPackage, isWeiboBoard) || changed; }
+      if (branch) { changed = materializeCollectionSteps(branch, ids, chatCapture, context, targetPackage, isWeiboBoard) || changed; }
     }
   }
   return changed;
@@ -249,7 +262,7 @@ function materializeHistoryCondition(step: WorkflowStep): boolean {
   return changed;
 }
 
-function migrateRefactorPublicNotes(workflow: WorkflowDefinition, template: WorkflowDefinition): boolean {
+function migrateRefactorPublicNotes(workflow: WorkflowDefinition, template: WorkflowDefinition, context: WorkflowJsonMap): boolean {
   const old = workflow.steps;
   if (old.length !== 2 || old[0].type !== 'gui_task' || old[1].type !== 'gui_task' ||
     old[0].action !== undefined || old[1].action !== undefined || old[0].task_description !== '打开小红书' ||
@@ -268,9 +281,9 @@ function migrateRefactorPublicNotes(workflow: WorkflowDefinition, template: Work
   const rawKeyword = workflow.context?.['keyword'];
   const rawCategory = workflow.context?.['category'];
   const rawPrompt = workflow.context?.['prompt'];
-  const keyword = typeof rawKeyword === 'string' && rawKeyword.trim() ? rawKeyword.trim() : '上海城市漫步';
+  const keyword = typeof rawKeyword === 'string' && rawKeyword.trim() ? rawKeyword.trim() : XHS_DEFAULT_KEYWORD;
   const category = typeof rawCategory === 'string' && rawCategory.trim() ? rawCategory.trim() : '全部';
-  configureXhsSearch(search, template.steps[2], { keyword: keyword, category: category });
+  configureXhsSearch(search, template.steps[2], { keyword: keyword, category: category }, context);
   const read = cloneCollectionStep(template.steps[3]);
   read.id = ids.next();
   if (typeof rawPrompt === 'string' && rawPrompt.trim()) { read.task_description = rawPrompt.trim(); }
@@ -281,7 +294,7 @@ function migrateRefactorPublicNotes(workflow: WorkflowDefinition, template: Work
   return true;
 }
 
-function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDefinition,
+function migrateSteps(steps: WorkflowStep[], wechat: boolean, context: WorkflowJsonMap, weibo?: WorkflowDefinition,
   xhs?: WorkflowDefinition): boolean {
   const ids = new CollectionNodeIds(steps);
   let changed = false;
@@ -289,7 +302,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
   for (let index = 0; index < steps.length; index++) {
     const step = steps[index];
     for (const branch of [step.steps, step.then_steps, step.else_steps]) {
-      if (branch) { changed = migrateSteps(branch, wechat, weibo, xhs) || changed; }
+      if (branch) { changed = migrateSteps(branch, wechat, context, weibo, xhs) || changed; }
     }
     if (step.action === 'collection_open_app' && step.package_name === 'com.sina.weibo' &&
       !step.task_description && !step.route?.length && (!step.ready_text || step.ready_text === FORMER_WEIBO_OPEN_MARKER)) {
@@ -385,7 +398,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       boardRead = undefined;
     } else if (xhs && step.action === 'xhs_public_notes') {
       const parts = xhs.steps;
-      const keyword = step.text?.trim() || '上海城市漫步';
+      const keyword = step.text?.trim() || XHS_DEFAULT_KEYWORD;
       const category = step.target_text?.trim() || '全部';
       const prompt = step.task_description?.trim() || parts[3].task_description || '';
       const onError = step.on_error || 'stop';
@@ -395,7 +408,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       const search = cloneCollectionStep(parts[2]);
       search.id = ids.next();
       search.on_error = onError;
-      configureXhsSearch(search, parts[2], { keyword: keyword, category: category });
+      configureXhsSearch(search, parts[2], { keyword: keyword, category: category }, context);
       const read = cloneCollectionStep(parts[3]);
       read.id = ids.next();
       read.on_error = onError;
@@ -414,7 +427,7 @@ function migrateSteps(steps: WorkflowStep[], wechat: boolean, weibo?: WorkflowDe
       } else {
         const terms = oldXhsSearchTerms(steps, index);
         if (!terms) { continue; }
-        configureXhsSearch(step, xhs.steps[2], terms);
+        configureXhsSearch(step, xhs.steps[2], terms, context);
         steps.splice(index++, 0, newXhsSearchOpener(xhs.steps[1], ids.next(), step.on_error || 'stop'));
       }
     } else {
@@ -459,12 +472,38 @@ function oldXhsSearchTerms(steps: WorkflowStep[], index: number): XhsSearchTerms
   return category.length > 0 ? { keyword: keyword, category: category } : undefined;
 }
 
-function configureXhsSearch(step: WorkflowStep, template: WorkflowStep, terms: XhsSearchTerms): void {
+function configureXhsSearch(step: WorkflowStep, template: WorkflowStep, terms: XhsSearchTerms, context: WorkflowJsonMap): void {
   const goal = template.task_description || '';
+  const ready = template.ready_text || '';
+  const ref = bindXhsSearchInput(step, context, terms.keyword);
   step.name = step.name || template.name;
-  step.task_description = goal.replace(/「上海城市漫步」|「全部」/g, (term: string): string =>
-    '「' + (term === '「上海城市漫步」' ? terms.keyword : terms.category) + '」');
-  step.ready_text = (template.ready_text || '').replace('「上海城市漫步」', (): string => '「' + terms.keyword + '」');
+  step.task_description = goal.replace(goal.includes(XHS_KEYWORD_REF) ? XHS_KEYWORD_REF : XHS_DEFAULT_KEYWORD, (): string => ref)
+    .replace(/「全部」/g, (): string => '「' + terms.category + '」');
+  step.ready_text = ready.replace(ready.includes(XHS_KEYWORD_REF) ? XHS_KEYWORD_REF : XHS_DEFAULT_KEYWORD, (): string => ref);
+}
+
+function bindXhsSearchInput(step: WorkflowStep, context: WorkflowJsonMap, keyword: string): string {
+  let key = 'keyword';
+  let suffix = 2;
+  while (context[key] !== undefined) {
+    const stored = context[key];
+    if (typeof stored === 'string' && stored.trim() === keyword) { break; }
+    key = 'keyword_' + String(suffix++);
+  }
+  if (context[key] === undefined) { context[key] = keyword; }
+  step.task_inputs = [{ key: key, label: '搜索关键词', required: true, default_value: keyword }];
+  return '${context.' + key + '}';
+}
+
+function migrateSavedXhsSearchInput(step: WorkflowStep, context: WorkflowJsonMap): boolean {
+  const ready = step.ready_text || '';
+  const goal = step.task_description || '';
+  const old = /^关键词「(.+?)」的小红书公开笔记搜索结果：/.exec(ready);
+  if (!old || old[1].includes('${') || !goal.includes('替换为完整关键词「' + old[1] + '」')) { return false; }
+  const ref = bindXhsSearchInput(step, context, old[1]);
+  step.task_description = goal.replace('完整关键词「' + old[1] + '」', (): string => '完整关键词「' + ref + '」');
+  step.ready_text = ready.replace('关键词「' + old[1] + '」', (): string => '关键词「' + ref + '」');
+  return true;
 }
 
 function newXhsSearchOpener(template: WorkflowStep, id: number, onError: string): WorkflowStep {

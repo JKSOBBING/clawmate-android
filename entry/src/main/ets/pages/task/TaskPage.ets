@@ -15,6 +15,8 @@ import { APP_HEADER_CONTENT_GAP, APP_HEADER_HEIGHT } from '../../components/AppH
 import { TaskAppIcon } from '../../components/TaskAppIcon';
 import { taskTargetPackage } from '../../platform/TaskTargetApp';
 import { WorkflowStorage, SystemResourceManagerReader } from '../../utils/WorkflowStorage';
+import { workflowTaskInputs, workflowTaskInputValue, workflowTaskInputError,
+  workflowTaskInputLimit } from '../../utils/WorkflowTaskInputs';
 import { showToastSafely } from '../../utils/PromptSafe';
 import {
   WorkflowCondition,
@@ -22,7 +24,8 @@ import {
   WorkflowJsonMap,
   WorkflowJsonValue,
   WorkflowStep,
-  WorkflowTask
+  WorkflowTask,
+  WorkflowTaskInput
 } from '../../utils/WorkflowTypes';
 import { workflowSceneConfigs, WorkflowSceneConfig } from '../../utils/WorkflowSceneConfig';
 import { TaskDeviceControlPanel } from '../../components/TaskDeviceControlPanel';
@@ -81,6 +84,8 @@ const NODE_TEMPLATES: WorkflowNodeTemplate[] = [
 const TASK_EDITOR_ACTION_BAR_HEIGHT: number = 62;
 const TASK_EDITOR_ACTION_BAR_BOTTOM_MARGIN: number = 12;
 const TASK_EDITOR_BOTTOM_INSET: number = TASK_EDITOR_ACTION_BAR_HEIGHT + TASK_EDITOR_ACTION_BAR_BOTTOM_MARGIN;
+const NODE_SWIPE_ACTION_WIDTH: number = 64;
+const NODE_SWIPE_OPEN_DISTANCE: number = 28;
 
 const ROOT_BRANCH = 'root';
 const CHILD_BRANCH_STEPS = 'steps';
@@ -88,6 +93,50 @@ const CHILD_BRANCH_THEN = 'then';
 const CHILD_BRANCH_ELSE = 'else';
 const CARD_CONTEXT_SAVE_DELAY_MS = 350;
 const ALL_TASK_SCENES = -1;
+
+@Component
+struct TaskEditorTreeItem {
+  @Prop indent: number = 13;
+  @Prop anchorY: number = 33;
+  @Prop continuesBelow: boolean = false;
+  @Prop showJunction: boolean = true;
+  @Prop trunkColor: ResourceColor = Color.Transparent;
+  @Prop accentColor: ResourceColor = Color.Transparent;
+  @BuilderParam contentBuilder: () => void = this.EmptyContent;
+  @State private itemHeight: number = 0;
+
+  @Builder private EmptyContent() {}
+
+  @Builder private TreeLines() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.itemHeight > 0) {
+        Column().width(1).height(this.continuesBelow ? this.itemHeight : this.anchorY + 1)
+          .backgroundColor(this.trunkColor).opacity(0.55)
+          .position({ x: 1.5, y: 0 })
+      }
+      if (this.showJunction) {
+        Row().width(this.indent - 3).height(1).backgroundColor(this.accentColor).opacity(0.65)
+          .position({ x: 2, y: this.anchorY })
+        Circle().width(4).height(4).fill(this.accentColor).position({ x: 0, y: this.anchorY - 1.5 })
+      }
+    }
+    .width(this.indent).height(this.itemHeight)
+    .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
+
+  build() {
+    Column() {
+      this.contentBuilder()
+    }
+    .width('100%').padding({ left: this.indent })
+    // Lines follow the measured content without keeping a collapsed row at its previous height.
+    .overlay(this.TreeLines(), { align: Alignment.TopStart })
+    .onSizeChange((_previous: SizeOptions, current: SizeOptions): void => {
+      const height = parseFloat(String(current.height));
+      if (Number.isFinite(height) && this.itemHeight !== height) { this.itemHeight = height; }
+    })
+  }
+}
 
 // 自定义任务页从 App 沙箱中的 workflow JSON 加载任务配置。
 // 新增的图编辑器只改变前端展示和编辑方式，保存结果仍然是一份可执行的 workflow JSON。
@@ -99,6 +148,8 @@ export struct TaskPage {
     if (!this.active || !this.editorOpen) { return; }
     if (this.editorPaletteOpen) { this.editorPaletteOpen = false; }
     else if (this.editorInfoOpen) { this.editorInfoOpen = false; }
+    else if (this.nodeRenameOpen) { this.nodeRenameOpen = false; }
+    else if (this.nodeActionsPath) { this.closeTaskEditorNodeActions(); }
     else { this.requestCloseEditor(); }
   }
   private requestCloseEditor(): void {
@@ -146,10 +197,13 @@ export struct TaskPage {
 
   private onTaskEditorOpenChanged(): void {
     this.pageScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+    this.expandedLoopPaths = [];
     if (this.editorOpen) {
       this.loadTaskEditorAppLabels();
     } else {
       this.cancelTaskEditorNodeDrag();
+      this.closeTaskEditorNodeActions();
+      this.nodeRenameOpen = false;
       this.editorPaletteOpen = false;
       this.editorInfoOpen = false;
       this.editingTaskId = '';
@@ -204,9 +258,16 @@ export struct TaskPage {
   @State editorSceneId: number = 0;
   @State editorWorkflow: WorkflowDefinition = { steps: [] };
   @State selectedPath: string = '';
+  @State private expandedLoopPaths: string[] = [];
   @State private taskEditorDragPath: string = '';
   @State private taskEditorDragTargetPath: string = '';
   @State private taskEditorDragPreviewOffset: number = 0;
+  @State private nodeActionsPath: string = '';
+  @State private nodeSwipePath: string = '';
+  @State private nodeSwipeOffset: number = 0;
+  @State private nodeRenameOpen: boolean = false;
+  @State private nodeRenameDraft: string = '';
+  private nodeRenamePath: string = '';
   private taskEditorNodeBounds: Map<string, TaskEditorNodeBounds> = new Map<string, TaskEditorNodeBounds>();
   private taskEditorBoundsVersion: number = -1;
   private taskEditorViewportTop: number = 0;
@@ -221,7 +282,7 @@ export struct TaskPage {
   @State flowRenderSteps: WorkflowStep[] = [];
   @State flowStructureBusy: boolean = false;
   @State editorContextText: string = '{}';
-  @State cardContextDrafts: Record<string, string> = {};
+  @State cardContextDrafts: Record<string, WorkflowJsonMap> = {};
   @State cardContextRenderVersion: number = 0;
   @State workflowNameDraft: string = '';
   @State workflowDescriptionDraft: string = '';
@@ -244,7 +305,7 @@ export struct TaskPage {
   private filesDir: string = '';
   private pendingStructureSelectionPath: string = '';
   private pendingTemplateInsertKeys: string[] = [];
-  private editingContactId: string = '';
+  private editingTaskInputId: string = '';
   private cardContextSaveTimerIds: Record<string, number> = {};
   private batchCancellation: WorkflowCancellation | null = null;
   @State private batchPreparing: boolean = false;
@@ -520,7 +581,8 @@ export struct TaskPage {
   private saveTaskHomeInfo(): void {
     if (this.batchPreparing || this.isTaskExecutionBusy() || this.taskHomeInfoName.trim().length === 0) { return; }
     try {
-      this.flushTaskContextDrafts();
+      this.clearTaskContextSaveTimer(this.taskHomeInfoTaskId);
+      if (!this.persistTaskContextDraft(this.taskHomeInfoTaskId)) { return; }
       this.tasks = WorkflowStorage.updateTaskInfo(this.filesDir, this.taskHomeInfoTaskId, this.taskHomeInfoName,
         this.taskHomeInfoSceneId);
       this.taskHomeInfoOpen = false;
@@ -555,68 +617,49 @@ export struct TaskPage {
     ];
   }
 
-  private taskContextMap(task: WorkflowTask): WorkflowJsonMap | null {
+  private taskInputWorkflow(task: WorkflowTask): WorkflowDefinition | null {
     try {
-      let workflow = WorkflowStorage.validateWorkflowJson(task.workflowJson, false);
-      if (!workflow.context) {
-        return null;
-      }
-      if (Object.keys(workflow.context).length === 0) {
-        return null;
-      }
-      return workflow.context;
+      return WorkflowStorage.validateWorkflowJson((this.findTask(task.id) ?? task).workflowJson, false);
     } catch (e) {
       return null;
     }
   }
 
-  private taskHasContext(task: WorkflowTask): boolean {
-    let context = this.taskContextMap(task);
-    return context !== null && context['contact_name'] !== undefined;
+  private taskInputs(task: WorkflowTask): WorkflowTaskInput[] {
+    const workflow = this.taskInputWorkflow(task);
+    return workflow ? workflowTaskInputs(workflow) : [];
   }
 
-  private taskContactNameOriginalText(task: WorkflowTask): string {
-    let context = this.taskContextMap(this.findTask(task.id) ?? task);
-    if (!context) {
-      return '';
+  private taskInputError(task: WorkflowTask): string {
+    const workflow = this.taskInputWorkflow(task);
+    if (!workflow) { return ''; }
+    for (const field of workflowTaskInputs(workflow)) {
+      const error = workflowTaskInputError(field, workflowTaskInputValue(field, workflow.context));
+      if (error) { return error; }
     }
-    let value = context['contact_name'];
-    if (value === undefined || value === null) {
-      return '';
-    }
-    if (typeof value === 'string') {
-      return value;
-    }
-    return ArkJSON.stringify(value);
+    return '';
   }
 
-  private taskContactNameDraftForTask(task: WorkflowTask): string {
-    let draft = this.cardContextDrafts[task.id];
-    if (draft !== undefined) {
-      return draft;
-    }
-    return this.taskContactNameOriginalText(task);
+  private savedTaskInputValue(task: WorkflowTask, input: WorkflowTaskInput): string {
+    return workflowTaskInputValue(input, this.taskInputWorkflow(task)?.context);
   }
 
-  private setTaskContextDraft(taskId: string, value: string): void {
-    let next: Record<string, string> = {};
-    let keys = Object.keys(this.cardContextDrafts);
-    for (let i = 0; i < keys.length; i++) {
-      next[keys[i]] = this.cardContextDrafts[keys[i]];
+  private taskInputDraft(task: WorkflowTask, input: WorkflowTaskInput): string {
+    const value = this.cardContextDrafts[task.id]?.[input.key];
+    return typeof value === 'string' ? value : this.savedTaskInputValue(task, input);
+  }
+
+  private setTaskContextDraft(taskId: string, values: WorkflowJsonMap): void {
+    const next: Record<string, WorkflowJsonMap> = {};
+    for (const key of Object.keys(this.cardContextDrafts)) {
+      if (key !== taskId) { next[key] = this.cardContextDrafts[key]; }
     }
-    next[taskId] = value;
+    if (Object.keys(values).length > 0) { next[taskId] = values; }
     this.cardContextDrafts = next;
   }
 
   private removeTaskContextDraft(taskId: string): void {
-    let next: Record<string, string> = {};
-    let keys = Object.keys(this.cardContextDrafts);
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i] !== taskId) {
-        next[keys[i]] = this.cardContextDrafts[keys[i]];
-      }
-    }
-    this.cardContextDrafts = next;
+    this.setTaskContextDraft(taskId, {});
   }
 
   private taskContextSaveTimerId(taskId: string): number {
@@ -668,51 +711,51 @@ export struct TaskPage {
   }
 
   private flushTaskContextDrafts(): boolean {
-    let keys = Object.keys(this.cardContextDrafts);
-    let flushed = keys.length > 0;
-    for (let i = 0; i < keys.length; i++) {
-      let taskId = keys[i];
-      let value = this.cardContextDrafts[taskId];
+    const ids = Object.keys(this.cardContextDrafts);
+    for (const taskId of ids) {
       this.clearTaskContextSaveTimer(taskId);
-      this.persistTaskContextDraft(taskId, value);
+      this.persistTaskContextDraft(taskId);
     }
-    return flushed;
+    return ids.length > 0;
   }
 
-  private syncTaskContextDraft(task: WorkflowTask, value: string): void {
+  private syncTaskContextDraft(task: WorkflowTask, input: WorkflowTaskInput, value: string): void {
     this.clearTaskContextSaveTimer(task.id);
-    if (value === this.taskContactNameOriginalText(task)) {
-      this.removeTaskContextDraft(task.id);
-      return;
+    const next: WorkflowJsonMap = {};
+    const draft = this.cardContextDrafts[task.id] ?? {};
+    for (const key of Object.keys(draft)) {
+      if (key !== input.key) { next[key] = draft[key]; }
     }
-    this.setTaskContextDraft(task.id, value);
-    if (this.editingContactId === task.id || this.isTaskExecutionBusy()) {
+    if (value !== this.savedTaskInputValue(task, input)) { next[input.key] = value; }
+    this.setTaskContextDraft(task.id, next);
+    if (Object.keys(next).length === 0 || this.editingTaskInputId === task.id || this.isTaskExecutionBusy()) {
       return;
     }
     let taskId = task.id;
     let timerId = setTimeout(() => {
       this.removeTaskContextSaveTimerId(taskId);
-      this.persistTaskContextDraft(taskId, value);
+      this.persistTaskContextDraft(taskId);
     }, CARD_CONTEXT_SAVE_DELAY_MS);
     this.setTaskContextSaveTimerId(taskId, timerId);
   }
 
-  private persistTaskContextDraft(taskId: string, value: string): void {
-    if (this.filesDir.length === 0) {
-      return;
-    }
+  private persistTaskContextDraft(taskId: string): boolean {
+    const values = this.cardContextDrafts[taskId];
+    if (!values) { return true; }
+    if (this.filesDir.length === 0) { return false; }
     try {
-      this.tasks = WorkflowStorage.updateTaskContextValue(this.filesDir, taskId, 'contact_name', value);
+      this.tasks = WorkflowStorage.updateTaskContextValues(this.filesDir, taskId, values);
       this.removeTaskContextDraft(taskId);
+      return true;
     } catch (e) {
       let err = e as Error;
-      this.removeTaskContextDraft(taskId);
       try {
         this.tasks = WorkflowStorage.loadTasks(this.filesDir);
       } catch (innerError) {
       }
       this.refreshCardContextInputs();
-      showToastSafely('上下文变量保存失败：' + err.message, 2500);
+      showToastSafely('任务输入保存失败：' + err.message, 2500);
+      return false;
     }
   }
 
@@ -912,6 +955,8 @@ export struct TaskPage {
         if (this.selectedPath.length === 0 && this.editorWorkflow.steps.length > 0) {
           this.selectedPath = this.makePath('', ROOT_BRANCH, 0);
         }
+        this.expandedLoopPaths = [];
+        this.revealAncestorLoopBodies(this.selectedPath);
         this.flowGraphVersion = this.flowGraphVersion + 1;
         this.flowCanvasMounted = true;
         this.flowStructureBusy = false;
@@ -959,6 +1004,7 @@ export struct TaskPage {
       if (this.taskControlMode !== 'phone' && !await this.onEnsureDesktopCompanion()) { return; }
       if (this.batchRunning || this.phoneControlBusy || this.agentExecutionBusy) { return; }
       this.flushTaskContextDrafts();
+      if (this.cardContextDrafts[task.id]) { return; }
       this.tasks = WorkflowStorage.loadTasks(this.filesDir);
       let currentTask = this.findTask(task.id);
       if (!currentTask) {
@@ -966,6 +1012,13 @@ export struct TaskPage {
       }
       if (!currentTask.enabled) {
         showToastSafely('任务已停用，请先打开开关', 1500); return;
+      }
+      const inputError = this.taskInputError(currentTask);
+      if (inputError) {
+        this.preparingTaskId = '';
+        this.openTaskHomeInfo(currentTask);
+        showToastSafely(inputError, 2500);
+        return;
       }
       this.runningTaskId = currentTask.id;
       this.preparingTaskId = '';
@@ -1038,6 +1091,7 @@ export struct TaskPage {
     this.batchRunStatusText = '准备执行 ' + queue.length + ' 个任务';
     let stoppedByError = false;
     let stoppedByCancel = false;
+    let skippedInputs = 0;
     let collectedSummaries = 0;
     const reviewStarted = Date.now();
     try {
@@ -1048,6 +1102,12 @@ export struct TaskPage {
         }
         let currentTask = this.findTask(queue[i].id);
         if (!currentTask || !currentTask.enabled) {
+          continue;
+        }
+        const inputError = this.taskInputError(currentTask);
+        if (inputError) {
+          skippedInputs++;
+          this.tasks = WorkflowStorage.updateTaskRun(this.filesDir, currentTask.id, 'not_configured', inputError);
           continue;
         }
         this.runningTaskId = currentTask.id;
@@ -1080,6 +1140,8 @@ export struct TaskPage {
       } else if (collectedSummaries > 0) {
         if (AUTO_SYNC_AFTER_BATCH_TASKS && this.active) { await this.syncSavedCollections(); }
         else { showToastSafely('采集结果已保存，可同步到汇总', 2200); }
+      } else if (skippedInputs > 0) {
+        showToastSafely('有 ' + skippedInputs + ' 个任务需要填写任务输入', 2200);
       } else if (!stoppedByError) {
         showToastSafely('已完成回顾，没有新增可同步的内容', 1800);
       }
@@ -1228,7 +1290,10 @@ export struct TaskPage {
     this.syncFlowRenderSteps();
   }
 
-  private markWorkflowStructureChanged(): void {
+  private markWorkflowStructureChanged(expandedLoops: WorkflowStep[]): void {
+    this.closeTaskEditorNodeActions();
+    this.expandedLoopPaths = expandedLoops.map((step: WorkflowStep): string =>
+      this.findTaskEditorNodePath(this.editorWorkflow.steps, step, '', ROOT_BRANCH)).filter((path: string): boolean => !!path);
     this.flowGraphVersion = this.flowGraphVersion + 1;
     this.editorWorkflow = this.cloneWorkflow(this.editorWorkflow);
     this.syncEditorTextFromWorkflow();
@@ -1250,6 +1315,7 @@ export struct TaskPage {
     this.pendingStructureSelectionPath = '';
     if (path.length > 0 && this.stepByPath(path)) {
       this.selectedPath = path;
+      this.revealAncestorLoopBodies(path);
       this.loadNodeDraft(path);
       return;
     }
@@ -1301,6 +1367,17 @@ export struct TaskPage {
       if (key !== 'steps' && key !== 'then_steps' && key !== 'else_steps') { own[key] = source[key]; }
     }
     return ArkJSON.stringify(own);
+  }
+
+  private taskInputsUsedByOtherNodes(): string[] {
+    const selected = this.selectedStep();
+    if (!selected) { return []; }
+    const graph = ArkJSON.stringify(this.editorWorkflow.steps);
+    const own = this.formJson(selected);
+    return workflowTaskInputs(this.editorWorkflow).filter((input: WorkflowTaskInput): boolean => {
+      const token = '$' + '{context.' + input.key + '}';
+      return graph.split(token).length > own.split(token).length;
+    }).map((input: WorkflowTaskInput): string => input.key);
   }
 
   private restoreBranches(draft: string, previous: WorkflowStep): WorkflowStep {
@@ -1457,6 +1534,42 @@ export struct TaskPage {
     if (this.selectedPath === path || !this.finishNodeEdit()) { return; }
     this.selectedPath = path;
     this.loadNodeDraft(path);
+  }
+
+  private toggleLoopBody(path: string): void {
+    if (this.flowStructureBusy || this.editorSaving || this.taskEditorDragPath) { return; }
+    this.closeTaskEditorNodeActions();
+    if (!this.expandedLoopPaths.includes(path)) {
+      this.expandedLoopPaths = [...this.expandedLoopPaths, path];
+      return;
+    }
+    if (this.selectedPath.startsWith(path + '/')) {
+      this.selectStep('');
+      if (this.selectedPath.length > 0) { return; }
+    }
+    this.expandedLoopPaths = this.expandedLoopPaths.filter((openPath: string): boolean => openPath !== path);
+  }
+
+  private revealAncestorLoopBodies(path: string): void {
+    const parts = this.parsePath(path);
+    const expanded = this.expandedLoopPaths.slice();
+    let parentPath = '';
+    for (let index = 0; index < parts.length - 1; index++) {
+      parentPath = this.makePath(parentPath, parts[index].branch, parts[index].index);
+      if (parts[index + 1].branch === CHILD_BRANCH_STEPS && !expanded.includes(parentPath)) {
+        expanded.push(parentPath);
+      }
+    }
+    if (expanded.length !== this.expandedLoopPaths.length) { this.expandedLoopPaths = expanded; }
+  }
+
+  private expandedLoopSteps(): WorkflowStep[] {
+    const steps: WorkflowStep[] = [];
+    for (const path of this.expandedLoopPaths) {
+      const step = this.stepByPath(path);
+      if (step?.type === 'loop') { steps.push(step); }
+    }
+    return steps;
   }
 
   private currentInsertContainer(): WorkflowStep[] {
@@ -1743,6 +1856,7 @@ export struct TaskPage {
 
   private insertTemplateIntoContainer(container: WorkflowStep[], insertIndex: number, templateKey: string,
     newPath: string): void {
+    const expandedLoops = this.expandedLoopSteps();
     if (templateKey === 'shot_summary') {
       let shotId = this.nextStepId(container);
       let summaryId = shotId + 1;
@@ -1750,7 +1864,7 @@ export struct TaskPage {
       let summary = this.createTemplateStep('summary', summaryId, '${steps.' + shotId + '.output.image_b64}');
       container.splice(insertIndex, 0, shot, summary);
       this.prepareStructureSelectionRestore(newPath);
-      this.markWorkflowStructureChanged();
+      this.markWorkflowStructureChanged(expandedLoops);
       return;
     }
     let nextId = this.nextStepId(container);
@@ -1758,7 +1872,7 @@ export struct TaskPage {
     let step = this.createTemplateStep(templateKey, nextId, imageVariable);
     container.splice(insertIndex, 0, step);
     this.prepareStructureSelectionRestore(newPath);
-    this.markWorkflowStructureChanged();
+    this.markWorkflowStructureChanged(expandedLoops);
   }
 
   private createTemplateStep(templateKey: string, id: number, imageVariable: string): WorkflowStep {
@@ -1842,12 +1956,13 @@ export struct TaskPage {
     if (!container || index < 0 || index >= container.length) {
       return;
     }
+    const expandedLoops = this.expandedLoopSteps();
     let count = this.stepGroupLength(container, index);
     container.splice(index, count);
     this.pendingStructureSelectionPath = '';
     this.selectedPath = '';
     this.clearNodeDrafts();
-    this.markWorkflowStructureChanged();
+    this.markWorkflowStructureChanged(expandedLoops);
   }
 
   private measureTaskEditorViewport(area: Area): void {
@@ -1870,8 +1985,75 @@ export struct TaskPage {
   }
 
   private toggleTaskEditorNode(path: string): void {
-    if (this.taskEditorDragPath.length > 0 || this.flowStructureBusy) { return; }
+    if (this.taskEditorDragPath || this.nodeSwipePath || this.flowStructureBusy) { return; }
+    if (this.nodeActionsPath) {
+      const wasOpen = this.nodeActionsPath === path;
+      this.closeTaskEditorNodeActions();
+      if (wasOpen) { return; }
+    }
     this.selectStep(this.selectedPath === path ? '' : path);
+  }
+
+  private nodeActionsWidth(path: string): number {
+    return NODE_SWIPE_ACTION_WIDTH * (this.canDeleteStepAtPath(path) ? 2 : 1);
+  }
+
+  private taskEditorNodeHeaderOffset(path: string): number {
+    if (this.nodeSwipePath === path) { return this.nodeSwipeOffset; }
+    return this.nodeActionsPath === path ? -this.nodeActionsWidth(path) : 0;
+  }
+
+  private closeTaskEditorNodeActions(): void {
+    this.nodeActionsPath = '';
+    this.nodeSwipePath = '';
+    this.nodeSwipeOffset = 0;
+  }
+
+  private startTaskEditorNodeSwipe(path: string): void {
+    if (this.taskEditorDragPath || this.flowStructureBusy || this.editorSaving) { return; }
+    if (this.nodeActionsPath !== path) { this.closeTaskEditorNodeActions(); }
+    this.nodeSwipeOffset = this.taskEditorNodeHeaderOffset(path);
+    this.nodeSwipePath = path;
+  }
+
+  private updateTaskEditorNodeSwipe(path: string, distance: number): void {
+    if (this.nodeSwipePath !== path) { return; }
+    const width = this.nodeActionsWidth(path);
+    const start = this.nodeActionsPath === path ? -width : 0;
+    this.nodeSwipeOffset = Math.max(-width, Math.min(0, start + distance));
+  }
+
+  private endTaskEditorNodeSwipe(path: string, cancelled: boolean): void {
+    if (this.nodeSwipePath !== path) { return; }
+    const wasOpen = this.nodeActionsPath === path;
+    const remainsOpen = cancelled ? wasOpen :
+      this.nodeSwipeOffset <= -(wasOpen ? this.nodeActionsWidth(path) - NODE_SWIPE_OPEN_DISTANCE : NODE_SWIPE_OPEN_DISTANCE);
+    this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, (): void => {
+      this.nodeActionsPath = remainsOpen ? path : '';
+      this.nodeSwipePath = '';
+      this.nodeSwipeOffset = 0;
+    });
+  }
+
+  private openTaskEditorNodeRename(path: string): void {
+    this.closeTaskEditorNodeActions();
+    if (!this.finishNodeEdit()) { return; }
+    const step = this.stepByPath(path);
+    if (!step) { return; }
+    this.nodeRenamePath = path;
+    this.nodeRenameDraft = step.name || '';
+    this.nodeRenameOpen = true;
+  }
+
+  private saveTaskEditorNodeRename(): void {
+    const path = this.nodeRenamePath;
+    const step = this.stepByPath(path);
+    const name = this.nodeRenameDraft.trim();
+    this.nodeRenameOpen = false;
+    if (!step || name === (step.name || '')) { return; }
+    step.name = name || undefined;
+    this.markWorkflowChanged();
+    if (this.selectedPath === path) { this.loadNodeDraft(path); }
   }
 
   private taskEditorDisplayStep(item: FlowRenderItem): WorkflowStep {
@@ -1894,6 +2076,13 @@ export struct TaskPage {
   }
 
   private taskEditorNodeSummary(item: FlowRenderItem): string {
+    const step = this.taskEditorDisplayStep(item);
+    if (step.type === 'gui_task' && step.action === 'gui_operation') {
+      if (step.operation_mode === 'swipe') { return '固定滑动'; }
+      if (step.operation_mode === 'wait') { return '等待'; }
+      if (step.operation_mode === 'position') { return '定位首尾'; }
+      return '按说明操作';
+    }
     const type = this.taskEditorNodeType(item);
     const details = this.taskEditorNodeDetails(item);
     return this.taskEditorNodeTitle(item) === type ? details : (details ? type + ' · ' + details : type);
@@ -1904,14 +2093,6 @@ export struct TaskPage {
       return this.summaryQuestion(item.summary);
     }
     const step = this.taskEditorDisplayStep(item);
-    if (step.action === 'gui_operation' && step.operation_mode === 'wait') {
-      return String(step.seconds ?? 1) + ' 秒';
-    }
-    if (step.action === 'gui_operation' && step.operation_mode === 'swipe') {
-      const direction = step.direction === 'up' ? '上' : step.direction === 'left' ? '左' : step.direction === 'right' ? '右' : '下';
-      const duration = step.duration_ms === undefined ? '' : ' · ' + String(step.duration_ms) + ' 毫秒';
-      return '向' + direction + duration;
-    }
     if (step.action === 'collection_open_app') {
       const packageName = step.package_name || '';
       return this.taskEditorAppLabels[packageName] || packageName || step.app_name || '选择目标应用';
@@ -1975,6 +2156,7 @@ export struct TaskPage {
   private beginTaskEditorNodeDrag(path: string): void {
     const bounds = this.taskEditorNodeBounds.get(path);
     if (!this.taskEditorCanDrag(path) || !bounds || bounds.version !== this.flowGraphVersion) { return; }
+    this.closeTaskEditorNodeActions();
     this.cancelTaskEditorNodeDrag();
     this.taskEditorDragInitialScroll = this.pageScroller.currentOffset().yOffset;
     this.taskEditorDragOriginY = bounds.top + Math.min(bounds.height, 64) / 2 - this.taskEditorDragInitialScroll;
@@ -2078,6 +2260,7 @@ export struct TaskPage {
     const target = this.pathIndex(targetPath);
     if (!container || this.containerByPath(targetPath) !== container || source < 0 || target < 0 ||
       source >= container.length || target >= container.length) { return; }
+    const expandedLoops = this.expandedLoopSteps();
     const selected = this.selectedStep();
     const count = this.stepGroupLength(container, source);
     const targetCount = this.stepGroupLength(container, target);
@@ -2088,16 +2271,7 @@ export struct TaskPage {
     }
     const selection = selected ? this.findTaskEditorNodePath(this.editorWorkflow.steps, selected, '', ROOT_BRANCH) : '';
     this.prepareStructureSelectionRestore(selection);
-    this.markWorkflowStructureChanged();
-  }
-
-  private moveStepAtPath(path: string, offset: number): void {
-    const start = this.workflowGroupStartPath(path);
-    const container = this.containerByPath(start);
-    if (!container || !this.canMoveStepInContainer(container, start, offset)) { return; }
-    const index = this.pathIndex(start);
-    const adjacent = offset < 0 ? this.groupStartIndex(container, index - 1) : index + this.stepGroupLength(container, index);
-    this.moveTaskEditorNode(start, this.replaceLastPathIndex(start, adjacent));
+    this.markWorkflowStructureChanged(expandedLoops);
   }
 
   private duplicateStepAtPath(path: string): void {
@@ -2111,6 +2285,7 @@ export struct TaskPage {
     if (!container || index < 0 || index >= container.length) {
       return;
     }
+    const expandedLoops = this.expandedLoopSteps();
     if (this.isShotSummaryPairAt(container, index)) {
       let shotCopy = ArkJSON.parse(ArkJSON.stringify(container[index])) as WorkflowStep;
       let summaryCopy = ArkJSON.parse(ArkJSON.stringify(container[index + 1])) as WorkflowStep;
@@ -2124,14 +2299,14 @@ export struct TaskPage {
       summaryCopy.inputs.image = this.shotImageVariable(shotCopy);
       container.splice(index + 2, 0, shotCopy, summaryCopy);
       this.prepareStructureSelectionRestore(this.replaceLastPathIndex(path, index + 2));
-      this.markWorkflowStructureChanged();
+      this.markWorkflowStructureChanged(expandedLoops);
       return;
     }
     let copy = ArkJSON.parse(ArkJSON.stringify(container[index])) as WorkflowStep;
     copy.id = this.nextStepId(container);
     container.splice(index + 1, 0, copy);
     this.prepareStructureSelectionRestore(this.replaceLastPathIndex(path, index + 1));
-    this.markWorkflowStructureChanged();
+    this.markWorkflowStructureChanged(expandedLoops);
   }
 
   private pathIndex(path: string): number {
@@ -2264,13 +2439,6 @@ export struct TaskPage {
 
   private nodeSummary(step: WorkflowStep): string {
     if (step.action === 'collection_open_app') { return step.package_name || step.app_name || '选择应用'; }
-    if (step.action === 'gui_operation' && step.operation_mode === 'wait') { return String(step.seconds ?? 1) + ' 秒'; }
-    if (step.action === 'gui_operation' && step.operation_mode === 'swipe') {
-      return '方向 ' + (step.direction || 'down') + (step.duration_ms === undefined ? '' : ' · ' + String(step.duration_ms) + ' 毫秒');
-    }
-    if (step.action === 'gui_operation' && step.operation_mode === 'position') {
-      return step.position_at === 'last' ? '移到页面末尾' : '移到页面开头';
-    }
     if (step.action === 'collection_preview') {
       return step.result_source === 'summaries' ? '将截图总结写入本机记录' : '将采集结果写入本机记录';
     }
@@ -2343,9 +2511,8 @@ export struct TaskPage {
     if (step.type === 'tool' || (step.type === 'gui_action' && step.action === 'screenshot')) {
       return '#148F73';
     }
-    if (step.type === 'if' || step.type === 'loop') {
-      return '#7C4DFF';
-    }
+    if (step.type === 'loop') { return '#7C4DFF'; }
+    if (step.type === 'if') { return '#007579'; }
     return '#C76800';
   }
 
@@ -2356,9 +2523,8 @@ export struct TaskPage {
     if (step.type === 'tool' || (step.type === 'gui_action' && step.action === 'screenshot')) {
       return '#EAF8F3';
     }
-    if (step.type === 'if' || step.type === 'loop') {
-      return '#F0EAFF';
-    }
+    if (step.type === 'loop') { return '#F0EAFF'; }
+    if (step.type === 'if') { return '#E9F7FA'; }
     return '#FFF3E2';
   }
 
@@ -2509,25 +2675,56 @@ export struct TaskPage {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
-  @Builder FlowStepList(steps: WorkflowStep[], parentPath: string, branch: string, depth: number) {
-    ForEach(this.visibleFlowItems(steps, parentPath, branch), (item: FlowRenderItem) => {
-      this.TaskEditorNode(item, depth)
+  private treeBranchAccent(branch: string): Resource {
+    if (branch === CHILD_BRANCH_THEN) { return $r('app.color.ui_accent_green'); }
+    if (branch === CHILD_BRANCH_ELSE) { return $r('app.color.ui_accent_orange'); }
+    return $r('app.color.ui_accent_purple');
+  }
+
+  private treeItemIndent(depth: number): number {
+    return depth <= 2 ? 13 : depth === 3 ? 9 : 7;
+  }
+
+  private treeParentInset(depth: number): number {
+    if (depth === 0) { return 18; }
+    if (depth === 1) { return 15; }
+    return depth === 2 ? 9 : 3;
+  }
+
+  private isTaskEditorTree(item: FlowRenderItem, depth: number): boolean {
+    return depth > 0 || item.step.type === 'loop' || item.step.type === 'if';
+  }
+
+  @Builder FlowStepList(items: FlowRenderItem[], branch: string, depth: number) {
+    ForEach(items, (item: FlowRenderItem, index: number) => {
+      if (depth === 0) {
+        this.TaskEditorNode(item, depth)
+      } else {
+        TaskEditorTreeItem({
+          indent: this.treeItemIndent(depth),
+          continuesBelow: index < items.length - 1,
+          trunkColor: this.treeBranchAccent(branch),
+          accentColor: this.treeBranchAccent(branch),
+          contentBuilder: (): void => { this.TaskEditorNode(item, depth); }
+        }).zIndex(this.taskEditorDragPath === item.path ? 2 : 0)
+      }
     }, (item: FlowRenderItem) => item.key)
   }
 
-  @Builder TaskEditorNodeHeader(item: FlowRenderItem) {
+  @Builder TaskEditorNodeHeader(item: FlowRenderItem, depth: number) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
         Stack() {
           SymbolGlyph(this.taskEditorNodeIcon(item)).fontSize(17)
             .fontColor([AppTheme.text(this.nodeColor(item.step, item.path))])
         }
-        .width(32).height(32).flexShrink(0).borderRadius(9)
+        .width(this.isTaskEditorTree(item, depth) ? 28 : 32)
+        .height(this.isTaskEditorTree(item, depth) ? 28 : 32).flexShrink(0).borderRadius(8)
         .backgroundColor(AppTheme.background(this.nodeBackground(item.step, item.path)))
         Column({ space: 3 }) {
           Text(this.taskEditorNodeTitle(item)).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.ui_text_primary')).width('100%')
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.taskEditorNodeSummary(item).length > 0) {
             Text(this.taskEditorNodeSummary(item)).fontSize(12).fontColor($r('app.color.ui_text_secondary'))
               .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2537,43 +2734,69 @@ export struct TaskPage {
           .fontSize(13).fontColor([$r('app.color.ui_text_secondary')]).flexShrink(0)
       }.width('100%')
     }
-    .width('100%').constraintSize({ minHeight: 56 }).padding({ left: 11, right: 11, top: 8, bottom: 8 })
-    .backgroundColor(Color.Transparent).borderRadius(12)
+    .width('100%').constraintSize({ minHeight: 56 })
+    .padding({ left: this.isTaskEditorTree(item, depth) ? 7 : 11, right: 11, top: 8, bottom: 8 })
+    .backgroundColor(depth > 0 && this.selectedPath === item.path ?
+      $r('app.color.ui_soft_blue') : $r('app.color.ui_surface'))
+    .borderRadius(0)
+    .translate({ x: this.taskEditorNodeHeaderOffset(item.path) })
     .accessibilityText(this.taskEditorNodeTitle(item) + (this.selectedPath === item.path ? '，收起设置' : '，展开设置') +
-      (this.taskEditorCanDrag(item.path) ? '，长按并拖动可调整顺序' : ''))
+      '，左滑显示节点操作' + (this.taskEditorCanDrag(item.path) ? '，长按并拖动可调整顺序' : ''))
     .onClick((): void => { this.toggleTaskEditorNode(item.path); })
-    .priorityGesture(GestureGroup(GestureMode.Sequence,
-      LongPressGesture({ duration: 350, repeat: false }).onAction((): void => {
-        this.beginTaskEditorNodeDrag(item.path);
-      }),
-      PanGesture({ direction: PanDirection.Vertical, distance: 3 })
-        .onActionStart((event: GestureEvent): void => { this.updateTaskEditorNodeDrag(item.path, event.offsetY); })
-        .onActionUpdate((event: GestureEvent): void => { this.updateTaskEditorNodeDrag(item.path, event.offsetY); })
-        .onActionEnd((): void => { this.finishTaskEditorNodeDrag(item.path); })
-    ).onCancel((): void => {
-      if (this.taskEditorDragPath === item.path) { this.cancelTaskEditorNodeDrag(); }
-    }))
+    .priorityGesture(GestureGroup(GestureMode.Exclusive,
+      PanGesture({ direction: PanDirection.Horizontal, distance: 9 })
+        .onActionStart((event: GestureEvent): void => {
+          this.startTaskEditorNodeSwipe(item.path);
+          this.updateTaskEditorNodeSwipe(item.path, event.offsetX);
+        })
+        .onActionUpdate((event: GestureEvent): void => { this.updateTaskEditorNodeSwipe(item.path, event.offsetX); })
+        .onActionEnd((): void => { this.endTaskEditorNodeSwipe(item.path, false); })
+        .onActionCancel((): void => { this.endTaskEditorNodeSwipe(item.path, true); }),
+      GestureGroup(GestureMode.Sequence,
+        LongPressGesture({ duration: 350, repeat: false }).onAction((): void => {
+          this.beginTaskEditorNodeDrag(item.path);
+        }),
+        PanGesture({ direction: PanDirection.Vertical, distance: 3 })
+          .onActionStart((event: GestureEvent): void => { this.updateTaskEditorNodeDrag(item.path, event.offsetY); })
+          .onActionUpdate((event: GestureEvent): void => { this.updateTaskEditorNodeDrag(item.path, event.offsetY); })
+          .onActionEnd((): void => { this.finishTaskEditorNodeDrag(item.path); })
+      ).onCancel((): void => {
+        if (this.taskEditorDragPath === item.path) { this.cancelTaskEditorNodeDrag(); }
+      })
+    ))
   }
 
-  @Builder TaskEditorNodeCommands(path: string) {
-    Row({ space: 4 }) {
-      if (this.canMoveStepAtPath(path, -1)) {
-        Button('上移', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
-          .fontSize(13).fontColor($r('app.color.ui_accent_blue')).backgroundColor(Color.Transparent)
-          .onClick((): void => { this.moveStepAtPath(path, -1); })
-      }
-      if (this.canMoveStepAtPath(path, 1)) {
-        Button('下移', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
-          .fontSize(13).fontColor($r('app.color.ui_accent_blue')).backgroundColor(Color.Transparent)
-          .onClick((): void => { this.moveStepAtPath(path, 1); })
-      }
-      Blank().layoutWeight(1)
+  @Builder private NodeSwipeActions(path: string) {
+    Row() {
+      Button('重命名', { type: ButtonType.Normal }).width(NODE_SWIPE_ACTION_WIDTH - 6).height(44).padding(0)
+        .margin({ left: 3, right: 3 }).borderRadius(8)
+        .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_on_fill'))
+        .backgroundColor($r('app.color.ui_fill_blue'))
+        .onClick((): void => { this.openTaskEditorNodeRename(path); })
       if (this.canDeleteStepAtPath(path)) {
-        Button('删除节点', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
-          .fontSize(13).fontColor($r('app.color.ui_accent_red')).backgroundColor(Color.Transparent)
-          .onClick((): void => { this.deleteStepAtPath(path); })
+        Button('删除', { type: ButtonType.Normal }).width(NODE_SWIPE_ACTION_WIDTH - 6).height(44).padding(0)
+          .margin({ left: 3, right: 3 }).borderRadius(8)
+          .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_on_fill'))
+          .backgroundColor($r('app.color.ui_fill_red')).accessibilityText('删除节点')
+          .onClick((): void => {
+            this.closeTaskEditorNodeActions();
+            this.deleteStepAtPath(path);
+          })
       }
-    }.width('100%')
+    }
+    .opacity(this.nodeActionsPath === path || this.nodeSwipePath === path ? 1 : 0)
+    .hitTestBehavior(this.nodeActionsPath === path ? HitTestMode.Default : HitTestMode.None)
+    .accessibilityLevel(this.nodeActionsPath === path ? 'auto' : 'no-hide-descendants')
+  }
+
+  @Builder private TaskEditorSwipeableHeader(item: FlowRenderItem, depth: number) {
+    Stack({ alignContent: Alignment.End }) {
+      this.NodeSwipeActions(item.path)
+      this.TaskEditorNodeHeader(item, depth)
+    }
+    .width('100%')
+    .borderRadius(depth === 0 ? 12 : 8)
+    .clip(true)
   }
 
   @Builder TaskEditorNode(item: FlowRenderItem, depth: number) {
@@ -2582,24 +2805,32 @@ export struct TaskPage {
         .backgroundColor(this.taskEditorDragTargetPath === item.path &&
           this.pathIndex(item.path) < this.pathIndex(this.taskEditorDragPath) ? $r('app.color.ui_accent_blue') : Color.Transparent)
       Column() {
-        this.TaskEditorNodeHeader(item)
+        this.TaskEditorSwipeableHeader(item, depth)
         if (this.selectedPath === item.path) {
-          Column() {
+          Column({ space: 8 }) {
+            Divider().color($r('app.color.ui_border'))
             this.InlineNodeEditor()
-            this.TaskEditorNodeCommands(item.path)
-          }.width('100%').padding({ left: 12, right: 12, bottom: 3 })
+          }.width('100%').padding({ left: depth > 1 ? 7 : 10, right: depth > 1 ? 7 : 10, bottom: 12 })
         }
         if (item.step.type === 'loop') {
-          this.BranchEditor(item.path, '循环体', CHILD_BRANCH_STEPS, item.step.steps || [], depth + 1)
+          this.LoopTree(item, depth + 1)
         }
         if (item.step.type === 'if') {
-          this.BranchEditor(item.path, '满足条件', CHILD_BRANCH_THEN, item.step.then_steps || [], depth + 1)
-          this.BranchEditor(item.path, '否则执行', CHILD_BRANCH_ELSE, item.step.else_steps || [], depth + 1)
+          Column() {
+            this.ConditionalTreeBranch(item.path, '满足条件', CHILD_BRANCH_THEN, item.step.then_steps || [], depth + 1,
+              $r('sys.symbol.checkmark'), $r('app.color.ui_soft_green'))
+            this.ConditionalTreeBranch(item.path, '否则执行', CHILD_BRANCH_ELSE, item.step.else_steps || [], depth + 1,
+              $r('sys.symbol.arrow_bounce_right'), $r('app.color.ui_soft_orange'))
+          }
+          .width('100%').padding({ left: this.treeParentInset(depth), bottom: 6 })
         }
       }
-      .width('100%').borderRadius(13).backgroundColor($r('app.color.ui_surface'))
-      .border({ width: 1, color: this.selectedPath === item.path || this.taskEditorDragPath === item.path ?
-        $r('app.color.ui_accent_blue') : $r('app.color.ui_border') })
+      .width('100%').borderRadius(depth === 0 ? 13 : 8)
+      .backgroundColor(depth === 0 || this.taskEditorDragPath === item.path ?
+        $r('app.color.ui_surface') : Color.Transparent)
+      .borderWidth(depth === 0 ? 1 : 0)
+      .borderColor(this.selectedPath === item.path || this.taskEditorDragPath === item.path ?
+        $r('app.color.ui_accent_blue') : $r('app.color.ui_border'))
       .translate({ y: this.taskEditorDragPath === item.path ? this.taskEditorDragPreviewOffset : 0 })
       .opacity(this.taskEditorDragPath === item.path ? 0.94 : 1)
       Row().width('100%').height(2).borderRadius(1).margin({ top: 3 })
@@ -2610,20 +2841,88 @@ export struct TaskPage {
     .onAreaChange((_previous: Area, current: Area): void => { this.measureTaskEditorNode(item.path, current); })
   }
 
-  @Builder BranchEditor(parentPath: string, label: string, branch: string, steps: WorkflowStep[], depth: number) {
-    Column() {
-      Row({ space: 8 }) {
-        Text(label).fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_secondary'))
-          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button('＋ 添加', { type: ButtonType.Normal }).height(44).padding({ left: 4, right: 4 })
-          .fontSize(12).fontColor($r('app.color.ui_accent_blue')).backgroundColor(Color.Transparent)
-          .accessibilityText('在' + label + '中添加节点')
-          .onClick((): void => { this.openTaskEditorPalette(parentPath, branch); })
-      }.width('100%')
-      this.FlowStepList(steps, parentPath, branch, depth)
+  @Builder private TreeBranchHeading(parentPath: string, label: string, branch: string, icon: Resource,
+    accent: Resource, background: ResourceColor) {
+    Row({ space: 4 }) {
+      if (branch === CHILD_BRANCH_STEPS) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            SymbolGlyph(this.expandedLoopPaths.includes(parentPath) ? $r('sys.symbol.chevron_down') : icon)
+              .fontSize(13).fontColor([accent]).flexShrink(0)
+            Text(label).fontSize(12).fontWeight(FontWeight.Bold).fontColor(accent).maxLines(1)
+          }.width('100%')
+        }
+        .layoutWeight(1).height(38).padding({ left: 6, right: 7 }).backgroundColor(Color.Transparent)
+        .accessibilityText((this.expandedLoopPaths.includes(parentPath) ? '收起' : '展开') + label)
+        .onClick((): void => { this.toggleLoopBody(parentPath); })
+      } else {
+        Row() {
+          Row({ space: 5 }) {
+            SymbolGlyph(icon).fontSize(13).fontColor([accent]).flexShrink(0)
+            Text(label).fontSize(12).fontWeight(FontWeight.Bold).fontColor(accent).maxLines(1)
+          }.height(25).padding({ left: 6, right: 7 }).backgroundColor(background).borderRadius(6)
+        }.layoutWeight(1)
+      }
+      Button('＋ 添加', { type: ButtonType.Normal }).height(38).padding({ left: 5, right: 5 })
+        .fontSize(12).fontColor(accent).backgroundColor(Color.Transparent).flexShrink(0)
+        .accessibilityText('在' + label + '中添加节点')
+        .onClick((): void => { this.openTaskEditorPalette(parentPath, branch); })
     }
-    .padding({ left: depth <= 3 ? 7 : 2, right: depth <= 3 ? 7 : 2, bottom: 5 })
-    .width('100%')
+    .width('100%').padding({ right: 6 })
+  }
+
+  @Builder private EmptyTreeBranch(depth: number) {
+    Text('暂无节点').fontSize(12).fontColor($r('app.color.ui_text_muted')).width('100%')
+      .padding({ left: this.treeItemIndent(depth) + 7, bottom: 12 })
+  }
+
+  @Builder private LoopTree(item: FlowRenderItem, depth: number) {
+    Column() {
+      TaskEditorTreeItem({
+        indent: this.treeItemIndent(depth),
+        anchorY: 19,
+        continuesBelow: this.expandedLoopPaths.includes(item.path) && (item.step.steps?.length ?? 0) > 0,
+        showJunction: false,
+        trunkColor: this.treeBranchAccent(CHILD_BRANCH_STEPS),
+        contentBuilder: (): void => {
+          this.TreeBranchHeading(item.path, '循环体', CHILD_BRANCH_STEPS, $r('sys.symbol.chevron_right'),
+            this.treeBranchAccent(CHILD_BRANCH_STEPS), Color.Transparent);
+        }
+      })
+      if (this.expandedLoopPaths.includes(item.path)) {
+        if (item.step.steps && item.step.steps.length > 0) {
+          this.FlowStepList(this.visibleFlowItems(item.step.steps, item.path, CHILD_BRANCH_STEPS), CHILD_BRANCH_STEPS, depth)
+        } else {
+          this.EmptyTreeBranch(depth)
+        }
+      }
+    }.width('100%').padding({ left: this.treeParentInset(depth - 1), bottom: 6 })
+  }
+
+  @Builder private ConditionalTreeBranch(parentPath: string, label: string, branch: string,
+    steps: WorkflowStep[], depth: number, icon: Resource, background: Resource) {
+    TaskEditorTreeItem({
+      indent: this.treeItemIndent(depth),
+      anchorY: 19,
+      continuesBelow: branch === CHILD_BRANCH_THEN,
+      trunkColor: $r('app.color.ui_accent_cyan'),
+      accentColor: this.treeBranchAccent(branch),
+      contentBuilder: (): void => {
+        this.ConditionalTreeBranchContents(parentPath, label, branch, steps, depth, icon, background);
+      }
+    })
+  }
+
+  @Builder private ConditionalTreeBranchContents(parentPath: string, label: string, branch: string,
+    steps: WorkflowStep[], depth: number, icon: Resource, background: Resource) {
+    this.TreeBranchHeading(parentPath, label, branch, icon, this.treeBranchAccent(branch), background)
+    if (steps.length > 0) {
+      Column() {
+        this.FlowStepList(this.visibleFlowItems(steps, parentPath, branch), branch, depth)
+      }.width('100%').padding({ left: 4 })
+    } else {
+      this.EmptyTreeBranch(depth)
+    }
   }
 
   @Builder FlowCanvas() {
@@ -2651,7 +2950,7 @@ export struct TaskPage {
       Text('暂无流程节点').fontSize(14).fontColor($r('app.color.ui_text_secondary')).width('100%')
         .textAlign(TextAlign.Center).padding({ top: 28, bottom: 22 })
     } else {
-      this.FlowStepList(this.flowDisplaySteps(), '', ROOT_BRANCH, 0)
+      this.FlowStepList(this.visibleFlowItems(this.flowDisplaySteps(), '', ROOT_BRANCH), ROOT_BRANCH, 0)
     }
   }
 
@@ -2667,6 +2966,9 @@ export struct TaskPage {
               nodeJson: this.nodeDraft,
               conditionChoices: workflowConditionChoices(this.editorWorkflow.steps, this.selectedPath,
                 (step: WorkflowStep): string => this.nodeLabel(step)),
+              availableTaskInputs: workflowTaskInputs(this.editorWorkflow),
+              reservedTaskInputKeys: this.editorWorkflow.context ? Object.keys(this.editorWorkflow.context) : [],
+              protectedTaskInputKeys: this.taskInputsUsedByOtherNodes(),
               onNodeChange: (json: string): void => { this.nodeDraft = json; },
               onValidityChange: (message: string): void => { this.nodeFormError = message; }
             })
@@ -2696,8 +2998,13 @@ export struct TaskPage {
 
   @Builder GraphEditorPanel() {
     Column({ space: 9 }) {
-      Text('流程节点').fontSize(15).fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.ui_text_primary')).width('100%')
+      Row({ space: 8 }) {
+        Text('流程节点').fontSize(15).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
+        if (this.flowDisplaySteps().length > 0) {
+          Text('左滑管理 · 长按排序').fontSize(11).fontColor($r('app.color.ui_text_secondary'))
+        }
+      }.width('100%')
       this.FlowCanvas()
       Button('＋ 添加节点', { type: ButtonType.Normal })
         .width('100%').height(44).fontSize(14).fontWeight(FontWeight.Medium).borderRadius(12)
@@ -2709,6 +3016,33 @@ export struct TaskPage {
           modalTransition: ModalTransition.NONE, enableSafeArea: true
         })
     }.width('100%')
+    .bindContentCover($$this.nodeRenameOpen, this.TaskEditorNodeRenameDialog(), {
+      modalTransition: ModalTransition.NONE, enableSafeArea: true
+    })
+  }
+
+  @Builder private TaskEditorNodeRenameContents() {
+    Column({ space: 12 }) {
+      TextInput({ placeholder: '留空使用默认名称', text: this.nodeRenameDraft })
+        .width('100%').height(46).borderRadius(12)
+        .fontSize(15).fontColor($r('app.color.ui_text_primary'))
+        .placeholderColor($r('app.color.ui_text_placeholder'))
+        .backgroundColor($r('app.color.ui_surface_muted'))
+        .enterKeyType(EnterKeyType.Done).accessibilityText('节点名称')
+        .onChange((value: string): void => { this.nodeRenameDraft = value; })
+        .onSubmit((): void => { this.saveTaskEditorNodeRename(); })
+      Button('保存', { type: ButtonType.Capsule }).width('100%').height(44).fontSize(14)
+        .backgroundColor($r('app.color.ui_accent_blue')).fontColor($r('app.color.ui_text_on_fill'))
+        .onClick((): void => { this.saveTaskEditorNodeRename(); })
+    }.width('100%')
+  }
+
+  @Builder private TaskEditorNodeRenameDialog() {
+    TaskSettingsDialog({
+      title: '重命名节点',
+      onClose: (): void => { this.nodeRenameOpen = false; },
+      contentBuilder: (): void => { this.TaskEditorNodeRenameContents(); }
+    })
   }
 
   @Builder JsonEditorPanel() {
@@ -2846,9 +3180,15 @@ export struct TaskPage {
     .margin({ bottom: 10 })
   }
 
-  @Builder private TaskHomeInfoContact(task: WorkflowTask | null) {
-    if (task && this.taskHasContext(task)) {
-      this.TaskContextPanel(task)
+  @Builder private TaskHomeInfoInputs(task: WorkflowTask | null) {
+    if (task && this.taskInputs(task).length > 0) {
+      Column({ space: 10 }) {
+        Text('任务输入').fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ui_text_primary')).width('100%')
+        ForEach(this.taskInputs(task), (input: WorkflowTaskInput) => {
+          this.TaskInputField(task, input)
+        }, (input: WorkflowTaskInput): string => input.key)
+      }.width('100%')
     }
   }
 
@@ -2874,7 +3214,7 @@ export struct TaskPage {
             .onClick((): void => { this.taskHomeInfoSceneId = scene.sceneId; })
         }, (scene: WorkflowSceneConfig): string => scene.tabId)
       }.width('100%')
-      this.TaskHomeInfoContact(this.findTask(this.taskHomeInfoTaskId))
+      this.TaskHomeInfoInputs(this.findTask(this.taskHomeInfoTaskId))
       Row({ space: 8 }) {
         Button('更多任务操作', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
           .fontSize(13).fontColor($r('app.color.ui_text_secondary')).backgroundColor(Color.Transparent)
@@ -2889,11 +3229,17 @@ export struct TaskPage {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  @Builder private ScrollableTaskHomeInfo() {
+    Scroll() {
+      this.TaskHomeInfoContents()
+    }.width('100%').constraintSize({ maxHeight: '68%' }).scrollBar(BarState.Auto)
+  }
+
   @Builder private TaskHomeInfoDialog() {
     TaskSettingsDialog({
       title: '任务信息',
       onClose: (): void => { this.taskHomeInfoOpen = false; },
-      contentBuilder: (): void => { this.TaskHomeInfoContents(); }
+      contentBuilder: (): void => { this.ScrollableTaskHomeInfo(); }
     })
   }
 
@@ -3031,10 +3377,13 @@ export struct TaskPage {
     .border({ width: 1, color: $r('app.color.ui_border') }).margin({ top: 12, bottom: 8 })
   }
 
-  @Builder TaskContextPanel(task: WorkflowTask) {
+  @Builder TaskInputField(task: WorkflowTask, input: WorkflowTaskInput) {
     Column({ space: 8 }) {
-      Text('联系人').fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
-      TextInput({ placeholder: '请输入联系人名称', text: this.taskContactNameDraftForTask(task) })
+      Text(input.label + (input.required === true ? ' · 必填' : ''))
+        .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+      TextInput({ placeholder: '请输入' + input.label, text: this.taskInputDraft(task, input) })
+        .maxLength(workflowTaskInputLimit(input))
+        .accessibilityText(input.label)
         .placeholderColor($r('app.color.ui_text_placeholder'))
         .caretColor($r('app.color.ui_accent_blue'))
         .width('100%')
@@ -3045,13 +3394,13 @@ export struct TaskPage {
         .borderRadius(12)
         .padding({ left: 12, right: 12 })
         .enabled(!this.isTaskExecutionBusy())
-        .onFocus((): void => { this.editingContactId = task.id; this.clearTaskContextSaveTimer(task.id); })
+        .onFocus((): void => { this.editingTaskInputId = task.id; this.clearTaskContextSaveTimer(task.id); })
         .onBlur((): void => {
-          if (this.editingContactId === task.id) { this.editingContactId = ''; }
-          const value = this.cardContextDrafts[task.id];
-          if (value !== undefined) { this.clearTaskContextSaveTimer(task.id); this.persistTaskContextDraft(task.id, value); }
+          if (this.editingTaskInputId === task.id) { this.editingTaskInputId = ''; }
+          this.clearTaskContextSaveTimer(task.id);
+          this.persistTaskContextDraft(task.id);
         })
-        .onChange((val: string) => { this.syncTaskContextDraft(task, val); })
+        .onChange((val: string) => { this.syncTaskContextDraft(task, input, val); })
     }
     .width('100%')
   }
