@@ -65,7 +65,7 @@ object MeetingSdk {
     /** Subscribe before reading snapshots. Close on page stop; capture continues. */
     fun subscribe(listener: MeetingEventListener): Closeable = events.subscribe(listener::onEvent)
 
-    fun startRecording(context: Context, meetingId: String, compare: Boolean = false) {
+    fun startRecording(context: Context, meetingId: String, compare: Boolean = false, options: MeetingRecordingOptions? = null) {
         require(Regex("[0-9a-f]{32}").matches(meetingId)) { "无效的会议 ID" }
         check(engine.phase == MeetingEnginePhase.READY) { "本地引擎尚未就绪" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -74,6 +74,7 @@ object MeetingSdk {
         command(context, "record") {
             putExtra("mid", meetingId)
             putExtra("compare", compare)
+            options?.let { putExtra("recordingOptions", it.toJson()) }
         }
     }
 

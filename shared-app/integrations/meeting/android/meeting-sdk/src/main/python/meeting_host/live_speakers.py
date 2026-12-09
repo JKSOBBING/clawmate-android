@@ -1,13 +1,16 @@
-"""Session-local CAM++ profiles. No model training or cross-meeting enrollment."""
+"""Session-local speaker profiles."""
 import numpy as np
 import sherpa_onnx as so
 from .engine import MODEL
+from .model_catalog import speaker_model_files
 
 
 class LiveSpeakers:
-    def __init__(self):
+    def __init__(self, model=None):
+        if model is None:
+            model = MODEL / speaker_model_files(MODEL)[0]
         self.extractor = so.SpeakerEmbeddingExtractor(
-            so.SpeakerEmbeddingExtractorConfig(model=str(MODEL/'campplus.onnx'), num_threads=1))
+            so.SpeakerEmbeddingExtractorConfig(model=str(model), num_threads=1))
         self.profiles = []
         self.history = []
 

@@ -100,7 +100,15 @@ class BackendService : Service() {
     }
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
         when(intent?.action) {
-            "record" -> begin(intent.getStringExtra("mid") ?: return START_NOT_STICKY,intent.getBooleanExtra("compare",true))
+            "record" -> {
+                val id = intent.getStringExtra("mid") ?: return START_NOT_STICKY
+                val options = try { intent.getStringExtra("recordingOptions")?.let { MeetingRecordingOptions.fromJson(it) } }
+                    catch (error: Exception) {
+                        event(JSONObject().put("type", "capture_error").put("message", error.message).toString())
+                        return START_NOT_STICKY
+                    }
+                begin(id, intent.getBooleanExtra("compare", true), options)
+            }
             "stop_recording" -> stopRecording()
             "pause_recording" -> if (capturing && recordRequested) pauseRequested=true
             "resume_recording" -> if (capturing && recordRequested) pauseRequested=false
@@ -116,7 +124,7 @@ class BackendService : Service() {
         }
         event(JSONObject(recordingState()).put("type","capture_phase").toString())
     }
-    private fun begin(id: String,compare: Boolean) {
+    private fun begin(id: String,compare: Boolean, options: MeetingRecordingOptions?) {
         if (streaming) { event(JSONObject().put("type","capture_error").put("message","请先结束当前录音").toString());return }
         if (!booted || checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) {
             event(JSONObject().put("type","capture_error").put("message","引擎尚未就绪或未授予麦克风权限").toString());return
@@ -128,7 +136,7 @@ class BackendService : Service() {
         interruptionReason=null
         transition("preparing")
         foreground(true)
-        socket=client.newWebSocket(Request.Builder().url(MeetingProtocol.streamUrl(MeetingProtocol.endpoint(MeetingSdk.baseUrl),id,compare)).build(),object: WebSocketListener() {
+        socket=client.newWebSocket(Request.Builder().url(MeetingProtocol.streamUrl(MeetingProtocol.endpoint(MeetingSdk.baseUrl),id,compare,options)).build(),object: WebSocketListener() {
             override fun onOpen(ws: WebSocket,response: Response) { ws.send("{\"type\":\"start\",\"sample_rate\":16000,\"channels\":1,\"format\":\"pcm_s16le\"}") }
             override fun onMessage(ws: WebSocket,text: String) {
                 if(session!=generation) return

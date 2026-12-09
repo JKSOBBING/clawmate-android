@@ -55,7 +55,8 @@ class MeetingClient(baseUrl: String = MeetingSdk.baseUrl) : Closeable {
     /** Source is opened on a worker and closed after one bounded upload; never buffered in memory. */
     fun uploadAudio(meetingId: String, filename: String, open: () -> InputStream,
                     model: String = "sensevoice",
-                    refinementProfileId: String = if (model == "qwen3_asr") "local-qwen" else "local-sensevoice"): MeetingRequest<MeetingResponse> {
+                    refinementProfileId: String = if (model == "qwen3_asr") "local-qwen" else "local-sensevoice",
+                    transcribe: Boolean = true): MeetingRequest<MeetingResponse> {
         require(model in setOf("sensevoice", "qwen3_asr"))
         require(Regex("[A-Za-z0-9_-]{1,100}").matches(refinementProfileId))
         require(filename.length in 1..160 && '\r' !in filename && '\n' !in filename)
@@ -78,7 +79,8 @@ class MeetingClient(baseUrl: String = MeetingSdk.baseUrl) : Closeable {
         }
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("file", filename, audio).addFormDataPart("offline_model", model)
-            .addFormDataPart("compare", "false").addFormDataPart("refinement_profile_id", refinementProfileId).build()
+            .addFormDataPart("compare", "false").addFormDataPart("refinement_profile_id", refinementProfileId)
+            .addFormDataPart("transcribe", transcribe.toString()).build()
         val url = base.newBuilder().addPathSegments("api/v1/meetings/${MeetingProtocol.id(meetingId)}/audio").build()
         return enqueue(Request.Builder().url(url).post(body).build()) { response ->
             MeetingResponse(response.code, response.body?.string() ?: "{}")

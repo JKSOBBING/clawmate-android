@@ -22,7 +22,7 @@ def metadata(mid):
 
 def set_metadata(mid, values):
     with store.connection() as db:
-        db.execute("INSERT OR IGNORE INTO meeting_meta(mid) VALUES (?)", (mid,))
+        db.execute("INSERT OR IGNORE INTO meeting_meta(mid) SELECT id FROM meetings WHERE id=?", (mid,))
         if "title" in values:
             db.execute("UPDATE meetings SET title=? WHERE id=?", (values["title"], mid))
         for key in ("tags", "archived", "template"):

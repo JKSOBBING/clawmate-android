@@ -6,11 +6,13 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import local.meetingnotes.sdk.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -30,9 +32,24 @@ class MeetingBridge(private val activity: SharedActivity) : Closeable {
     private val events = ArrayDeque<Pair<Long, String>>()
     private val sequence = AtomicLong()
     private var picker: Picker? = null
-    private data class Picker(val job: String, val kind: String, val mid: String = "", val format: String = "", val packet: String = "", val profile: String = "local-sensevoice")
-    private var player: MediaPlayer? = null
-    private var playbackGeneration = 0
+    private data class Picker(val job: String, val kind: String, val mid: String = "", val format: String = "", val packet: String = "",
+        val profile: String = "local-sensevoice", val transcribe: Boolean = true)
+    private data class Playback(
+        val media: MediaPlayer, val mid: String, val audioId: String,
+        var state: String = "loading", var duration: Int = 0,
+        var start: Int = 0, var end: Int = 0, var seeking: Boolean = false,
+    )
+    private data class PlaybackState(
+        val state: String = "idle", val mid: String = "", val audioId: String = "",
+        val position: Int = 0, val duration: Int = 0, val error: String = "",
+    ) {
+        fun json(): String = JSONObject().put("v", 1).put("state", state)
+            .put("id", mid).put("audioId", audioId).put("position", position / 1000.0)
+            .put("duration", duration / 1000.0).put("error", error).toString()
+    }
+    private var playback: Playback? = null
+    private var lastPlayback = PlaybackState()
+    private val playbackBoundary = Runnable { checkPlaybackBoundary() }
     @Volatile private var closed = false
     @Volatile private var microphonePendingUntil = 0L
 
@@ -56,10 +73,10 @@ class MeetingBridge(private val activity: SharedActivity) : Closeable {
     fun detach(): Boolean { subscription?.close(); subscription = null; return true }
     fun capturing(): Boolean = android.os.SystemClock.elapsedRealtime() < microphonePendingUntil ||
         JSONObject(MeetingSdk.getRecordingState()).optBoolean("streaming")
-    fun record(mid: String): Boolean {
+    fun record(mid: String, options: MeetingRecordingOptions? = null): Boolean {
         check(!capturing()) { "请先结束当前会议录音" }
         stopPlayback(); microphonePendingUntil = android.os.SystemClock.elapsedRealtime() + 30000
-        try { MeetingSdk.startRecording(activity, mid) }
+        try { MeetingSdk.startRecording(activity, mid, options = options) }
         catch (error: Exception) { microphonePendingUntil = 0; throw error }
         return true
     }
@@ -114,12 +131,18 @@ class MeetingBridge(private val activity: SharedActivity) : Closeable {
         jobs.remove(id)?.let { it.status = "cancelled"; it.cancel?.invoke() }
         return true
     }
-    fun chooseAudio(mid: String, profile: String): String {
+    fun chooseAudio(mid: String, profile: String, transcribe: Boolean = true): String {
         require(Regex("[0-9a-f]{32}").matches(mid))
         require(profile in setOf("local-sensevoice", "local-firered", "local-qwen"))
-        return pick(Picker(newJob(), "audio", mid, profile = profile), Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*"))
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*")
+        if (!transcribe) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"))
+        }
+        return pick(Picker(newJob(), "audio", mid, profile = profile, transcribe = transcribe), intent)
     }
     fun chooseHandoff(): String = pick(Picker(newJob(), "handoff"), Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json"))
+    fun chooseRecordingModels(): String = pick(Picker(newJob(), "recording-models"),
+        Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true))
     fun export(mid: String, format: String, revision: String): String {
         require(Regex("[0-9a-f]{32}").matches(mid)); require(format in setOf("export", "export.md", "handoff"))
         val id = newJob()
@@ -154,13 +177,27 @@ class MeetingBridge(private val activity: SharedActivity) : Closeable {
         val pending = picker ?: return true
         picker = null
         val uri = data?.data
+        if (pending.kind == "recording-models") {
+            val clip = data?.clipData
+            val count = clip?.itemCount ?: if (uri == null) 0 else 1
+            if (result != Activity.RESULT_OK || count == 0) {
+                complete(pending.job, "{}")
+            } else if (count > 8) {
+                fail(pending.job, IllegalArgumentException("最多选择 8 个模型文件"))
+            } else if (jobs[pending.job]?.status == "running") {
+                val uris = if (clip == null) listOfNotNull(uri) else (0 until count).map { clip.getItemAt(it).uri }
+                files.execute { importRecordingModels(pending.job, uris) }
+            }
+            return true
+        }
         if (result != Activity.RESULT_OK || uri == null) { fail(pending.job, IllegalStateException("已取消文件选择")); return true }
         if (jobs[pending.job]?.status != "running") return true
         when (pending.kind) {
             "audio" -> {
-                val upload = api().uploadAudio(pending.mid, "selected-audio", {
+                val name = if (pending.transcribe) "selected-audio" else wavDisplayName(uri)
+                val upload = api().uploadAudio(pending.mid, name, {
                     activity.contentResolver.openInputStream(uri) ?: error("无法读取所选音频")
-                }, refinementProfileId = pending.profile)
+                }, refinementProfileId = pending.profile, transcribe = pending.transcribe)
                 jobs[pending.job]?.cancel = { upload.cancel() }
                 upload.result.whenComplete { value, error -> if (error != null) fail(pending.job, error) else complete(pending.job, value.payload) }
             }
@@ -195,26 +232,180 @@ class MeetingBridge(private val activity: SharedActivity) : Closeable {
         }
         return true
     }
+
+    private fun importRecordingModels(jobId: String, uris: List<Uri>) {
+        val token = jobId.replace("-", "")
+        val directory = File(activity.filesDir, "meeting/recording-model-import/$token")
+        try {
+            check(directory.mkdirs()) { "无法建立模型导入目录" }
+            val buffer = ByteArray(64 * 1024)
+            for ((index, uri) in uris.withIndex()) {
+                require(uri.scheme == "content") { "无法读取所选模型文件" }
+                val input = activity.contentResolver.openInputStream(uri) ?: error("无法读取所选模型文件")
+                input.use { source ->
+                    File(directory, "$index.part").outputStream().use { output ->
+                        var copied = 0L
+                        while (true) {
+                            check(jobs[jobId]?.status == "running") { "已取消模型导入" }
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            copied += count
+                            require(copied <= 300L * 1024 * 1024) { "模型文件超过 300 MiB" }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+            }
+            check(jobs[jobId]?.status == "running") { "已取消模型导入" }
+            val request = api().request(MeetingOperation.RECORDING_MODELS_IMPORT,
+                JSONObject().put("body", JSONObject().put("token", token)))
+            request.result.whenComplete { response, error ->
+                directory.deleteRecursively()
+                if (error != null) fail(jobId, error) else complete(jobId, response.payload)
+            }
+        } catch (error: Exception) {
+            directory.deleteRecursively()
+            fail(jobId, error)
+        }
+    }
+    private fun wavDisplayName(uri: Uri): String {
+        val name = runCatching {
+            activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull().orEmpty()
+        return name.substringAfterLast('/').substringAfterLast('\\')
+            .filterNot { it.isISOControl() }.trim().take(100).ifBlank { "导入的录音.wav" }
+    }
     fun validateHandoff(raw: String): String = MeetingHandoff.parse(raw).toJson()
     fun play(mid: String, aid: String, start: String, end: String): Boolean {
         require(Regex("[0-9a-f]{32}").matches(mid) && Regex("[0-9a-f]{32}").matches(aid))
         val from = start.toDouble(); val to = end.toDouble()
-        require(from.isFinite() && to.isFinite() && from >= 0 && to >= 0 && from <= 3600 && to <= 3600)
+        require(from.isFinite() && to.isFinite() && from >= 0 && to >= 0)
         check(!JSONObject(MeetingSdk.getRecordingState()).optBoolean("streaming")) { "录音时不能回听" }
-        stopPlayback(); val generation = playbackGeneration
-        val media = MediaPlayer(); player = media
-        media.setDataSource(activity, Uri.parse("${MeetingSdk.baseUrl}/api/v1/meetings/$mid/audio?audio_id=$aid"))
+        stopPlayback()
+        val media = MediaPlayer()
+        val session = Playback(media, mid, aid)
+        playback = session
         media.setOnPreparedListener {
-            if (player === media) {
-                media.seekTo((from * 1000).toInt()); media.start()
-                if (to > from) main.postDelayed({ if (generation == playbackGeneration) stopPlayback() }, ((to - from) * 1000).toLong())
+            updatePlayback(session) {
+                session.duration = media.duration.coerceAtLeast(0)
+                check(session.duration > 0)
+                session.start = (from * 1000).toInt().coerceIn(0, session.duration - 1)
+                session.end = if (to > from) (to * 1000).toInt().coerceIn(session.start + 1, session.duration)
+                    else session.duration
+                if (session.start > 0) seekMedia(session, session.start)
+                else startPlayback(session)
             }
         }
-        media.setOnCompletionListener { if (player === media) stopPlayback() }
-        media.setOnErrorListener { _, _, _ -> if (player === media) stopPlayback(); true }
-        media.prepareAsync(); return true
+        media.setOnSeekCompleteListener {
+            updatePlayback(session) {
+                session.seeking = false
+                if (session.state == "loading") startPlayback(session)
+                else schedulePlaybackBoundary(session)
+            }
+        }
+        media.setOnCompletionListener {
+            if (playback === session) finishPlayback(session, session.duration)
+        }
+        media.setOnErrorListener { _, _, _ ->
+            if (playback === session) failPlayback(session)
+            true
+        }
+        return updatePlayback(session) {
+            media.setDataSource(activity, Uri.parse("${MeetingSdk.baseUrl}/api/v1/meetings/$mid/audio?audio_id=$aid"))
+            media.prepareAsync()
+        }
     }
-    fun stopPlayback(): Boolean { playbackGeneration++; player?.release(); player = null; return true }
+
+    fun playbackState(): String {
+        val session = playback ?: return lastPlayback.json()
+        val position = if (session.state == "loading") 0 else {
+            runCatching { session.media.currentPosition }.getOrDefault(0).coerceIn(0, session.duration)
+        }
+        return PlaybackState(session.state, session.mid, session.audioId, position, session.duration).json()
+    }
+
+    fun seekPlayback(mid: String, aid: String, seconds: String): Boolean {
+        val session = playback ?: return false
+        if (session.mid != mid || session.audioId != aid || session.state == "loading" || session.seeking) return false
+        val target = seconds.toDoubleOrNull() ?: return false
+        if (!target.isFinite() || target < 0) return false
+        return updatePlayback(session) { seekMedia(session, (target * 1000).toInt().coerceIn(session.start, session.end)) }
+    }
+
+    fun setPlaybackPaused(mid: String, aid: String, paused: Boolean): Boolean {
+        val session = playback ?: return false
+        if (session.mid != mid || session.audioId != aid || session.state == "loading") return false
+        if ((session.state == "paused") == paused) return true
+        return updatePlayback(session) {
+            if (paused) {
+                session.media.pause()
+                session.state = "paused"
+                main.removeCallbacks(playbackBoundary)
+            } else startPlayback(session)
+        }
+    }
+
+    private fun seekMedia(session: Playback, position: Int) {
+        main.removeCallbacks(playbackBoundary)
+        session.seeking = true
+        session.media.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
+    }
+
+    private fun startPlayback(session: Playback) {
+        session.media.start()
+        session.state = "playing"
+        schedulePlaybackBoundary(session)
+    }
+
+    private inline fun updatePlayback(session: Playback, action: () -> Unit): Boolean {
+        if (playback !== session) return false
+        return try {
+            action()
+            true
+        } catch (_: Exception) {
+            failPlayback(session)
+            false
+        }
+    }
+
+    private fun schedulePlaybackBoundary(session: Playback) {
+        main.removeCallbacks(playbackBoundary)
+        if (session.state == "playing" && !session.seeking && session.end < session.duration) {
+            val remaining = session.end - session.media.currentPosition
+            main.postDelayed(playbackBoundary, remaining.toLong().coerceIn(20, 125))
+        }
+    }
+
+    private fun checkPlaybackBoundary() {
+        val session = playback ?: return
+        if (session.state != "playing" || session.seeking) return
+        updatePlayback(session) {
+            if (session.media.currentPosition >= session.end) finishPlayback(session, session.end)
+            else schedulePlaybackBoundary(session)
+        }
+    }
+
+    private fun finishPlayback(session: Playback, position: Int) {
+        stopPlayback()
+        lastPlayback = PlaybackState("idle", session.mid, session.audioId, position, session.duration)
+    }
+
+    private fun failPlayback(session: Playback) {
+        stopPlayback()
+        lastPlayback = PlaybackState("error", session.mid, session.audioId, duration = session.duration,
+            error = "无法播放本机音频，请确认音频仍可用")
+    }
+
+    fun stopPlayback(): Boolean {
+        main.removeCallbacks(playbackBoundary)
+        val session = playback
+        playback = null
+        lastPlayback = PlaybackState()
+        session?.media?.release()
+        return true
+    }
     override fun close() {
         closed = true; detach(); stopPlayback(); jobs.keys.toList().forEach { cancel(it) }
         client?.close(); files.shutdownNow()

@@ -13,10 +13,29 @@ export interface AndroidCodexDelegationRequest {
   imagePaths?: string[];
 }
 
+export interface CodexClassroomFile {
+  ownerId: string;
+  id: string;
+  name: string;
+  size: number;
+}
+
+export interface CodexClassroomSelection {
+  manifest: string;
+  files: CodexClassroomFile[];
+}
+
+export interface AndroidClassroomDelegationRequest extends AndroidCodexDelegationRequest {
+  classroomSelection: CodexClassroomSelection;
+}
+
 interface CodexDelegationReservation {
   id: string;
   failure: string;
 }
+
+interface ClassroomReservationTicket { ticket?: string; failure?: string; }
+interface ClassroomReservationPoll { status?: string; id?: string; failure?: string; }
 
 export interface CodexDelegationSnapshot {
   id: string;
@@ -39,6 +58,9 @@ export interface CodexDelegationSnapshot {
   receivedIds: string[];
   imageCount?: number;
   uploadedImageCount?: number;
+  attachmentCount?: number;
+  uploadedAttachmentCount?: number;
+  classroomPackage?: boolean;
 }
 
 export class CodexDelegationReceipt {
@@ -48,6 +70,31 @@ export class CodexDelegationReceipt {
     const reservation = JSON.parse(raw) as CodexDelegationReservation;
     if (!reservation.id) { throw new Error(reservation.failure || '无法保存委托回执'); }
     return reservation.id;
+  }
+
+  static async reserveClassroom(request: AndroidClassroomDelegationRequest, ensureCurrent: () => void): Promise<string> {
+    const bridge = Bridge.createBridge('ClawMatePlatform');
+    const raw = await bridge.callMethod('codexClassroomReserveStart', JSON.stringify(request)) as string;
+    const started = JSON.parse(raw) as ClassroomReservationTicket;
+    if (!started.ticket) { throw new Error(started.failure || '无法准备课堂资料'); }
+    let collected = false;
+    try {
+      const deadline = Date.now() + 180000;
+      while (Date.now() < deadline) {
+        ensureCurrent();
+        const rawPoll = await bridge.callMethod('codexRequestPoll', started.ticket) as string;
+        const poll = JSON.parse(rawPoll) as ClassroomReservationPoll;
+        if (poll.status !== 'pending') {
+          collected = true;
+          if (poll.id) { return poll.id; }
+          throw new Error(poll.failure || '课堂资料准备已中断，请重新选择');
+        }
+        await new Promise<void>((resolve): void => { setTimeout(resolve, 180); });
+      }
+      throw new Error('课堂资料准备超时，请减少本次资料后重试');
+    } finally {
+      if (!collected) { await bridge.callMethod('codexRequestCancel', started.ticket).catch((): void => {}); }
+    }
   }
 
   static async read(id: string, sessionId: string): Promise<CodexDelegationSnapshot | null> {

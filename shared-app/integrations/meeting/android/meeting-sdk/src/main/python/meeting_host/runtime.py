@@ -5,6 +5,7 @@ import io
 import logging
 import math
 import os
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -21,6 +22,9 @@ from .persistence import (
 )
 from .refinement_config import RefinementConfig
 from .refinement_pipeline import refine
+from .voiceprints import saved_speakers
+from .model_catalog import groups_ready
+from . import sensevoice_checkpoint
 
 
 class MeetingRuntime:
@@ -85,6 +89,29 @@ class MeetingRuntime:
             aid = item["document"].get("audio_id")
             item["document_audio"] = audio_assets.info(mid, aid) if aid else None
             item["active_audio_id"] = audio_assets.active_id(mid)
+            item["voiceprint_speakers"] = saved_speakers(mid, aid, item["document"]["segments"])
+            active = item["document_audio"]
+            if item["active_audio_id"] and item["active_audio_id"] != aid:
+                active = audio_assets.info(mid, item["active_audio_id"])
+            item["audio_deleted"] = bool(active and active["state"] == "deleted")
+            if aid and aid == item["active_audio_id"] and item["document_audio"]["available"]:
+                try:
+                    checkpoint = sensevoice_checkpoint.available(
+                        mid, aid, item["document"], audio_assets.path(mid, aid), self.MODEL
+                    )
+                    if checkpoint:
+                        item["transcription_checkpoint"] = checkpoint
+                except (OSError, ValueError):
+                    pass
+            result = item["result"] if isinstance(item["result"], dict) else {}
+            if result.get("audio_id") == aid and "transcription_complete" in result:
+                item["transcription_complete"] = result["transcription_complete"] is True
+            else:
+                item["transcription_complete"] = (
+                    item["status"] in ("ready", "recorded")
+                    and bool(item["document"]["transcript"].strip())
+                    and not result.get("recording_interrupted")
+                )
             if item["result"] and item["result"].get("audio_id") != aid:
                 item["result"] = dict(
                     audio_id=aid,
@@ -184,6 +211,23 @@ class MeetingRuntime:
             )
         return np.ascontiguousarray(samples)
 
+    def process_receipt(
+        self, mid, aid, speakers, compare, offline_model, profile, language,
+        separate_speakers, action=None,
+    ):
+        args = dict(
+            speakers=speakers,
+            compare=compare,
+            offline_model=offline_model,
+            refinement_profile_id=profile["id"] if profile else None,
+            audio_id=aid,
+            sensevoice_language=language,
+            separate_speakers=separate_speakers,
+        )
+        if action:
+            args["transcription_action"] = "resume"
+        return task_store.Job(mid, "refine", args)
+
     async def process_job(
         self,
         mid,
@@ -192,24 +236,24 @@ class MeetingRuntime:
         offline_model="qwen3_asr",
         strict_speakers=False,
         profile=None,
+        language="auto",
+        separate_speakers=None,
+        checkpoint=None,
+        receipt=None,
     ):
         aid = audio_assets.active_id(mid)
-        job = task_store.Job(
-            mid,
-            "refine",
-            dict(
-                speakers=speakers,
-                compare=compare,
-                offline_model=offline_model,
-                refinement_profile_id=profile["id"] if profile else None,
-                audio_id=aid,
-            ),
+        job = receipt or self.process_receipt(
+            mid, aid, speakers, compare, offline_model, profile, language, separate_speakers
         )
         try:
             job.progress("读取音频", 0.02)
+            if checkpoint:
+                checkpoint.check_inputs()
             samples, _ = await self.infer(
                 lambda: sf.read(str(audio_assets.path(mid, aid)), dtype="float32")
             )
+            if checkpoint:
+                checkpoint.check_inputs()
             previous = self.store.get(mid)["result"] or {}
             if previous.get("audio_id") != aid:
                 previous = {}
@@ -218,15 +262,12 @@ class MeetingRuntime:
                     refine, self.engine, samples, speakers, profile, job
                 )
             else:
-                result = await self.infer(
-                    self.engine.process,
-                    samples,
-                    speakers,
-                    compare,
-                    offline_model,
-                    strict_speakers,
-                    job,
-                )
+                args = [samples, speakers, compare, offline_model, strict_speakers, job]
+                if language != "auto" or separate_speakers is not None or checkpoint:
+                    args.extend([language, separate_speakers is not False])
+                if checkpoint:
+                    args.append(checkpoint)
+                result = await self.infer(self.engine.process, *args)
             # Preserve the actual completed stream for comparison after refinement and reload.
             if "original_segments" in previous:
                 result["original_segments"] = previous["original_segments"]
@@ -243,12 +284,17 @@ class MeetingRuntime:
             if "qwen_live" in previous:
                 result["qwen_live"] = previous["qwen_live"]
             result["audio_id"] = aid
+            result["transcription_complete"] = True
             job.progress("保存版本", 0.98)
-            document_store.capture_model(mid, result)
-            self.store.update(
-                mid, status="ready", result=result, error=None, summary=None
-            )
-            job.finish("completed")
+            if checkpoint:
+                checkpoint.check_inputs()
+                document_store.finish_recording_transcription(mid, result, checkpoint, job)
+            else:
+                document_store.capture_model(mid, result)
+                self.store.update(
+                    mid, status="ready", result=result, error=None, summary=None
+                )
+                job.finish("completed")
         except task_store.JobCancelled:
             self.store.update(
                 mid,
@@ -284,6 +330,7 @@ class MeetingRuntime:
             ):
                 raise ValueError("正文已更新，请重新生成纪要")
             summary["source_hash"] = source_hash
+            summary["source"] = "local"
             self.store.update(mid, status="ready", summary=summary, error=None)
             job.finish("completed")
         except task_store.JobCancelled:
@@ -300,14 +347,24 @@ class MeetingRuntime:
         if body.speakers == 0:
             raise HTTPException(422, "speakers must be -1 or 1..20")
         selected = metadata_store.metadata(mid)["template"]
-        if not body.refinement_profile_id and selected:
+        explicit_recording = body.separate_speakers is not None
+        action = body.transcription_action
+        if action and not explicit_recording:
+            raise HTTPException(422, "断点续转仅用于录音库本机转写")
+        if explicit_recording and body.offline_model != "sensevoice":
+            raise HTTPException(422, "录音库仅支持本机 SenseVoice 文件转写")
+        if explicit_recording:
+            groups = ("basic", "speakers") if body.separate_speakers else ("basic",)
+            if not groups_ready(self.MODEL, *groups):
+                raise HTTPException(409, "请先在录音设置中准备所需的本地模型")
+        if not explicit_recording and not body.refinement_profile_id and selected:
             body.refinement_profile_id = (
                 selected["refinement_profile_id"] or self.refinement.view()["active_id"]
             )
         try:
             profile = (
                 self.refinement.snapshot(body.refinement_profile_id)
-                if body.refinement_profile_id
+                if body.refinement_profile_id and not explicit_recording
                 else None
             )
         except ValueError as e:
@@ -322,16 +379,42 @@ class MeetingRuntime:
         if not document.get("audio_id"):
             self.active.discard(mid)
             raise HTTPException(409, "此正文没有可确认的关联音频，不能精修其他录音")
-        if not self.audio_path(mid).is_file():
+        checkpoint = None
+        receipt = None
+        try:
+            if audio_assets.active_id(mid) != document["audio_id"]:
+                raise ValueError("当前正文不对应最新录音，不能转写其他音频")
+            source_path = self.audio_path(mid)
+            if not source_path.is_file():
+                raise ValueError("没有可用的原音频")
+            if action:
+                checkpoint = sensevoice_checkpoint.SenseVoiceCheckpoint(
+                    mid, document["audio_id"], document, source_path, self.MODEL,
+                    body.sensevoice_language, body.separate_speakers is True, body.speakers, action,
+                )
+                receipt = self.process_receipt(
+                    mid, document["audio_id"], body.speakers, False, body.offline_model,
+                    None, body.sensevoice_language, body.separate_speakers, action,
+                )
+        except (OSError, ValueError) as error:
             self.active.discard(mid)
-            raise HTTPException(409, "No audio recorded")
+            raise HTTPException(409, str(error)) from error
+        except sqlite3.Error as error:
+            self.active.discard(mid)
+            raise HTTPException(500, "无法保存本机转写任务") from error
         self.store.update(mid, status="processing", error=None)
         self.launch(
             self.process_job(
-                mid, body.speakers, body.compare, body.offline_model, profile=profile
+                mid, body.speakers, body.compare and not explicit_recording, body.offline_model,
+                strict_speakers=body.separate_speakers is True, profile=profile,
+                language=body.sensevoice_language, separate_speakers=body.separate_speakers,
+                checkpoint=checkpoint, receipt=receipt,
             )
         )
-        return dict(id=mid, status="processing")
+        response = dict(id=mid, status="processing")
+        if receipt:
+            response["task_id"] = receipt.id
+        return response
 
     async def summarize(self, mid):
         item = self.reserve(mid)

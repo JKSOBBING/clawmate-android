@@ -1652,6 +1652,12 @@ struct Index {
     router.pushUrl({ url: 'pages/recording/RecordingPage' }).catch((): void => { showToastSafely('暂时无法打开录音'); });
   }
 
+  private openClassroom(): void {
+    this.stopAsr(); this.stopVoice();
+    router.pushUrl({ url: 'pages/recording/RecordingPage', params: { classroom: true } })
+      .catch((): void => { showToastSafely('暂时无法打开智慧课堂'); });
+  }
+
   private openHomeGuidePlace(place: HomeGuidePlace): void {
     if (place === 'review') {
       this.taskEditorOpen = false;
@@ -1899,6 +1905,7 @@ struct Index {
               Bridge.createBridge('ClawMatePlatform').callMethod('guiCollectionHistory').catch((): void => { showToastSafely('暂时无法打开本机采集记录'); });
             },
             onOpenMeeting: (): void => { this.openRecordings(); },
+            onOpenClassroom: (): void => { this.openClassroom(); },
             wechatAutoSummaryRunning: this.wechatRunning, wechatAutoSummaryCanStop: this.wechatCanStop,
             wechatAutoSummaryStatus: this.wechatStatus,
             onRunWechatAutoSummary: (request: WechatAutoSummaryRequest): Promise<void> => this.runWechat(request),

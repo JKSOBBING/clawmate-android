@@ -330,6 +330,7 @@ class PlatformBridge(private val activity: StageActivity) :
     fun codexRunCard(id: String, sessionId: String): String = codex.codexRunCard(id, sessionId)
     fun codexRunTaskCancel(id: String): Boolean = codex.codexRunTaskCancel(id)
     fun codexDelegationReserve(raw: String): String = codex.codexDelegationReserve(raw)
+    fun codexClassroomReserveStart(raw: String): String = codex.codexClassroomReserveStart(raw)
     fun codexDelegationRead(id: String, sessionId: String): String = codex.codexDelegationRead(id, sessionId)
     fun codexDelegationStart(id: String, sessionId: String): Boolean = codex.codexDelegationStart(id, sessionId)
     fun codexDelegationSync(id: String, sessionId: String): Boolean = codex.codexDelegationSync(id, sessionId)
@@ -382,13 +383,17 @@ class PlatformBridge(private val activity: StageActivity) :
     fun meetingRequest(operation: String, args: String): String = meeting.request(operation, args)
     fun meetingJob(id: String): String = meeting.poll(id)
     fun meetingCancel(id: String): Boolean = meeting.cancel(id)
-    fun meetingRecord(id: String): Boolean = onUi {
+    fun meetingRecord(id: String): Boolean = onUi { startMeetingRecording(id, null) }
+    fun meetingRecordWithOptions(id: String, raw: String): Boolean = onUi {
+        startMeetingRecording(id, local.meetingnotes.sdk.MeetingRecordingOptions.fromJson(raw))
+    }
+    private fun startMeetingRecording(id: String, options: local.meetingnotes.sdk.MeetingRecordingOptions?): Boolean {
         if (activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 7302)
             error("请允许麦克风权限后再次点击开始录音")
         }
         asrCancel(); ttsStop(); meeting.stopPlayback()
-        meeting.record(id)
+        return meeting.record(id, options)
     }
     fun meetingCapture(action: String): Boolean = onUi {
         when(action) {
@@ -399,10 +404,27 @@ class PlatformBridge(private val activity: StageActivity) :
         }; true
     }
     fun meetingChooseAudio(id: String, profile: String): String = onUi { meeting.chooseAudio(id, profile) }
+    fun meetingImportAudio(id: String): String = onUi { meeting.chooseAudio(id, "local-sensevoice", false) }
+    fun meetingTranscriptionStatus(): String = onUi {
+        val reason = when {
+            android.os.Build.VERSION.SDK_INT < 31 -> "此 Android 版本没有端侧系统语音识别接口"
+            !runCatching { android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(activity) }.getOrDefault(false) ->
+                "此设备没有可用的端侧系统语音识别服务"
+            android.os.Build.VERSION.SDK_INT < 33 -> "此 Android 版本无法可靠地将本 App 的音频交给系统识别"
+            else -> "此设备的系统识别服务无法确认读取本 App 的原录音，请选择 SenseVoice"
+        }
+        JSONObject().put("v", 1).put("systemAvailable", false).put("systemReason", reason).toString()
+    }
     fun meetingChooseHandoff(): String = onUi { meeting.chooseHandoff() }
+    fun meetingChooseRecordingModels(): String = onUi { meeting.chooseRecordingModels() }
     fun meetingExport(id: String, format: String, revision: String): String = onUi { meeting.export(id, format, revision) }
     fun meetingPlay(id: String, audioId: String, start: String, end: String): Boolean = onUi { meeting.play(id, audioId, start, end) }
     fun meetingStopPlayback(): Boolean = onUi { meeting.stopPlayback() }
+    fun meetingPlaybackState(): String = onUi { meeting.playbackState() }
+    fun meetingSeekPlayback(id: String, audioId: String, position: String): Boolean =
+        onUi { meeting.seekPlayback(id, audioId, position) }
+    fun meetingSetPlaybackPaused(id: String, audioId: String, paused: Boolean): Boolean =
+        onUi { meeting.setPlaybackPaused(id, audioId, paused) }
     fun meetingValidateHandoff(raw: String): String = meeting.validateHandoff(raw)
     fun meetingActivityResult(code: Int, result: Int, data: Intent?): Boolean = meeting.activityResult(code, result, data)
     private var asrState = "idle"

@@ -75,10 +75,20 @@ const routes = JSON.parse(fs.readFileSync(path.join(repo, 'entry/src/main/resour
 assert.ok(routes.includes('pages/meeting/MeetingPage') && routes.includes('pages/recording/RecordingPage'));
 for (const route of ['pages/recording/RecordingPage', 'pages/meeting/MeetingPage']) {
   const page = fs.readFileSync(path.join(ets, route + '.ets'), 'utf8');
-  assert.match(page, /RecordingContent\(\{ pageLifecycle: this\.pageLifecycle \}\)/);
+  assert.match(page, /RecordingContent\(\{ pageLifecycle: this\.pageLifecycle(?:, startInClassroom: this\.startInClassroom)? \}\)/);
   assert.match(page, /onPageHide\(\): void \{ this\.pageLifecycle\.hide\(\); \}/);
   assert.match(page, /onPageShow\(\): void \{ this\.pageLifecycle\.show\(\); \}/);
   assert.doesNotMatch(page, /router\.(push|replace)/);
 }
-assert.match(fs.readFileSync(path.join(ets, 'pages/Index.ets'), 'utf8'), /router\.pushUrl\(\{ url: 'pages\/recording\/RecordingPage'/);
+const index = fs.readFileSync(path.join(ets, 'pages/Index.ets'), 'utf8');
+const recording = fs.readFileSync(path.join(ets, 'pages/recording/RecordingContent.ets'), 'utf8');
+const collection = fs.readFileSync(path.join(ets, 'pages/collection/CollectionPage.ets'), 'utf8');
+assert.match(index, /router\.pushUrl\(\{ url: 'pages\/recording\/RecordingPage' \}\)/);
+assert.match(index, /router\.pushUrl\(\{ url: 'pages\/recording\/RecordingPage', params: \{ classroom: true \} \}\)/);
+assert.match(index, /onOpenClassroom: \(\): void => \{ this\.openClassroom\(\); \}/);
+const shortcutRows = collection.slice(collection.indexOf('@Builder AnalysisShortcuts()'), collection.indexOf('@Builder TopicTile'))
+  .split(/Row\(\) \{/).slice(1).map(row => [...row.matchAll(/this\.AnalysisShortcut\('([^']+)'/g)].map(match => match[1]));
+assert.deepEqual(shortcutRows, [['图库分析', '录音分析'], ['智慧课堂', '本机采集']]);
+assert.match(recording, /if \(this\.startInClassroom\) \{ this\.surface = 'classroom'; \}/);
+assert.doesNotMatch(recording, /连接手表|WatchPanel|WatchRecordingPicker/);
 console.log('PASS recording navigation preserves the previous Android route and back stack');

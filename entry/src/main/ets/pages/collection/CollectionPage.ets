@@ -94,6 +94,7 @@ export struct CollectionPage {
   onFullCheck: () => void = () => {};
   onOpenDataCollectionSettings: () => void = () => {};
   onOpenMeeting: () => void = () => {};
+  onOpenClassroom: () => void = () => {};
   onOpenLocalCaptures: () => void = () => {};
   onOpenCalendarAnalysis: () => void = () => {};
   onOpenMailAnalysis: () => void = () => {};
@@ -438,12 +439,19 @@ export struct CollectionPage {
   }
 
   @Builder AnalysisShortcuts() {
-    Row() {
-      this.AnalysisShortcut('图库分析', $r('app.media.source_gallery'), '#329AA2', '#28618A', (): void => { router.pushUrl({ url: 'pages/gallery/GalleryPage' }); })
-      Divider().vertical(true).height(26).strokeWidth(0.5).color($r('app.color.ui_border'))
-      this.AnalysisShortcut('录音分析', $r('app.media.source_recording_white'), '#D96B56', '#AC425F', this.onOpenMeeting)
-      Divider().vertical(true).height(26).strokeWidth(0.5).color($r('app.color.ui_border'))
-      this.AnalysisShortcut('本机采集', $r('app.media.settings_collection'), '#5266AE', '#4658A0', this.onOpenLocalCaptures)
+    Column() {
+      Row() {
+        this.AnalysisShortcut('图库分析', $r('app.media.source_gallery'), '#329AA2', '#28618A',
+          (): void => { router.pushUrl({ url: 'pages/gallery/GalleryPage' }); })
+        Divider().vertical(true).height(26).strokeWidth(0.5).color($r('app.color.ui_border'))
+        this.AnalysisShortcut('录音分析', $r('app.media.source_recording_white'), '#D96B56', '#AC425F', this.onOpenMeeting)
+      }.width('100%')
+      Divider().width('92%').strokeWidth(0.5).color($r('app.color.ui_border'))
+      Row() {
+        this.AnalysisShortcut('智慧课堂', $r('app.media.classroom_book'), '#E4F2EE', '#CDE5E0', this.onOpenClassroom)
+        Divider().vertical(true).height(26).strokeWidth(0.5).color($r('app.color.ui_border'))
+        this.AnalysisShortcut('本机采集', $r('app.media.settings_collection'), '#5266AE', '#4658A0', this.onOpenLocalCaptures)
+      }.width('100%')
     }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(18).clip(true)
   }
 

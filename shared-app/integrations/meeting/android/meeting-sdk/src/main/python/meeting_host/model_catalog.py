@@ -9,6 +9,14 @@ GROUPS = {
     "paraformer": ("streaming/encoder.int8.onnx", "streaming/decoder.int8.onnx", "streaming/tokens.txt"),
     "summary": ("qwen.gguf",),
 }
+RECORDING_SPEAKERS = ("speaker.onnx", "segmentation.int8.onnx")
+
+
+def speaker_model_files(model_dir):
+    for files in (RECORDING_SPEAKERS, GROUPS["speakers"]):
+        if all((model_dir / file).is_file() for file in files):
+            return files
+    return GROUPS["speakers"]
 
 
 def group_for(path):
@@ -28,4 +36,9 @@ def group_for(path):
 def group_status(model_dir, downloads=()):
     return [dict(id=key, ready=not (missing := [p for p in files if not (model_dir / p).is_file()]),
                  missing=missing, downloadable=any(group_for(item["path"]) == key for item in downloads))
-            for key, files in GROUPS.items()]
+            for key, files in dict(GROUPS, speakers=speaker_model_files(model_dir)).items()]
+
+
+def groups_ready(model_dir, *groups):
+    files_by_group = dict(GROUPS, speakers=speaker_model_files(model_dir))
+    return all((model_dir / file).is_file() for key in groups for file in files_by_group[key])

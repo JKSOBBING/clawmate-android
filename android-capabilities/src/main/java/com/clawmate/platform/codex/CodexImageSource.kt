@@ -8,8 +8,15 @@ import kotlinx.serialization.Serializable
 
 /** A verified local image selected for one specific chat delegation. */
 @Serializable
-data class CodexImageSource(val path: String, val name: String, val size: Int, val sha256: String) {
-    fun verifiedBytes(): ByteArray {
+data class CodexImageSource(
+    val path: String,
+    override val name: String,
+    override val size: Int,
+    val sha256: String,
+) : CodexReservedAttachment {
+    override val image: Boolean get() = true
+
+    override fun verifiedBytes(): ByteArray {
         val file = File(path)
         if (file.canonicalPath != path || file.name != name) throw invalidImage()
         val bytes = readImage(file, size)

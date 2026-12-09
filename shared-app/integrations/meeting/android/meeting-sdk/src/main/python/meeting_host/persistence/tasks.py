@@ -52,6 +52,15 @@ class Job:
                 (status, status, status, error, now(), self.id),
             )
 
+    def complete_in(self, db):
+        changed = db.execute(
+            "UPDATE workspace_tasks SET status='completed',stage='completed',progress=1,updated=? "
+            "WHERE id=? AND status='running'",
+            (now(), self.id),
+        ).rowcount
+        if not changed:
+            raise JobCancelled()
+
 
 def task(tid):
     with store.connection() as db:

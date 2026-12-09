@@ -226,7 +226,7 @@ class CodexBackendTest {
         val failed = checkNotNull(runs.load(run.id))
         assertEquals("uploadFailed", failed.status)
         assertFalse(failed.submitted)
-        assertEquals(listOf("image-1"), failed.uploadedImageIds)
+        assertEquals(listOf("image-1"), failed.uploadedAttachmentIds)
         assertEquals(listOf("/v1/info", "/v1/tasks", "/v1/uploads", "/v1/uploads"), executedPaths())
 
         backend(credentials).apply { runStore = runs }.startReserved(failed, RecordingHandlers())
@@ -236,6 +236,58 @@ class CodexBackendTest {
         assertFalse(completed.canStart())
         assertEquals(listOf("/v1/info", "/v1/tasks/task-1", "/v1/uploads", "/v1/tasks/task-1", "/v1/tasks/task-1/turns"),
             executedPaths())
+    }
+
+    @Test
+    fun `classroom packages use the same durable receipt to retry missing non-image uploads`() = runBlocking {
+        val credentials = store()
+        val runs = ReceiptStore()
+        val bytes = "abc".encodeToByteArray()
+        val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val sources = (1..2).map { index ->
+            val file = File(dir.canonicalFile, "classroom.zip.00$index").apply { writeBytes(bytes) }
+            CodexClassroomPart(file.path, file.name, bytes.size, digest)
+        }
+        val run = reserve(credentials, runs).copy(sessionId = "classroom-lesson", classroomParts = sources).also(runs::save)
+        val uploaded = mutableListOf<String>()
+        var secondAttempts = 0
+        var turns = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/v1/info" -> ok(info())
+                "/v1/tasks", "/v1/tasks/task-1" -> ok(task(status = "idle", turnId = "", requestId = ""))
+                "/v1/uploads" -> {
+                    val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    val fileName = body["name"]!!.jsonPrimitive.content
+                    check(body["image"]!!.jsonPrimitive.content == "false")
+                    check(body["base64"]!!.jsonPrimitive.content == "YWJj")
+                    uploaded += fileName
+                    if (fileName.endsWith("002") && ++secondAttempts == 1) MockResponse().setResponseCode(408)
+                    else ok("""{"attachment":{"id":"part-${fileName.takeLast(1)}","name":"$fileName","image":false,"size":3}}""")
+                }
+                "/v1/tasks/task-1/turns" -> {
+                    val body = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    check(body["attachments"].toString() == """["part-1","part-2"]""")
+                    check(body["requestId"]?.jsonPrimitive?.content == run.requestId)
+                    turns++
+                    ok(task(status = "completed", requestId = run.requestId))
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val backend = backend(credentials).apply { runStore = runs }
+        assertTrue(runCatching { backend.startReserved(run, RecordingHandlers()) }.isFailure)
+        val retry = checkNotNull(runs.load(run.id))
+        assertEquals("uploadFailed", retry.status)
+        assertEquals(listOf("part-1"), retry.uploadedAttachmentIds)
+        assertFalse(retry.submitted)
+        backend.startReserved(retry, RecordingHandlers())
+        val complete = checkNotNull(runs.load(run.id))
+        assertEquals("completed", complete.status)
+        assertEquals(run.sessionId, complete.sessionId)
+        assertEquals(listOf("classroom.zip.001", "classroom.zip.002", "classroom.zip.002"), uploaded)
+        assertEquals(1, turns)
+        assertEquals(1, executedPaths().count { it == "/v1/tasks" })
     }
 
     @Test

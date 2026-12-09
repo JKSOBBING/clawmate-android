@@ -833,6 +833,21 @@
       "path": "entry/src/main/resources/rawfile/codex_math/message.js",
       "gitBlob": "a22e8be25408cf65bd290dc66bab68b7d4e2a636",
       "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/resources/base/media/classroom_book.svg",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "112905f5b2ac4cd75d88a4e7d6ee6b9cc861f5f4"
+    },
+    {
+      "path": "entry/src/main/resources/base/media/recording_play.svg",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "e919123e22ada7828db8ff3c253dc223c06b17f3"
+    },
+    {
+      "path": "entry/src/main/resources/base/media/recording_stop.svg",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "9e7e8edeb47ad9f16da7269030f499c0b37cc70f"
     }
   ]
 }

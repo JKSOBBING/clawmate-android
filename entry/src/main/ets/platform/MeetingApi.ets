@@ -1,5 +1,8 @@
 import Bridge from '@arkui-x.bridge';
-import { MeetingJob, MeetingPoll, MeetingArgs, MeetingRevision } from './MeetingTypes';
+import { MeetingJob, MeetingPoll, MeetingArgs, MeetingRevision, MeetingAudioDeletion, MeetingRecordingContext, MeetingPlayback,
+  MeetingCloudSummaryWrite, MeetingRecord, MeetingRecordingDeletion,
+  MeetingRecordingOptions, MeetingTranscriptionStatus,
+  MeetingVoiceprintComparison, MeetingVoiceprintSource } from './MeetingTypes';
 
 export class MeetingApi {
   private jobs: string[] = [];
@@ -32,15 +35,29 @@ export class MeetingApi {
       throw new Error(this.closed ? '会议页面已关闭' : '会议请求超时，可在会议任务中检查已提交操作');
     } finally { this.jobs = this.jobs.filter((value: string): boolean => value !== id); }
   }
-  async record(id: string): Promise<void> { await this.bridge().callMethod('meetingRecord', id); }
+  async record(id: string, options?: MeetingRecordingOptions): Promise<void> {
+    if (options === undefined) { await this.bridge().callMethod('meetingRecord', id); }
+    else { await this.bridge().callMethod('meetingRecordWithOptions', id, JSON.stringify(options)); }
+  }
   async capture(action: string): Promise<void> { await this.bridge().callMethod('meetingCapture', action); }
-  async chooseAudio(id: string, profile: string): Promise<void> {
-    let job = await this.bridge().callMethod('meetingChooseAudio', id, profile) as string;
+  async chooseAudio(id: string, profile: string, options?: MeetingRecordingOptions): Promise<void> {
+    const bridge = this.bridge();
+    const job = options === undefined ? await bridge.callMethod('meetingChooseAudio', id, profile) as string :
+      await bridge.callMethod('meetingImportAudio', id) as string;
     await this.wait<Object>(job);
+  }
+  async recordingTranscriptionStatus(): Promise<MeetingTranscriptionStatus> {
+    const state = JSON.parse(await this.bridge().callMethod('meetingTranscriptionStatus') as string) as MeetingTranscriptionStatus;
+    if (state.v !== 1) { throw new Error('录音设置接口版本不兼容'); }
+    return state;
   }
   async chooseHandoff(): Promise<string> {
     let job = await this.bridge().callMethod('meetingChooseHandoff') as string;
     return JSON.stringify(await this.wait<Object>(job));
+  }
+  async chooseRecordingModels(): Promise<void> {
+    const job = await this.bridge().callMethod('meetingChooseRecordingModels') as string;
+    await this.wait<Object>(job);
   }
   async export(id: string, format: string, revision: number, hash: string): Promise<void> {
     let input: MeetingRevision = { base_revision: revision, source_hash: hash };
@@ -51,6 +68,37 @@ export class MeetingApi {
     await this.bridge().callMethod('meetingPlay', id, audioId, String(start), String(end));
   }
   async stopPlayback(): Promise<void> { await this.bridge().callMethod('meetingStopPlayback'); }
+  async playbackState(): Promise<MeetingPlayback> {
+    const state = JSON.parse(await this.bridge().callMethod('meetingPlaybackState') as string) as MeetingPlayback;
+    if (state.v !== 1) { throw new Error('录音播放接口版本不兼容'); }
+    return state;
+  }
+  async seekPlayback(id: string, audioId: string, position: number): Promise<boolean> {
+    return await this.bridge().callMethod('meetingSeekPlayback', id, audioId, String(position)) as boolean;
+  }
+  async setPlaybackPaused(id: string, audioId: string, paused: boolean): Promise<boolean> {
+    return await this.bridge().callMethod('meetingSetPlaybackPaused', id, audioId, paused) as boolean;
+  }
+  async deleteRecordingAudio(id: string): Promise<MeetingAudioDeletion> {
+    await this.stopPlayback();
+    return await this.request<MeetingAudioDeletion>('delete_recording_audio', { id: id });
+  }
+  async deleteRecording(id: string): Promise<MeetingRecordingDeletion> {
+    await this.stopPlayback();
+    return await this.request<MeetingRecordingDeletion>('delete_recording', { id: id });
+  }
+  async saveCloudRecordingSummary(id: string, input: MeetingCloudSummaryWrite): Promise<MeetingRecord> {
+    return await this.request<MeetingRecord>('save_cloud_summary', { id: id, body: {
+      base_revision: input.base_revision, source_hash: input.source_hash, text: input.text,
+      expected_text: input.expected_text, expected_source: input.expected_source
+    } });
+  }
+  async recordingContext(ids: string[], q: string = ''): Promise<MeetingRecordingContext> {
+    return await this.request<MeetingRecordingContext>('recording_context', { body: { ids: ids, q: q } });
+  }
+  async compareVoiceprints(left: MeetingVoiceprintSource, right: MeetingVoiceprintSource): Promise<MeetingVoiceprintComparison> {
+    return await this.request<MeetingVoiceprintComparison>('compare_voiceprints', { body: { left: left, right: right } });
+  }
   async validateHandoff(raw: string): Promise<string> { return await this.bridge().callMethod('meetingValidateHandoff', raw) as string; }
   close(): void {
     this.closed = true;

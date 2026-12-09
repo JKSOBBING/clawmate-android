@@ -1,4 +1,44 @@
 {
+  "recording": {
+    "base_url": "https://modelscope.cn/models/fengerhu1/recording-analysis-models/resolve/master",
+    "files": [
+      {
+        "name": "sensevoice.int8.onnx",
+        "path": "sensevoice/model.int8.onnx",
+        "label": "多语种转写",
+        "bytes": 239233841,
+        "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+      },
+      {
+        "name": "tokens.txt",
+        "path": "sensevoice/tokens.txt",
+        "label": "多语种词表",
+        "bytes": 315894,
+        "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+      },
+      {
+        "name": "silero_vad.onnx",
+        "path": "silero_vad.onnx",
+        "label": "人声检测",
+        "bytes": 643854,
+        "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+      },
+      {
+        "name": "segmentation.int8.onnx",
+        "path": "segmentation.int8.onnx",
+        "label": "说话人分段",
+        "bytes": 1540506,
+        "sha256": "d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d"
+      },
+      {
+        "name": "speaker.onnx",
+        "path": "speaker.onnx",
+        "label": "声纹特征",
+        "bytes": 39593761,
+        "sha256": "1a331345f04805badbb495c775a6ddffcdd1a732567d5ec8b3d5749e3c7a5e4b"
+      }
+    ]
+  },
   "downloads": [
     {
       "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/encoder.int8.onnx",

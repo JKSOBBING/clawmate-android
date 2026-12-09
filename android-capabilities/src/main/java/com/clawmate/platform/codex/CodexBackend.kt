@@ -193,8 +193,8 @@ class CodexBackend(
                 stopBeforeSubmission(run, current)
             }
 
-            val attachments = if (run.durable && run.images.isNotEmpty()) {
-                uploadReservedImages(run, current, handlers).also {
+            val attachments = if (run.durable && run.attachments.isNotEmpty()) {
+                uploadReservedAttachments(run, current, handlers).also {
                     // A desktop user may have changed the session while attachments were in flight.
                     readEmptyReservedTask(run)
                     stopBeforeSubmission(run, current)
@@ -309,30 +309,31 @@ class CodexBackend(
         }
     }
 
-    private suspend fun uploadReservedImages(run: RunRecord, current: ActiveRun, handlers: ChatHandlers): List<String> {
-        val ids = run.uploadedImageIds.toMutableList()
-        if (ids.size > run.images.size || ids.any { !CodexTypes.isValidTaskId(it) } || ids.toSet().size != ids.size) {
+    private suspend fun uploadReservedAttachments(run: RunRecord, current: ActiveRun, handlers: ChatHandlers): List<String> {
+        val ids = run.uploadedAttachmentIds.toMutableList()
+        val attachments = run.attachments
+        if (ids.size > attachments.size || ids.any { !CodexTypes.isValidTaskId(it) } || ids.toSet().size != ids.size) {
             throw CodexValidationException("已上传附件的回执无效，任务未下发")
         }
         run.status = "uploading"
         run.error = ""
         saveRun(run)
-        for (index in ids.size until run.images.size) {
+        for (index in ids.size until attachments.size) {
             coroutineContext.ensureActive()
             stopBeforeSubmission(run, current)
-            handlers.onStatus("uploading", "正在上传图片 ${index + 1}/${run.images.size}")
-            val source = run.images[index]
+            handlers.onStatus("uploading", "正在上传附件 ${index + 1}/${attachments.size}")
+            val source = attachments[index]
             val bytes = source.verifiedBytes()
             stopBeforeSubmission(run, current)
             val upload = transport.postTyped(
                 CodexTransport.UPLOAD_ROUTE,
-                CodexUploadBody(run.workspaceId, source.name, java.util.Base64.getEncoder().encodeToString(bytes), image = true),
+                CodexUploadBody(run.workspaceId, source.name, java.util.Base64.getEncoder().encodeToString(bytes), image = source.image),
             ).attachment
             if (upload == null || !CodexTypes.isValidTaskId(upload.id) || upload.id in ids ||
-                upload.name != source.name || upload.size != source.size.toLong() || !upload.image
-            ) throw CodexValidationException("电脑未确认图片上传，任务未下发")
+                upload.name != source.name || upload.size != source.size.toLong() || upload.image != source.image
+            ) throw CodexValidationException("电脑未确认附件上传，任务未下发")
             ids += upload.id
-            run.uploadedImageIds = ids.toList()
+            run.uploadedAttachmentIds = ids.toList()
             saveRun(run)
         }
         return ids
@@ -687,11 +688,17 @@ class CodexBackend(
         var approvals: List<CodexApproval> = emptyList(),
         var dailySubject: String = "",
         val images: List<CodexImageSource> = emptyList(),
-        var uploadedImageIds: List<String> = emptyList(),
+        @kotlinx.serialization.SerialName("uploadedImageIds")
+        var uploadedAttachmentIds: List<String> = emptyList(),
+        val classroomParts: List<CodexClassroomPart> = emptyList(),
     ) {
+        val attachments: List<CodexReservedAttachment>
+            get() = if (classroomParts.isNotEmpty()) classroomParts else images
+
         fun canStart(): Boolean = durable && !creatingTask && !submitted &&
             (status == "reserved" ||
-                (images.isNotEmpty() && status in setOf("uploadFailed", "uploading", "starting") && CodexTypes.isValidTaskId(taskId)))
+                (attachments.isNotEmpty() && status in setOf("uploadFailed", "uploading", "starting") &&
+                    CodexTypes.isValidTaskId(taskId)))
     }
 
     /** Storage for delegation records, implemented in the app layer. */

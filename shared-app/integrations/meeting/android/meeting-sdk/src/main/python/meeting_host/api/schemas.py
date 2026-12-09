@@ -1,7 +1,11 @@
 """Public request payloads; kept separate from handlers and services."""
 
-from typing import Literal
-from pydantic import BaseModel, Field
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field, StringConstraints
+
+MeetingId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+CLASSROOM_LESSON_ID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+SenseVoiceLanguage = Literal["auto", "zh", "en", "ja", "ko", "yue"]
 
 
 class MeetingCreate(BaseModel):
@@ -14,6 +18,9 @@ class ProcessRequest(BaseModel):
     offline_model: Literal["qwen3_asr", "sensevoice"] = "qwen3_asr"
     refinement_profile_id: str | None = None
     audio_id: str | None = None
+    sensevoice_language: SenseVoiceLanguage = "auto"
+    separate_speakers: bool | None = None
+    transcription_action: Literal["start", "resume", "restart"] | None = None
 
 
 class RefinementProfileRequest(BaseModel):
@@ -38,6 +45,24 @@ class Metadata(BaseModel):
 
 class Draft(BaseModel):
     source: Literal["recording", "upload"] = "recording"
+    classroom_lesson_id: str | None = Field(default=None, pattern=CLASSROOM_LESSON_ID)
+
+
+class RecordingContext(BaseModel):
+    ids: list[MeetingId] = Field(min_length=1, max_length=12)
+    q: str = Field(default="", max_length=500)
+
+
+class VoiceprintSource(BaseModel):
+    id: MeetingId
+    speaker: str = Field(min_length=1, max_length=80)
+    revision: int = Field(ge=0)
+    source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class VoiceprintComparison(BaseModel):
+    left: VoiceprintSource
+    right: VoiceprintSource
 
 
 class Promote(BaseModel):

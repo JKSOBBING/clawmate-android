@@ -11,7 +11,7 @@ from .live_qwen import QwenLiveBuffer
 from .live_speakers import LiveSpeakers
 from .streaming.progressive import ProgressiveRefiner
 
-async def dual_stream(ws, mid, api):
+async def dual_stream(ws, mid, api, language=None):
     reserved = False
     handed_off = False
     wav = None
@@ -31,6 +31,8 @@ async def dual_stream(ws, mid, api):
     warning = None
     phase = 'recording'
     send_lock = asyncio.Lock()
+    legacy = language is None
+    sensevoice_language = language or 'auto'
 
     async def send(message):
         async with send_lock:
@@ -43,11 +45,12 @@ async def dual_stream(ws, mid, api):
         await send(dict(type='refined' if update['refinement_status']=='refined' else 'refinement_failed',
                         audio_id=audio_id, segment_id=segment_id, refinement_revision=1, **update))
 
-    def snapshot(interrupted=False):
+    def snapshot(interrupted=False, completed=False):
         return dict(audio_id=audio_id,streaming_mode='sensevoice_dual',segments=segments,
             transcript='\n'.join(s['text'] for s in segments),recording_interrupted=interrupted,
+            sensevoice_language=sensevoice_language,transcription_complete=completed,
             progressive_refinement=dict(enabled=progressive_enabled, model='FireRedASR2-AED INT8', warning=warning, **(dict(refiner.stats) if refiner else {})),
-            engines=dict(streaming='SenseVoice INT8 cumulative-prefix experiment',vad='Silero',speaker='CAM++ online session profiles'),
+            engines=dict(streaming='SenseVoice INT8 cumulative-prefix experiment',vad='Silero',speaker='CAM++ online session profiles' if legacy else 'disabled'),
             metrics=dict(audio_seconds=count/16000,processing_seconds=total_compute,rtf=total_compute/max(count/16000,.001)))
     try:
         api.reserve(mid)
@@ -55,13 +58,13 @@ async def dual_stream(ws, mid, api):
         hello = await asyncio.wait_for(ws.receive_json(), 30)
         if hello != dict(type='start', sample_rate=16000, channels=1, format='pcm_s16le'):
             raise ValueError('Expected 16 kHz mono PCM16 start')
-        auto_refine,refinement_profile=api.recording_selection(mid)
-        progressive_selected = refinement_profile['kind'] == 'local_firered'
+        auto_refine,refinement_profile=api.recording_selection(mid) if legacy else (False,None)
+        progressive_selected = bool(refinement_profile and refinement_profile['kind'] == 'local_firered')
         progressive_enabled = auto_refine and progressive_selected and api.engine.firered_available()
         if auto_refine and progressive_selected and not progressive_enabled:
             warning = 'FireRed 模型未准备，已保留 SenseVoice 草稿；请在设置中测试本地模型'
-        await api.infer(api.engine.sensevoice)
-        speakers = await api.infer(LiveSpeakers)
+        await api.infer(api.engine.sensevoice, sensevoice_language)
+        speakers = await api.infer(LiveSpeakers) if legacy else None
         preview_speaker = "unknown"
         last_speaker_preview = 0
         buffer = QwenLiveBuffer(max_speech_seconds=6)
@@ -70,7 +73,7 @@ async def dual_stream(ws, mid, api):
         if progressive_enabled:
             refiner = ProgressiveRefiner(api.infer_refinement, api.engine.decode_firered, wav.read_samples, refined)
         api.store.update(mid, status='recording', error=None)
-        await send(dict(type='ready', id=mid, audio_id=audio_id, qwen_compare=False, mode='sensevoice_dual', preview_interval_ms=400, max_segment_seconds=6, speaker_model='CAM++ online', speaker_window_seconds=2, progressive_refinement=progressive_enabled, refinement_warning=warning))
+        await send(dict(type='ready', id=mid, audio_id=audio_id, qwen_compare=False, mode='sensevoice_dual', preview_interval_ms=400, max_segment_seconds=6, speaker_model='CAM++ online' if speakers else 'disabled', speaker_window_seconds=2, progressive_refinement=progressive_enabled, refinement_warning=warning))
         while True:
             msg = await asyncio.wait_for(ws.receive(), 60)
             if msg['type'] == 'websocket.disconnect':
@@ -119,9 +122,12 @@ async def dual_stream(ws, mid, api):
                 b = buffer_origin+round(piece['end']*16000)
                 crop = max(0, a-piece_start)
                 audio = piece['waveform'][crop:]
-                rows = await api.infer(speakers.split, audio)
+                if len(audio) == 0:
+                    continue
+                rows = await api.infer(speakers.split, audio) if speakers else [
+                    dict(start=0, end=len(audio), speaker='unknown', confidence=0)]
                 for row in rows:
-                    text = await api.infer(api.engine.decode_sensevoice, audio[row['start']:row['end']])
+                    text = await api.infer(api.engine.decode_sensevoice, audio[row['start']:row['end']], sensevoice_language)
                     item = dict(start=(a+row['start'])/16000, end=(a+row['end'])/16000,
                                 text=text, speaker=row['speaker'], speaker_confidence=row['confidence'])
                     index = len(segments)
@@ -129,10 +135,11 @@ async def dual_stream(ws, mid, api):
                         item.update(sensevoice_text=text, refinement_status='draft', refinement_revision=0)
                         pending_refinements.append((index, a+row['start'], a+row['end']))
                     segments.append(item)
-                    speakers.remember(index, row)
+                    if speakers:
+                        speakers.remember(index, row)
                     await send(dict(type='final', seq=seq, segment_id=index,
                         mode='sensevoice_dual', closed_audio_seconds=count/16000, **item))
-                for revision in speakers.revisions():
+                for revision in speakers.revisions() if speakers else []:
                     segments[revision['segment_id']].update({k:v for k,v in revision.items() if k != 'segment_id'})
                     await send(dict(type='speaker_update', **revision))
                 preview_speaker = 'unknown'
@@ -144,11 +151,11 @@ async def dual_stream(ws, mid, api):
                 a = max(start, offset, buffer_origin+buffer.vad.current_segment.start-3200)
                 draft = buffer.audio[a-offset:count-offset].copy()
                 if len(draft) >= 6400:
-                    if count-last_speaker_preview >= 16000 and len(draft) >= 24000:
+                    if speakers and count-last_speaker_preview >= 16000 and len(draft) >= 24000:
                         vector = await api.infer(speakers.embedding, draft[-32000:])
                         preview_speaker, _ = speakers.match(vector)
                         last_speaker_preview = count
-                    text = await api.infer(api.engine.decode_sensevoice, draft)
+                    text = await api.infer(api.engine.decode_sensevoice, draft, sensevoice_language)
                     if any(ch.isalnum() for ch in text):
                         await send(dict(type='partial', seq=seq, segment_id=len(segments),
                             start=a/16000, end=count/16000, text=text, speaker=preview_speaker, mode='sensevoice_dual'))
@@ -170,8 +177,8 @@ async def dual_stream(ws, mid, api):
             await send(dict(type='refinement_progress', **dict(refiner.stats)))
             await refiner.finish()
         # Stop may leave a non-speech tail; the VAD flush above is authoritative.
-        result = snapshot()
-        result['speaker_count']=len(speakers.profiles)
+        result = snapshot(completed=True)
+        result['speaker_count']=len(speakers.profiles) if speakers else 0
         wav.close(result,'completed')
         wav = None
         api.workspace.capture_model(mid,result)
@@ -183,9 +190,10 @@ async def dual_stream(ws, mid, api):
         else:
             api.store.update(mid, status='ready' if progressive_enabled else 'recorded', result=result)
         await send(dict(type='done', id=mid, audio_seconds=count/16000,
+                                transcription_complete=not handed_off,
                                 refinement_status='processing' if handed_off else 'completed' if progressive_enabled else 'disabled',
                                 progressive_refinement=progressive_enabled, refinement_failed=refiner.stats['failed'] if refiner else 0,
-                                refinement_model=refinement_profile['name']))
+                                refinement_model=refinement_profile['name'] if refinement_profile else 'SenseVoice'))
     except (api.WebSocketDisconnect, asyncio.TimeoutError):
         if reserved and not handed_off:
             api.store.update(mid,status='interrupted',error='Disconnected; saved audio can be reprocessed')

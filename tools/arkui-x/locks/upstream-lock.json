@@ -666,6 +666,51 @@
       "path": "entry/src/main/ets/utils/markdown/CodexMathDocument.ets",
       "gitBlob": "336df41a711b5a18624244a7b65df5ccd182e308",
       "ref": "a89183a2d58cf8a966bb71a86d4e0b43f5b1c7de"
+    },
+    {
+      "path": "entry/src/main/ets/pages/recording/ClassroomCourseView.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "18e3aa523f9d90ee9d86887333471768152f555a"
+    },
+    {
+      "path": "entry/src/main/ets/pages/recording/ClassroomMaterialsView.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "b62e84bee552a688a0ac8ee56067cf2581db384f"
+    },
+    {
+      "path": "entry/src/main/ets/pages/recording/RecordingCalendarView.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "f490e9e3e8785339bc7be48ad4eb47f65a3e514e"
+    },
+    {
+      "path": "entry/src/main/ets/utils/recording/ClassroomCourses.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "6a4fa6fe7f7f3dfb9074241eb89f2ac443b228f0"
+    },
+    {
+      "path": "entry/src/main/ets/utils/recording/ClassroomMaterials.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "d7c3ff9cc77451e2c6603be0a6b846036402ec8f"
+    },
+    {
+      "path": "entry/src/main/ets/utils/recording/RecordingCalendar.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "e97fc5f08665786b2638299171a852ba824ad039"
+    },
+    {
+      "path": "entry/src/main/ets/utils/recording/RecordingSearchService.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "c4435eb024b6728f485410b26f5369bcbe4d76f6"
+    },
+    {
+      "path": "entry/src/main/ets/pages/recording/RecordingPage.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "bcf23457d21136707a64a5825aef599cb74dcb38"
+    },
+    {
+      "path": "entry/src/main/ets/pages/recording/RecordingSettingsView.ets",
+      "ref": "83edfac8f92a351d314d27fd0ccd89b36b2e00ab",
+      "gitBlob": "fc463a638959d04fad14f2be21d6e3e0fbfca49c"
     }
   ]
 }

@@ -12,6 +12,8 @@ import com.clawmate.platform.codex.CodexApprovalBody
 import com.clawmate.platform.codex.CodexArtifactStore
 import com.clawmate.platform.codex.CodexAuthException
 import com.clawmate.platform.codex.CodexBackend
+import com.clawmate.platform.codex.CodexClassroomPackage
+import com.clawmate.platform.codex.CodexClassroomSelection
 import com.clawmate.platform.codex.CodexConnection
 import com.clawmate.platform.codex.CodexCredentialStore
 import com.clawmate.platform.codex.CodexHttpException
@@ -30,6 +32,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.ExperimentalSerializationApi
 // codexRequest is one bounded HTTP exchange, so blocking the bridge thread is acceptable
@@ -81,10 +84,23 @@ class CodexPlatformBridge(private val context: Context) {
      *
      * The value is settled exactly once and collected by the next poll.
      */
-    private class ExchangeSlot(val requestId: String) {
+    private class ExchangeSlot(val requestId: String, val discardResult: (String) -> Unit = {}) {
         lateinit var job: Job
         @Volatile var result: String? = null
-        fun complete(value: String) { result = value }
+        private var abandoned = false
+
+        @Synchronized
+        fun complete(value: String) {
+            if (abandoned) discardResult(value) else result = value
+        }
+
+        @Synchronized
+        fun cancel() {
+            abandoned = true
+            result?.let(discardResult)
+            result = null
+            job.cancel()
+        }
     }
 
     private val exchanges = ConcurrentHashMap<String, ExchangeSlot>()
@@ -103,13 +119,12 @@ class CodexPlatformBridge(private val context: Context) {
         if (done == null) {
             return buildJsonObject { put("status", "pending") }.toString()
         }
-        exchanges.remove(ticket)
-        return done
+        return if (exchanges.remove(ticket, slot)) done else buildJsonObject { put("status", "expired") }.toString()
     }
 
     /** Cancels a pending exchange without resubmitting it. */
     fun codexRequestCancel(ticket: String): Boolean {
-        exchanges.remove(ticket)?.job?.cancel()
+        exchanges.remove(ticket)?.cancel()
         return true
     }
 
@@ -117,7 +132,7 @@ class CodexPlatformBridge(private val context: Context) {
     fun close() {
         codexRuns.clear()
         scope.coroutineContext[Job]?.cancel()
-        exchanges.clear()
+        exchanges.keys.toList().forEach { ticket -> exchanges.remove(ticket)?.cancel() }
         transports.values.forEach { it.transport.close() }
         transports.clear()
     }
@@ -342,8 +357,36 @@ class CodexPlatformBridge(private val context: Context) {
     }
 
     /** Reserve the receipt before the caller adds its id to the originating chat or card. */
-    fun codexDelegationReserve(raw: String): String {
+    fun codexDelegationReserve(raw: String): String = reserve(raw, classroom = false) {}
+
+    /** Package classroom files on the IO scope before making the durable receipt discoverable. */
+    fun codexClassroomReserveStart(raw: String): String {
+        val ticket = java.util.UUID.randomUUID().toString()
+        val slot = ExchangeSlot("classroom-reservation") { result ->
+            runCatching {
+                val receipt = json.parseToJsonElement(result).jsonObject
+                val id = receipt.text("id")
+                val run = if (CodexTypes.isValidRunId(id)) runStore.load(id) else null
+                if (run?.sessionId?.startsWith("classroom-") == true) codexDelegationForget(id, run.sessionId)
+            }
+        }
+        synchronized(exchanges) {
+            if (exchanges.values.any { it.requestId == slot.requestId }) {
+                return buildJsonObject { put("failure", "已有课堂资料正在准备，请稍后再试") }.toString()
+            }
+            slot.job = scope.launch(start = CoroutineStart.LAZY) {
+                val result = reserve(raw, classroom = true) { coroutineContext.ensureActive() }
+                slot.complete(result)
+            }
+            exchanges[ticket] = slot
+            slot.job.start()
+        }
+        return buildJsonObject { put("ticket", ticket) }.toString()
+    }
+
+    private fun reserve(raw: String, classroom: Boolean, checkActive: () -> Unit): String {
         var failure = ""
+        var packageId = ""
         val id = try {
             require(raw.length <= 400_000) { "委托请求过长，请减少附带的内容" }
             val request = json.parseToJsonElement(raw).jsonObject
@@ -360,6 +403,10 @@ class CodexPlatformBridge(private val context: Context) {
             val connection = credentials.load(connectionId) ?: error("原电脑连接已移除，请重新配对")
             val expectedOrigin = request.text("expectedOrigin")
             require(expectedOrigin.isEmpty() || expectedOrigin == connection.origin) { "Codex 电脑已变化，本机记录未发送" }
+            require(classroom == sessionId.startsWith("classroom-") && classroom == (request["classroomSelection"] != null)) {
+                "课堂委托请求无效"
+            }
+            if (classroom) require(expectedOrigin.isNotEmpty()) { "请确认发送课堂资料的电脑地址" }
             val runId = java.util.UUID.randomUUID().toString()
             val requestId = java.util.UUID.randomUUID().toString()
             val model = request.text("model")
@@ -374,11 +421,18 @@ class CodexPlatformBridge(private val context: Context) {
                     item.content
                 }
             }.orEmpty()
+            if (classroom) require(paths.isEmpty()) { "课堂委托只发送已选择的课堂资料" }
             val images = CodexImageSource.seal(context.filesDir, sessionId, paths)
-            val attachmentBudget = List(images.size) { "a".repeat(128) }
+            val classroomParts = if (classroom) {
+                val selection = json.decodeFromJsonElement(CodexClassroomSelection.serializer(), request.getValue("classroomSelection"))
+                packageId = runId
+                CodexClassroomPackage.create(context.filesDir, runId, sessionId, selection, checkActive)
+            } else emptyList()
+            val attachmentBudget = List(images.size + classroomParts.size) { "a".repeat(128) }
             CodexBackend.turnBody(requestId, titledTask, attachmentBudget, model, effort)
             val saved = credentials.list().firstOrNull { it.id == connectionId }
             val now = System.currentTimeMillis()
+            checkActive()
             runStore.save(CodexBackend.RunRecord(
                 id = runId,
                 sessionId = sessionId,
@@ -395,9 +449,11 @@ class CodexPlatformBridge(private val context: Context) {
                 durable = true,
                 connectionIdentity = CodexBackend.connectionIdentity(connection),
                 images = images,
+                classroomParts = classroomParts,
             ))
             runId
         } catch (error: Exception) {
+            if (packageId.isNotEmpty()) CodexClassroomPackage.discard(context.filesDir, packageId)
             failure = error.message ?: "无法保存 Codex 委托回执"
             ""
         }
@@ -421,7 +477,7 @@ class CodexPlatformBridge(private val context: Context) {
             when (status) {
                 "submissionUnknown" -> "未能确认电脑端是否已创建会话，请先到原电脑核对"
                 "disconnected" -> "委托状态未确认，可以同步原任务"
-                "uploadFailed" -> "附件上传中断。已确认的图片已保留，可以重试未确认部分"
+                "uploadFailed" -> "附件上传中断。已确认的附件已保留，可以重试未确认部分"
                 "failed" -> "手机端在下发任务前中断"
                 else -> ""
             }
@@ -449,8 +505,11 @@ class CodexPlatformBridge(private val context: Context) {
             put("answer", run.answer)
             put("error", error)
             put("dailySubject", run.dailySubject)
+            put("attachmentCount", run.attachments.size)
+            put("uploadedAttachmentCount", run.uploadedAttachmentIds.size)
+            put("classroomPackage", run.classroomParts.isNotEmpty())
             put("imageCount", run.images.size)
-            put("uploadedImageCount", run.uploadedImageIds.size)
+            put("uploadedImageCount", if (run.images.isEmpty()) 0 else run.uploadedAttachmentIds.size)
             put("approvals", json.encodeToJsonElement(ListSerializer(CodexApproval.serializer()), run.approvals))
             put("files", json.encodeToJsonElement(ListSerializer(ChatArtifact.serializer()), files))
             put("receivedIds", buildJsonArray { files.filter { it.localPath.isNotEmpty() }.forEach { add(JsonPrimitive(it.id)) } })
@@ -505,6 +564,7 @@ class CodexPlatformBridge(private val context: Context) {
             if (root.exists()) Files.walk(root.toPath()).use { paths ->
                 paths.sorted(Comparator.reverseOrder()).forEach { path -> Files.deleteIfExists(path) }
             }
+            if (run.classroomParts.isNotEmpty()) CodexClassroomPackage.discard(context.filesDir, id)
             synchronized(runStoreLock) {
                 val file = receiptFile(id)
                 file.delete()

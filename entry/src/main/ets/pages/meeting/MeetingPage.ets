@@ -8,6 +8,7 @@ struct MeetingPage {
 
   onPageShow(): void { this.pageLifecycle.show(); }
   onPageHide(): void { this.pageLifecycle.hide(); }
+  onBackPress(): boolean { return this.pageLifecycle.back(); }
 
   build() {
     Stack() {

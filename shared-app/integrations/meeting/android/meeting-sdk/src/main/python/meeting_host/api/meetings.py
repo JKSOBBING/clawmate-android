@@ -6,9 +6,10 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from .. import history_store as history
+from ..recording_deletion import delete_recording
 from ..persistence import metadata as metadata_store
 from .common import WorkspaceAccess, guard, clean_tags
-from .schemas import Batch, Draft, MeetingCreate, Metadata, Promote
+from .schemas import Batch, Draft, MeetingCreate, MeetingId, Metadata, Promote
 
 
 def router(services):
@@ -29,9 +30,19 @@ def router(services):
     def get(mid: str):
         return services.meeting(mid)
 
+    @router.delete("/meetings/{mid}")
+    async def remove_recording(mid: MeetingId):
+        if mid in services.active:
+            raise HTTPException(409, "请先结束录音或整理任务")
+        services.active.add(mid)
+        try:
+            return guard(lambda: delete_recording(mid))
+        finally:
+            services.active.discard(mid)
+
     @router.post("/inbox", status_code=201)
     def draft(body: Draft):
-        return services.meeting(history.create_draft(body.source))
+        return services.meeting(guard(lambda: history.create_draft(body.source, body.classroom_lesson_id)))
 
     @router.post("/meetings/{mid}/promote")
     def promote(mid: str, body: Promote):

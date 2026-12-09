@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .capabilities import CAPABILITIES
+from ..model_catalog import speaker_model_files
 
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web"
 
@@ -56,8 +57,7 @@ def install(app, services):
             "sensevoice/model.int8.onnx",
             "sensevoice/tokens.txt",
             "silero_vad.onnx",
-            "campplus.onnx",
-            "sherpa-onnx-pyannote-segmentation-3-0/model.onnx",
+            *speaker_model_files(services.MODEL),
             "qwen.gguf",
             "qwen-asr/conv_frontend.onnx",
             "qwen-asr/encoder.int8.onnx",

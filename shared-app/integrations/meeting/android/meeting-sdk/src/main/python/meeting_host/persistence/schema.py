@@ -20,6 +20,11 @@ def initialize():
             (now(),),
         )
     audio.initialize()
-    from .. import history_store
+    from .. import voiceprints
+
+    voiceprints.initialize()
+    from .. import history_store, recording_deletion, sensevoice_checkpoint
 
     history_store.initialize()
+    sensevoice_checkpoint.initialize()
+    recording_deletion.initialize()

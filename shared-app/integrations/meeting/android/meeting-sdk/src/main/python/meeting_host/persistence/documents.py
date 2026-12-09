@@ -80,6 +80,27 @@ def capture_model(mid, result):
         )
 
 
+def finish_recording_transcription(mid, result, checkpoint, receipt):
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = _current(db, mid)
+        audio_id = result["audio_id"]
+        if (
+            current["revision"] != checkpoint.identity["revision"]
+            or fingerprint(current) != checkpoint.identity["source_hash"]
+            or current["audio_id"] != audio_id
+            or audio.active_id(mid, db) != audio_id
+        ):
+            raise ValueError("转写期间录音正文已变化，请重新转写")
+        receipt.complete_in(db)
+        _append(db, mid, body_from_result(result), "model")
+        db.execute(
+            "UPDATE meetings SET status='ready',result=?,summary=NULL,error=NULL WHERE id=?",
+            (encode(result), mid),
+        )
+        checkpoint.clear_in(db)
+
+
 def reset_document(mid):
     # A deliberate new recording/upload starts a new document, retaining old versions.
     with store.connection() as db:
@@ -179,6 +200,30 @@ def save_document(mid, revision, source_hash, segments, names):
             "manual",
         )
         db.execute("UPDATE meetings SET summary=NULL WHERE id=?", (mid,))
+    return document(mid)
+
+
+def rename_speakers(mid, revision, source_hash, names):
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        current = _current(db, mid)
+        if current["revision"] != revision or fingerprint(current) != source_hash:
+            raise ValueError("转写已更新，请重新打开说话人列表")
+        speakers = {row.get("speaker") for row in current["segments"]} - {None, "", "unknown", "未区分"}
+        if not set(names) <= speakers or any(len(value.strip()) > 32 for value in names.values()):
+            raise ValueError("请选择已有说话人，称呼最多 32 字")
+        labels = dict(current["speaker_names"])
+        for speaker, value in names.items():
+            if value.strip():
+                labels[speaker] = value.strip()
+            else:
+                labels.pop(speaker, None)
+        if labels != current["speaker_names"]:
+            if current["revision"] == 0:
+                initial = dict(segments=current["segments"], speaker_names=current["speaker_names"], audio_id=current.get("audio_id"))
+                _append(db, mid, initial, "model", False)
+            updated = dict(segments=current["segments"], speaker_names=labels, audio_id=current.get("audio_id"))
+            _append(db, mid, updated, current["origin"])
     return document(mid)
 
 

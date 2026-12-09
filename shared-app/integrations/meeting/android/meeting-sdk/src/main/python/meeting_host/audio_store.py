@@ -94,6 +94,7 @@ def initialize():
                         "UPDATE meetings SET result=? WHERE id=?",
                         (json.dumps(result, ensure_ascii=False), meeting["id"]),
                     )
+    cleanup_deleted_audio()
 
 
 def active_id(mid, db=None):
@@ -120,10 +121,12 @@ def path(mid, aid=None):
     aid = aid or active_id(mid)
     with store.connection() as db:
         row = db.execute(
-            "SELECT path FROM audio_assets WHERE mid=? AND id=?", (mid, aid)
+            "SELECT path,state FROM audio_assets WHERE mid=? AND id=?", (mid, aid)
         ).fetchone()
     if not row:
         raise ValueError("此正文没有可确认的关联音频")
+    if row["state"] == "deleted":
+        raise ValueError("原音频已删除，保留的文字仍可使用")
     return Path(row["path"])
 
 
@@ -137,7 +140,7 @@ def info(mid, aid):
     result = dict(row)
     file = Path(result.pop("path"))
     result.pop("checkpoint")
-    result["available"] = file.is_file() and result["duration"] > 0
+    result["available"] = result["state"] != "deleted" and file.is_file() and result["duration"] > 0
     result["recoverable"] = result["state"] == "interrupted" and result["available"]
     return result
 
@@ -163,9 +166,55 @@ def update(aid, state, duration=None, checkpoint=None, error=None):
         db.execute(
             "UPDATE audio_assets SET "
             + ",".join(k + "=?" for k in fields)
-            + " WHERE id=?",
+            + " WHERE id=? AND state!='deleted'",
             [*fields.values(), aid],
         )
+
+
+def remove_recording_audio(mid):
+    # Commit the unavailable state before touching files. Document revisions retain their
+    # IDs and hashes, and a later restart can finish any unlink that didn't complete.
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("SELECT state FROM audio_assets WHERE mid=?", (mid,)).fetchall()
+        if any(row["state"] in ("preparing", "recording", "paused", "finalizing", "interrupted") for row in rows):
+            raise ValueError("请先完成处理或恢复中断录音，再删除原音频")
+        changed = db.execute(
+            "UPDATE audio_assets SET state='deleted', checkpoint=NULL, error=NULL WHERE mid=? AND state!='deleted'",
+            (mid,),
+        ).rowcount
+        if changed:
+            db.execute("UPDATE meetings SET audio=NULL WHERE id=?", (mid,))
+    pending = cleanup_deleted_audio(mid)
+    return dict(deleted=changed, cleanup_pending=pending)
+
+
+def cleanup_deleted_audio(mid=None):
+    root = store.ROOT.resolve()
+    pending = False
+    with store.connection() as db:
+        rows = db.execute(
+            "SELECT id,mid,path FROM audio_assets WHERE state='deleted' AND path!=''"
+            + (" AND mid=?" if mid is not None else ""),
+            (mid,) if mid is not None else (),
+        ).fetchall()
+        for row in rows:
+            candidate = Path(row["path"])
+            try:
+                own_path = candidate.resolve()
+                if not own_path.is_relative_to(root) or own_path.suffix.lower() != ".wav":
+                    pending = True
+                    continue
+                shared = db.execute(
+                    "SELECT 1 FROM audio_assets WHERE path=? AND mid!=? AND state!='deleted'",
+                    (row["path"], row["mid"]),
+                ).fetchone()
+                if not shared:
+                    candidate.unlink(missing_ok=True)
+                db.execute("UPDATE audio_assets SET path='' WHERE id=? AND state='deleted'", (row["id"],))
+            except (OSError, ValueError, RuntimeError):
+                pending = True
+    return pending
 
 
 def repair_pcm(file):

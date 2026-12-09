@@ -1,5 +1,5 @@
 """Embedded APK backend: persistent app storage and native Android libraries."""
-import ctypes, ctypes.util, json, os, pathlib, subprocess, threading, time, urllib.request
+import ctypes, ctypes.util, json, os, pathlib, re, subprocess, threading, time, urllib.request
 
 server = None
 api_thread = None
@@ -45,12 +45,52 @@ def start(files, native, label, config_json='{}'):
     from meeting_host.app import create_app
     from meeting_host.summary_runtime import SummaryRuntime
     from meeting_host.model_catalog import GROUPS, group_for, group_status
+    from meeting_host.recording_models import RecordingModels
     app = create_app()
     summary_runtime=SummaryRuntime(native,model_dir/'qwen.gguf',root/'logs',summary_port,threads,settings.get('summary_idle_seconds',60))
     app.state.runtime.engine.summary_runtime=summary_runtime
     manifest=json.loads((root/'model-sources.json').read_text())
+    recording_models = RecordingModels(root, model_dir, manifest['recording'], download_lock)
     @app.get('/api/v1/models/status')
-    def status():return dict(model_status,groups=group_status(model_dir,manifest['downloads']))
+    def status():
+        return dict(model_status, groups=group_status(model_dir, manifest['downloads']),
+                    recording=recording_models.status())
+
+    @app.put('/api/v1/models/recording/source')
+    def recording_source(body: dict = Body()):
+        try:
+            return {"base_url": recording_models.save_source(body.get("base_url"))}
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @app.post('/api/v1/models/recording/download', status_code=202)
+    def recording_download():
+        try:
+            recording_models.begin("downloading", "正在准备离线语音模型…")
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        threading.Thread(target=recording_models.prepare, args=(recording_models.source(),), daemon=True).start()
+        return recording_models.status()
+
+    @app.post('/api/v1/models/recording/cancel')
+    def recording_cancel():
+        recording_models.cancel()
+        return recording_models.status()
+
+    @app.post('/api/v1/models/recording/import')
+    def recording_import(body: dict = Body()):
+        token = body.get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+            raise HTTPException(422, "无效的模型文件选择")
+        directory = root / "recording-model-import" / token
+        paths = sorted(directory.glob("*.part"))
+        if not 1 <= len(paths) <= 8:
+            raise HTTPException(422, "请选择 1 至 8 个模型文件")
+        try:
+            recording_models.import_files(paths)
+        except (OSError, ValueError) as error:
+            raise HTTPException(422, str(error)) from error
+        return recording_models.status()
     @app.post('/api/v1/models/download',status_code=202)
     def download(body: dict = Body(default={})):
         groups=body.get('groups')

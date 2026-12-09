@@ -50,6 +50,6 @@ export function recordingTranscriptLines(record: RecordingRecord): RecordingTran
 export function recordingTranscript(record: RecordingRecord): string {
   return recordingTranscriptLines(record).map((line: RecordingTranscriptLine): string => line.text).join('\n');
 }
-export function parseRecordingSummary(raw: string, model: string): RecordingSummary {
-  return parseRecordingSummaryResponse(raw, model);
+export function parseRecordingSummary(raw: string, model: string, logRejectedContent: boolean = true): RecordingSummary {
+  return parseRecordingSummaryResponse(raw, model, logRejectedContent);
 }

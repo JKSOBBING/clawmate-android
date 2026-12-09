@@ -48,7 +48,7 @@ function listField(value: JsonMap, names: string[]): string[] {
 // Syntax recovery is shared with other model responses. Domain validation stays
 // here: only actual summary text is accepted, never a fabricated completion of
 // truncated JSON, concatenated answers, or prose substituted for an overview.
-export function parseRecordingSummaryResponse(raw: string, model: string): RecordingSummary {
+export function parseRecordingSummaryResponse(raw: string, model: string, logRejectedContent: boolean = true): RecordingSummary {
   try {
     let text = raw;
     // Some small models return one JSON-encoded string containing the object.
@@ -79,11 +79,13 @@ export function parseRecordingSummaryResponse(raw: string, model: string): Recor
       model: model, generatedAt: new Date().toISOString() };
   } catch (e) {
     const reason = (e as Error).message || String(e);
-    AppLogger.warn('RecordingSummary', 'response rejected chars=' + raw.length + ' reason=' + reason);
+    AppLogger.warn('RecordingSummary', 'response rejected chars=' + raw.length + (logRejectedContent ? ' reason=' + reason : ''));
     // AppLogger records nothing while Debug is off. Bounded pieces keep long
     // responses readable in hilog without logging audio, keys, or voiceprints.
-    for (let offset = 0; offset < Math.min(raw.length, 32768); offset += 600) {
-      AppLogger.debug('RecordingSummary', 'response[' + offset + ']=' + raw.substring(offset, offset + 600));
+    if (logRejectedContent) {
+      for (let offset = 0; offset < Math.min(raw.length, 32768); offset += 600) {
+        AppLogger.debug('RecordingSummary', 'response[' + offset + ']=' + raw.substring(offset, offset + 600));
+      }
     }
     throw new Error('模型摘要格式不完整或无法解析，请重试。');
   }

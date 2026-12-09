@@ -125,9 +125,10 @@ export struct CodexChatRunCard {
           .fontSize(12).fontColor(AppTheme.text('#747B87'))
       }
       if ((this.receipt.status === 'uploading' || this.receipt.status === 'uploadFailed') &&
-        (this.receipt.imageCount || 0) > 0) {
-        Text('已上传 ' + (this.receipt.uploadedImageCount || 0).toString() + ' / ' +
-          (this.receipt.imageCount || 0).toString() + ' 张图片')
+        (this.receipt.attachmentCount || this.receipt.imageCount || 0) > 0) {
+        Text('已上传 ' + (this.receipt.uploadedAttachmentCount || this.receipt.uploadedImageCount || 0).toString() + ' / ' +
+          (this.receipt.attachmentCount || this.receipt.imageCount || 0).toString() +
+          (this.receipt.classroomPackage ? ' 份资料' : ' 张图片'))
           .fontSize(12).fontColor(AppTheme.text('#747B87'))
       }
       if (this.missingFiles() > 0) {

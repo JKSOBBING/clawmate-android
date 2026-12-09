@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from . import store
 
 
@@ -19,6 +20,7 @@ def initialize():
             pinned="INTEGER NOT NULL DEFAULT 0",
             trashed_at="TEXT",
             updated="TEXT",
+            classroom_lesson_id="TEXT",
         ).items():
             if name not in columns:
                 db.execute(
@@ -46,25 +48,38 @@ def initialize():
           UPDATE meeting_meta SET updated=strftime('%Y-%m-%dT%H:%M:%f+00:00','now') WHERE mid=NEW.mid;
         END;
         CREATE INDEX IF NOT EXISTS history_state ON meeting_meta(trashed_at,draft,archived);
+        CREATE UNIQUE INDEX IF NOT EXISTS classroom_meeting_lesson ON meeting_meta(classroom_lesson_id)
+          WHERE classroom_lesson_id IS NOT NULL;
         """
         )
 
 
-def create_draft(source):
-    mid = uuid.uuid4().hex
-    created = now()
-    title = (
-        ("录音" if source == "recording" else "上传音频")
-        + " · "
-        + datetime.now().strftime("%m-%d %H:%M")
-    )
+def create_draft(source, classroom_lesson_id=None):
     with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if classroom_lesson_id:
+            existing = db.execute(
+                "SELECT mid,trashed_at FROM meeting_meta WHERE classroom_lesson_id=?",
+                (classroom_lesson_id,),
+            ).fetchone()
+            if existing:
+                if existing["trashed_at"]:
+                    raise ValueError("此课时的录音在回收站，请先恢复后继续")
+                return existing["mid"]
+        mid = uuid.uuid4().hex
+        created = now()
+        title = (
+            ("录音" if source == "recording" else "上传音频")
+            + " · "
+            + datetime.now().strftime("%m-%d %H:%M")
+        )
         db.execute(
             "INSERT INTO meetings VALUES (?,?,?,?,?,?,?,?)",
             (mid, title, created, "created", None, None, None, None),
         )
         db.execute(
-            "UPDATE meeting_meta SET draft=1,source=? WHERE mid=?", (source, mid)
+            "UPDATE meeting_meta SET draft=1,source=?,classroom_lesson_id=? WHERE mid=?",
+            (source, classroom_lesson_id, mid),
         )
     return mid
 
@@ -93,7 +108,7 @@ def promote(mid, title, tags):
             "SELECT a.state FROM audio_heads h JOIN audio_assets a ON a.id=h.audio_id WHERE h.mid=?",
             (mid,),
         ).fetchone()
-        if not asset or asset["state"] not in ("completed", "recovered"):
+        if not asset or asset["state"] not in ("completed", "recovered", "deleted"):
             raise ValueError("请先完成录音、上传处理，或恢复中断录音")
         db.execute("UPDATE meetings SET title=? WHERE id=?", (title, mid))
         db.execute(
@@ -179,9 +194,12 @@ def listing(
         counts = dict(zip(("meetings", "inbox", "archived", "pinned", "trash"), totals))
         rows = db.execute(
             """SELECT m.id,m.title,m.created,m.status,m.error,m.result,m.summary,x.*,
-          v.body AS document_body,(SELECT SUM(duration) FROM audio_assets WHERE mid=m.id) AS audio_seconds
+          v.body AS document_body,(SELECT SUM(duration) FROM audio_assets WHERE mid=m.id) AS audio_seconds,
+          a.state AS audio_state,a.path AS audio_path,a.duration AS audio_duration
           FROM meetings m JOIN meeting_meta x ON x.mid=m.id
           LEFT JOIN document_heads h ON h.mid=m.id LEFT JOIN document_versions v ON v.mid=h.mid AND v.revision=h.revision
+          LEFT JOIN audio_heads ah ON ah.mid=m.id
+          LEFT JOIN audio_assets a ON a.mid=m.id AND a.id=COALESCE(json_extract(v.body,'$.audio_id'),ah.audio_id)
           WHERE """
             + " AND ".join(conditions)
             + " ORDER BY x.pinned DESC,"
@@ -210,6 +228,13 @@ def listing(
             continue
         item.pop("template", None)
         item.pop("mid", None)
+        item.pop("classroom_lesson_id", None)
+        audio_path = item.pop("audio_path")
+        audio_duration = item.pop("audio_duration")
+        item["audio_deleted"] = item.pop("audio_state") == "deleted"
+        item["audio_available"] = (
+            not item["audio_deleted"] and bool(audio_path and audio_duration and Path(audio_path).is_file())
+        )
         item["tags"] = tags
         for key in ("draft", "archived", "pinned"):
             item[key] = bool(item[key])

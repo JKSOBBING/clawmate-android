@@ -18,6 +18,12 @@ class HandoffRequest(BaseModel):
     selection: Literal["transcript", "summary", "both"] = "both"
 
 
+class SpeakerLabels(BaseModel):
+    base_revision: int = Field(ge=0)
+    source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    speaker_names: dict[str, str] = Field(max_length=100)
+
+
 def router(services):
     router = APIRouter(prefix="/api/v1", tags=["documents"])
     access = WorkspaceAccess(services)
@@ -65,6 +71,13 @@ def router(services):
                 body.speaker_names,
             )
         )
+
+    @router.put("/meetings/{mid}/speakers")
+    def rename_speakers(mid: str, body: SpeakerLabels):
+        mutate(mid)
+        if mid in services.active:
+            raise HTTPException(409, "请等待录音处理结束")
+        return guard(lambda: document_store.rename_speakers(mid, body.base_revision, body.source_hash, body.speaker_names))
 
     @router.get("/meetings/{mid}/versions")
     def versions(mid: str):

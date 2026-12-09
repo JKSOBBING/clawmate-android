@@ -2,6 +2,7 @@ import json, os, re, threading, time, urllib.request
 from pathlib import Path
 import numpy as np
 import sherpa_onnx as so
+from .model_catalog import speaker_model_files
 
 ROOT = Path(os.getenv('MEETING_ROOT', Path(__file__).resolve().parent.parent))
 MODEL = Path(os.getenv('MEETING_MODELS', ROOT / 'models'))
@@ -12,6 +13,7 @@ class Engine:
     def __init__(self):
         self.lock = threading.RLock()
         self.online = self.offline = self.diarizer = None
+        self.offline_language = None
         self.qwen_recognizer = None
         self.qwen_lock = threading.RLock()
         self.firered_recognizer = None
@@ -25,6 +27,7 @@ class Engine:
     def release_models(self):
         with self.lock, self.qwen_lock, self.firered_lock:
             self.online = self.offline = self.diarizer = None
+            self.offline_language = None
             self.qwen_recognizer = self.firered_recognizer = None
 
     def firered_available(self):
@@ -79,9 +82,9 @@ class Engine:
             while rec.is_ready(stream):rec.decode_stream(stream)
             return rec.get_result(stream)
 
-    def decode_sensevoice(self,samples):
+    def decode_sensevoice(self,samples,language='auto'):
         with self.lock:
-            rec=self.sensevoice();stream=rec.create_stream()
+            rec=self.sensevoice(language);stream=rec.create_stream()
             stream.accept_waveform(16000,samples);rec.decode_stream(stream)
             return stream.result.text
 
@@ -97,13 +100,17 @@ class Engine:
                     rule3_min_utterance_length=30)
             return self.online
 
-    def sensevoice(self):
+    def sensevoice(self, language='auto'):
+        if language not in ('auto', 'zh', 'en', 'ja', 'ko', 'yue'):
+            raise ValueError('不支持的 SenseVoice 音频语言')
         with self.lock:
-            if self.offline is None:
+            if self.offline is None or self.offline_language != language:
                 p=MODEL/'sensevoice'
+                self.offline = None
                 self.offline=so.OfflineRecognizer.from_sense_voice(
                     model=str(p/'model.int8.onnx'), tokens=str(p/'tokens.txt'),
-                    num_threads=THREADS, use_itn=True, language='auto', provider='cpu')
+                    num_threads=THREADS, use_itn=True, language=language, provider='cpu')
+                self.offline_language = language
             return self.offline
 
     def vad(self, samples):
@@ -138,40 +145,48 @@ class Engine:
         return padded
 
     def diarize(self, samples, num_speakers=-1):
+        embedding, segmentation = speaker_model_files(MODEL)
         cfg=so.OfflineSpeakerDiarizationConfig(
             segmentation=so.OfflineSpeakerSegmentationModelConfig(
                 pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(
-                    model=str(MODEL/'sherpa-onnx-pyannote-segmentation-3-0/model.onnx'))),
-            embedding=so.SpeakerEmbeddingExtractorConfig(model=str(MODEL/'campplus.onnx'),num_threads=THREADS),
+                    model=str(MODEL/segmentation))),
+            embedding=so.SpeakerEmbeddingExtractorConfig(model=str(MODEL/embedding),num_threads=THREADS),
             clustering=so.FastClusteringConfig(num_clusters=num_speakers,threshold=0.5),
             min_duration_on=0.3,min_duration_off=0.5)
         if not cfg.validate(): raise RuntimeError('Invalid diarization model configuration')
         return [dict(start=s.start,end=s.end,speaker=f'speaker_{s.speaker:02d}')
                 for s in so.OfflineSpeakerDiarization(cfg).process(samples).sort_by_start_time()]
 
-    def process(self, samples, speakers=-1, compare=True, offline_model='qwen3_asr', strict_speakers=False, job=None):
+    def process(self, samples, speakers=-1, compare=True, offline_model='qwen3_asr', strict_speakers=False, job=None,
+                language='auto', separate_speakers=True, checkpoint=None):
         with self.lock:
             began=time.perf_counter()
-            if job:job.progress('语音分段',.08)
-            regions=self.vad(samples)
-            if job:job.progress('说话人分组与复核',.15)
-            turns=self.diarize(samples,speakers) if regions else []
-            if strict_speakers and turns:
-                from .strict_speakers import verify_turns
-                turns=verify_turns(samples,turns)
+            prepared=checkpoint.load_plan() if checkpoint else None
+            if prepared is not None:
+                regions,turns=prepared
+            else:
+                if job:job.progress('语音分段',.08)
+                regions=self.vad(samples)
+                if job and separate_speakers:job.progress('说话人分组与复核',.15)
+                turns=self.diarize(samples,speakers) if regions and separate_speakers else []
+                if strict_speakers and turns:
+                    from .strict_speakers import verify_turns
+                    turns=verify_turns(samples,turns)
+                if checkpoint:checkpoint.save_plan(regions,turns)
             if job:job.progress('转写底稿',.3)
             if offline_model not in ('qwen3_asr','sensevoice'):raise ValueError('Unknown offline model')
-            decoders={'qwen3_asr':self.decode_qwen,'sensevoice':self.decode_sensevoice,'paraformer':self.decode_paraformer}
+            decoders={'qwen3_asr':self.decode_qwen,'sensevoice':lambda audio:self.decode_sensevoice(audio,language),'paraformer':self.decode_paraformer}
             labels={'qwen3_asr':'Qwen3-ASR-0.6B INT8','sensevoice':'SenseVoiceSmall INT8','paraformer':'Paraformer INT8（流式模型离线回放）'}
             fields={'qwen3_asr':'qwen3_asr_text','sensevoice':'sensevoice_text','paraformer':'paraformer_text'}
             models=list(decoders) if compare else [offline_model]
             times={name:0.0 for name in models}
             load_times={name:0.0 for name in models}
             if regions:
-                loaders={'qwen3_asr':self.qwen_asr,'sensevoice':self.sensevoice,'paraformer':self.streaming}
+                loaders={'qwen3_asr':self.qwen_asr,'sensevoice':lambda:self.sensevoice(language),'paraformer':self.streaming}
                 for name in models:
                     t=time.perf_counter();loaders[name]();load_times[name]=time.perf_counter()-t
             segments=[]
+            saved_segments=checkpoint.segments() if checkpoint else []
             # Split only at changes of speaker. Preserve onset/offset phonemes; expose overlaps separately.
             for a,b in regions:
                 cuts={a,b}
@@ -186,14 +201,21 @@ class Engine:
                     bounded.append(end)
                 cuts=bounded
                 for start,end in zip(cuts,cuts[1:]):
-                    if job:job.progress('转写底稿',.3+.3*start/max(len(samples)/16000,.001))
                     if end-start<0.1: continue
+                    ordinal=len(segments)
+                    if ordinal<len(saved_segments):
+                        previous=saved_segments[ordinal]
+                        if previous['start']!=round(start,3) or previous['end']!=round(end,3):
+                            raise ValueError('转写断点与语音片段不一致，请重新转写')
+                        segments.append(previous)
+                        continue
+                    if job:job.progress('转写底稿',.3+.3*start/max(len(samples)/16000,.001))
                     waveform=samples[int(start*16000):int(end*16000)]
                     overlap=lambda t:max(0,min(end,t['end'])-max(start,t['start']))
                     best=max(turns,key=overlap) if turns else None
                     item=dict(start=round(start,3),end=round(end,3),
                               speaker=best['speaker'] if best and overlap(best)>0 else 'unknown')
-                    if strict_speakers:
+                    if strict_speakers and separate_speakers:
                         from .strict_speakers import attribute_segment
                         item.update(attribute_segment(turns,start,end))
                     texts={}
@@ -202,7 +224,10 @@ class Engine:
                         t=time.perf_counter();texts[name]=decoders[name](waveform);times[name]+=time.perf_counter()-t
                         item[fields[name]]=texts[name]
                     item['text']=texts[offline_model]
+                    if checkpoint:checkpoint.save_segment(ordinal,item)
                     segments.append(item)
+            if len(segments)<len(saved_segments):
+                raise ValueError('转写断点超过录音范围，请重新转写')
             elapsed=time.perf_counter()-began
             duration=len(samples)/16000
             comparisons={}
@@ -212,15 +237,15 @@ class Engine:
                     transcript='\n'.join(f"[{s['speaker']}] {s['text']}" for s in rows),
                     metrics=dict(processing_seconds=times[name],model_load_seconds=load_times[name],rtf=times[name]/max(duration,.001)))
             return dict(segments=segments,speaker_turns=turns,vad_regions=regions,
-                        speaker_verification=dict(enabled=strict_speakers,model='CAM++',
+                        speaker_verification=dict(enabled=strict_speakers and separate_speakers,model='CAM++',
                             method='global pyannote clustering + independent-window verification; identities retained',
                             similarity_threshold=.68,margin_threshold=.12),
-                        comparisons=comparisons,offline_primary_model=offline_model,
+                        comparisons=comparisons,offline_primary_model=offline_model,sensevoice_language=language,
                         transcript='\n'.join(f"[{s['speaker']}] {s['text']}" for s in segments),
                         metrics=dict(audio_seconds=len(samples)/16000,processing_seconds=elapsed,
                                      rtf=elapsed/max(len(samples)/16000,0.001)),
                         engines=dict(streaming='Paraformer int8',offline=labels[offline_model],
-                                     vad='Silero',diarization='pyannote segmentation + CAM++ + clustering'))
+                                     vad='Silero',diarization='pyannote segmentation + CAM++ + clustering' if separate_speakers else 'disabled'))
 
     def summary(self, transcript, instructions='', job=None):
         from contextlib import nullcontext
