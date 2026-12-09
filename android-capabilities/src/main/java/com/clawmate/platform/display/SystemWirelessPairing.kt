@@ -44,7 +44,7 @@ internal object SystemWirelessPairing {
                 if (reading == null) delay(300)
             }
             reading
-        } ?: throw IOException("没有读到系统配对窗口。请重新打开「使用配对码配对设备」，或使用手动连接。")
+        } ?: throw IOException("没有读到系统配对窗口。请重新打开「使用配对码配对设备」并保持弹窗打开。")
     }
 
     private fun readDialog(root: AccessibilityNodeInfo, settingsPackage: String): Credentials? {

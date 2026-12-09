@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from './SettingsPageTransition';
 import { AppHeader } from '../../components/AppHeader';
 import { url } from '@kit.ArkTS';
 import { router } from '@kit.ArkUI';
@@ -10,6 +11,19 @@ import { showToastSafely } from '../../utils/PromptSafe';
 @Entry
 @Component
 struct DesktopCompanionPage {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
+  aboutToAppear(): void { this.slideFromSettings = settingsDetailUsesSlide(); }
+
   onBackPress(): boolean { router.back(); return true; }
   @StorageLink('desktopCompanionDownloadUrl') downloadUrl: string = '';
 

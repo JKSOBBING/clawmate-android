@@ -13,16 +13,16 @@ export async function ensureCollectionAccess(cancellation: WorkflowCancellation)
     if (state.helperAvailable) { return; }
     const message = state.wirelessPaired ?
       '请开启系统无线调试，再用已保存的配对连接本机后台屏。' :
-      '首次连接时，请打开系统无线调试的配对码窗口，在 ClawMate 填入配对端口和配对码。';
+      '首次连接请打开无线连接助手，按提示完成系统配置和自动配对。';
     const buttons: promptAction.Button[] = [
       { text: '取消任务', color: $r('app.color.ui_text_secondary') },
-      { text: state.wirelessPaired ? '连接无线助手' : '手动配对', color: $r('app.color.ui_accent_blue') }
+      { text: state.wirelessPaired ? '自动连接' : '自动配对', color: $r('app.color.ui_accent_blue') }
     ];
     const choice = await promptAction.showDialog({ title: '连接采集后台屏', message: message, buttons: buttons })
       .catch((): promptAction.ShowDialogSuccessResponse => { return { index: -1 }; });
     if (choice.index <= 0) { cancellation.cancel(); cancellation.throwIfCancelled(); }
     cancellation.throwIfCancelled();
-    const ticket = await bridge.callMethod('guiWirelessTaskSetupManual') as string;
+    const ticket = await bridge.callMethod('guiWirelessAutoSetup') as string;
     const deadline = Date.now() + 300000;
     while (true) {
       cancellation.throwIfCancelled();

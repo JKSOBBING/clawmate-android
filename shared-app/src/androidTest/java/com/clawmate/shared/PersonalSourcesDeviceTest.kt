@@ -101,7 +101,7 @@ class PersonalSourcesDeviceTest {
             "calendar" -> listOf("汇总", "日历分析", "读取手机系统日历")
             "mail" -> listOf("汇总", "邮箱分析", "邮箱账号")
             "domain" -> listOf("汇总", "全部领域", "差旅")
-            "hdc" -> listOf("我的", "手机控制", "无线连接助手")
+            "hdc" -> listOf("我的", "无线调试连接", "无线连接助手")
             "codex" -> listOf("Codex", "创建连接")
             "task" -> listOf("任务", "手机控制")
             "privacy" -> listOf("我的", "个人与隐私", "隐私政策")

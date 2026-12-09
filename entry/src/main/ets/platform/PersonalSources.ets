@@ -42,21 +42,24 @@ export class PersonalSources {
   static async operation(name: string, argument: string): Promise<string> {
     let generation = PersonalSources.epoch;
     const writing = name === 'calendarInsert';
+    const action = name === 'mailCampusLogin' ? '登录' : '读取';
     let id = await PersonalSources.call('sourcesStart', name, argument);
     let consumed = false;
     try {
       let deadline = Date.now() + 45000;
       while (Date.now() < deadline) {
-        if (!writing && generation !== PersonalSources.epoch) { throw new Error('读取已取消'); }
+        if (!writing && generation !== PersonalSources.epoch) { throw new Error(action + '已取消'); }
         let poll = JSON.parse(await PersonalSources.call('sourcesPoll', id)) as SourcePoll;
         if (poll.state === 'done') {
-          consumed = true; let result = JSON.parse(poll.value) as SourceResult;
+          consumed = true;
+          if (!writing && generation !== PersonalSources.epoch) { throw new Error(action + '已取消'); }
+          let result = JSON.parse(poll.value) as SourceResult;
           if (!result.ok) { throw new Error(result.error); } return result.value;
         }
-        if (poll.state !== 'running') { throw new Error(writing ? '写入结果未知，请在系统日历中核对' : '来源读取失败，请重试'); }
+        if (poll.state !== 'running') { throw new Error(writing ? '写入结果未知，请在系统日历中核对' : action + '失败，请重试'); }
         await new Promise<void>((resolve): void => { setTimeout(resolve, 120); });
       }
-      throw new Error(writing ? '系统日历未及时返回写入结果，请核对日程后再试' : '来源读取超时，请重试');
+      throw new Error(writing ? '系统日历未及时返回写入结果，请核对日程后再试' : action + '超时，请重试');
     } finally { if (!consumed && !writing) { await PersonalSources.call('sourcesCancelJob', id); } }
   }
   static async cancel(): Promise<void> { PersonalSources.epoch++; await PersonalSources.call('sourcesCancel'); }

@@ -3,12 +3,14 @@ import { AppTheme } from '../utils/AppTheme';
 import { PersonalSources, MailConfiguration } from '../platform/PersonalSources';
 import { PersonalSourceSync } from '../platform/PersonalSourceSync';
 import { CollectionSourceRow } from './CollectionFormControls';
+import { pushSettingsDetail } from '../pages/settings/SettingsPageTransition';
 
 @Component
 export struct PersonalSourceEntry {
   @Prop kind: string = 'calendar';
   /** 打开的分析页路由；日历与邮箱分别使用独立页面。 */
   @Prop target: string = 'pages/settings/CalendarSourcesPage';
+  @Prop slideFromSettings: boolean = false;
   @State ready: boolean = false;
   @State busy: boolean = false;
   @State status: string = '';
@@ -18,7 +20,11 @@ export struct PersonalSourceEntry {
   aboutToDisappear(): void { this.alive = false; this.sync.cancel(); }
   private open(): void {
     if (this.busy) { return; }
-    router.pushUrl({ url: this.target, params: { kind: this.kind } });
+    if (this.slideFromSettings) {
+      pushSettingsDetail(this.target, this.kind);
+    } else {
+      router.pushUrl({ url: this.target, params: { kind: this.kind } });
+    }
   }
   private async refresh(): Promise<void> {
     try {

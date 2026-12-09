@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from './SettingsPageTransition';
 import { InstalledModels } from '../../platform/InstalledModels';
 import Bridge from '@arkui-x.bridge';
 import { router, promptAction } from '@kit.ArkUI';
@@ -10,26 +11,32 @@ import { PersonalSources, SourceSnapshot, SourceItem, MailConfiguration } from '
 import { PersonalSourceSync } from '../../platform/PersonalSourceSync';
 import { CloudModelClient } from '../../utils/CloudModelClient';
 import { AppTheme } from '../../utils/AppTheme';
+import { showToastSafely } from '../../utils/PromptSafe';
 
-interface MailAuthStatus { state: string; message: string; code: string; uri: string; }
-interface MailAuthStartResult { ok: boolean; error: string; }
 interface SourceAnalysisResult { ok: boolean; error?: string; }
 
 @Entry
 @Component
 struct MailSourcesPage {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
   @State host: string = MAIL_PROVIDERS[0].host;
   @State port: string = '993';
   @State username: string = '';
   @State secret: string = '';
   @State providerIndex: number = 0;
-  @State clientId: string = '';
+  @State savedMode: string = 'password';
   @State tenant: string = 'common';
-  @State jaccountRedirect: string = 'clawmate://jaccount';
-  @State jaccountSecret: string = '';
-  @State authPending: boolean = false;
-  @State authCode: string = '';
-  @State authUri: string = '';
+  @State loggingIn: boolean = false;
   @State status: string = '';
   @State mailEnabled: boolean = false;
   @State aiAllowed: boolean = false;
@@ -43,13 +50,15 @@ struct MailSourcesPage {
   @State analysis: string = '';
   private scroller: Scroller = new Scroller();
   private active: boolean = false;
-  private authEpoch: number = 0;
   private client: CloudModelClient = new CloudModelClient();
   private sync: PersonalSourceSync = new PersonalSourceSync();
 
-  aboutToAppear(): void { this.active = true; this.reload(); }
+  aboutToAppear(): void {
+    this.slideFromSettings = settingsDetailUsesSlide();
+    this.active = true; this.reload();
+  }
   aboutToDisappear(): void { this.active = false; this.cancel(); }
-  onPageHide(): void { this.active = false; if (!this.authPending) { this.cancel(); } }
+  onPageHide(): void { this.active = false; this.cancel(); }
   onPageShow(): void { this.active = true; }
 
   private async reload(): Promise<void> {
@@ -57,10 +66,12 @@ struct MailSourcesPage {
     try {
       let config = JSON.parse(await PersonalSources.call('sourcesSettings')) as MailConfiguration;
       let index = MAIL_PROVIDERS.findIndex((p: MailProvider): boolean =>
-        p.host === config.host.toLowerCase() && p.mode === config.mode);
-      this.providerIndex = index < 0 ? MAIL_PROVIDERS.length - 1 : index;
+        p.host === config.host.toLowerCase() &&
+        (p.mode === config.mode || (p.mode === 'sjtu_imap' && config.mode === 'jaccount')));
+      this.savedMode = config.mode;
+      this.providerIndex = index < 0 && config.mode === 'password' ? MAIL_PROVIDERS.length - 1 : index;
       this.host = config.host; this.port = String(config.port); this.username = config.username;
-      this.clientId = config.client; this.tenant = config.tenant;
+      this.tenant = config.tenant;
       let options = await PersonalSources.options();
       this.mailEnabled = config.mailEnabled; this.aiAllowed = options.mailAiAllowed === true;
       this.interested = options.mailInterested || ''; this.ignored = options.mailIgnored || '';
@@ -73,64 +84,31 @@ struct MailSourcesPage {
 
   private chooseProvider(index: number): void {
     this.providerIndex = index; this.host = MAIL_PROVIDERS[index].host; this.port = '993';
-    this.clientId = ''; this.tenant = 'common'; this.secret = ''; this.jaccountSecret = '';
+    this.tenant = 'common'; this.secret = '';
     this.status = ''; this.analysis = '';
   }
-  private mode(): string { return MAIL_PROVIDERS[this.providerIndex].mode; }
+  private mode(): string { return MAIL_PROVIDERS[this.providerIndex]?.mode ?? this.savedMode; }
   private accountKey(): string {
     return JSON.stringify([this.host.trim().toLowerCase(), Number(this.port).toString(), this.username.trim(),
       this.mode() === 'microsoft' ? this.tenant.trim().toLowerCase() : '']);
   }
   private cancel(): void {
     this.sync.cancel(); this.client.cancelActiveRequests();
-    if (this.reading && !PersonalSources.busy) { PersonalSources.cancel(); }
-    if (this.authPending) {
-      this.authEpoch++; this.authPending = false; this.busy = false; PersonalSources.busy = false;
-      this.authCode = ''; this.authUri = ''; this.jaccountSecret = '';
-      PersonalSources.call('sourcesAuthCancel'); this.status = '授权已取消';
-    }
+    if (this.loggingIn || (this.reading && !PersonalSources.busy)) { PersonalSources.cancel(); }
   }
-  private async authorize(): Promise<void> {
-    if (this.busy || PersonalSources.busy) { return; }
-    this.busy = true; PersonalSources.busy = true; this.authPending = true;
-    let generation = ++this.authEpoch;
-    this.authCode = ''; this.authUri = ''; this.analysis = ''; this.status = '正在准备邮箱授权…';
+  private async loginCampus(account: string): Promise<void> {
+    if (!account || !this.secret) { throw new Error('请填写 jAccount 账号和密码'); }
+    this.loggingIn = true; PersonalSources.busy = true;
+    this.status = '正在登录上海交大邮箱…';
     try {
-      let bridge = Bridge.createBridge('ClawMatePlatform');
-      let raw: string;
-      if (this.mode() === 'jaccount') {
-        raw = await bridge.callMethod('sourcesJAccountStart', this.username.trim(), this.clientId.trim(),
-          this.jaccountRedirect.trim(), this.jaccountSecret) as string;
-      } else {
-        raw = await bridge.callMethod('sourcesAuthStart', this.mode(), this.username.trim(),
-          this.clientId.trim(), this.tenant.trim() || 'common') as string;
-      }
-      let started = JSON.parse(raw) as MailAuthStartResult;
-      if (!started.ok) { throw new Error(started.error); }
-      if (generation !== this.authEpoch) { return; }
-      if (this.mode() === 'jaccount') { await PersonalSources.call('sourcesAuthOpen'); }
-      let deadline = Date.now() + 1800000;
-      while (generation === this.authEpoch && Date.now() < deadline) {
-        let result = JSON.parse(await PersonalSources.call('sourcesAuthStatus')) as MailAuthStatus;
-        if (generation !== this.authEpoch) { return; }
-        this.status = result.message; this.authCode = result.code; this.authUri = result.uri;
-        if (result.state === 'done') {
-          let stored = JSON.parse(await PersonalSources.call('sourcesSettings')) as MailConfiguration;
-          this.username = stored.username; this.mail = await PersonalSources.snapshot('mail');
-          this.snapshotAccount = this.accountKey();
-          await this.savePreferences();
-          return;
-        }
-        if (result.state !== 'pending') { throw new Error(result.message); }
-        await new Promise<void>((resolve): void => { setTimeout(resolve, 1000); });
-      }
-      if (generation === this.authEpoch) { await PersonalSources.call('sourcesAuthCancel'); throw new Error('授权超时，请重试'); }
-    } catch (e) { if (generation === this.authEpoch) { this.status = '授权未完成：' + (e as Error).message; } }
-    finally {
-      if (generation === this.authEpoch) {
-        this.authPending = false; this.busy = false; PersonalSources.busy = false;
-        this.authCode = ''; this.authUri = ''; this.jaccountSecret = '';
-      }
+      this.username = await PersonalSources.operation('mailCampusLogin', JSON.stringify({
+        username: account, password: this.secret
+      }));
+      this.secret = ''; this.analysis = '';
+      this.mail = await PersonalSources.snapshot('mail');
+      this.snapshotAccount = this.accountKey();
+    } finally {
+      this.loggingIn = false; PersonalSources.busy = false;
     }
   }
 
@@ -148,22 +126,27 @@ struct MailSourcesPage {
       buttons: [{ text: '取消', color: $r('app.color.ui_accent_blue') }, { text: '允许', color: $r('app.color.ui_accent_blue') }] });
     this.aiAllowed = answer.index === 1;
   }
-  private async save(andRead: boolean): Promise<void> {
+  private async save(andRead: boolean, loginOnly: boolean = false): Promise<void> {
     if (this.busy || PersonalSources.busy) { return; }
     this.busy = true;
     try {
-      let stored = JSON.parse(await PersonalSources.call('sourcesSettings')) as MailConfiguration;
-      let account = this.username.trim();
-      let changed = stored.mode !== this.mode() || stored.host.toLowerCase() !== this.host.trim().toLowerCase() ||
-        stored.port !== Number(this.port) || stored.username !== account;
-      if (this.mode() === 'microsoft') {
-        changed = changed || stored.tenant !== (this.tenant.trim() || 'common') || stored.client !== this.clientId.trim();
+      const account = this.username.trim();
+      if (loginOnly) {
+        await this.loginCampus(account);
+        this.status = '已登录上海交大邮箱';
+        if (this.active) { showToastSafely(this.status); }
+        return;
       }
-      if (this.mode() === 'sjtu_imap' && (changed || this.secret.length > 0)) {
-        await Bridge.createBridge('ClawMatePlatform').callMethod('sourcesCampusCredentials', account, this.secret);
-        this.secret = ''; this.mail = await PersonalSources.snapshot('mail'); this.analysis = '';
-        this.snapshotAccount = this.accountKey();
-      } else if (this.mode() === 'password' && (changed || this.secret.length > 0)) {
+      const stored = JSON.parse(await PersonalSources.call('sourcesSettings')) as MailConfiguration;
+      const mode = this.mode();
+      const accountChanged = stored.host.toLowerCase() !== this.host.trim().toLowerCase() ||
+        stored.port !== Number(this.port) || stored.username !== account;
+      const keepSavedCampus = mode === 'sjtu_imap' && stored.mode === 'jaccount' && !andRead;
+      const changed = accountChanged || (stored.mode !== mode && !keepSavedCampus);
+      if (mode === 'sjtu_imap' && (changed || this.secret.length > 0)) {
+        if (!this.active) { return; }
+        await this.loginCampus(account);
+      } else if (mode === 'password' && (changed || this.secret.length > 0)) {
         if (this.host.trim().toLowerCase() === 'mail.sjtu.edu.cn') { throw new Error('请选择上海交大邮箱并使用 jAccount 登录'); }
         await Bridge.createBridge('ClawMatePlatform').callMethod('sourcesCredentials', this.host.trim().toLowerCase(),
           this.port.trim(), account, this.secret);
@@ -181,7 +164,10 @@ struct MailSourcesPage {
       this.snapshotAccount = this.accountKey();
       this.status = '近三天已读取 ' + this.mail.items.length + ' 封' + (this.mail.partial ? ' · 部分读取' : '');
       if (this.aiAllowed && this.mail.items.length > 0 && this.active) { await this.analyze(); }
-    } catch (e) { this.status = (e as Error).message || '操作失败，请检查邮箱配置'; }
+    } catch (e) {
+      this.status = (e as Error).message || '操作失败，请检查邮箱配置';
+      if (loginOnly && this.active) { showToastSafely(this.status, 2500); }
+    }
     finally { this.reading = false; this.busy = false; }
   }
   private async analyze(): Promise<void> {
@@ -218,7 +204,7 @@ struct MailSourcesPage {
     this.busy = true;
     try {
       await PersonalSources.call('sourcesForgetMail');
-      this.secret = ''; this.jaccountSecret = ''; this.analysis = ''; this.status = '邮箱已移除';
+      this.secret = ''; this.analysis = ''; this.status = '邮箱已移除';
       await this.reload();
     } catch (e) { this.status = '移除失败，请重试'; }
     finally { this.busy = false; }
@@ -234,20 +220,23 @@ struct MailSourcesPage {
       Text('邮箱类型').fontSize(16).fontColor(AppTheme.text('#172033')).maxLines(1).flexShrink(0)
       Row() {
         Select(MAIL_PROVIDERS.map((p: MailProvider): SelectOption => { return { value: p.name }; }))
-          .selected(this.providerIndex).value(MAIL_PROVIDERS[this.providerIndex].shortName || MAIL_PROVIDERS[this.providerIndex].name)
+          .selected(this.providerIndex).value(MAIL_PROVIDERS[this.providerIndex]?.name ?? '已绑定邮箱')
           .font({ size: 15 }).fontColor(AppTheme.text('#60697C')).optionFont({ size: 15 })
           .optionFontColor(AppTheme.text('#172033')).backgroundColor(Color.Transparent).constraintSize({ maxWidth: '100%' })
           .enabled(!this.busy).onSelect((index: number): void => { this.chooseProvider(index); })
       }.layoutWeight(1).justifyContent(FlexAlign.End)
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 12 })
     CollectionFormDivider()
-    CollectionFormInput({ label: this.mode() === 'jaccount' ? 'jAccount 账号' : '邮箱账号', value: this.username,
-      placeholder: this.mode() === 'jaccount' ? 'abc 或 abc@sjtu.edu.cn' : 'name@example.com', limit: 254,
-      onChangeValue: (value: string): void => { this.username = value; } }).enabled(!this.busy)
+    CollectionFormInput({ label: this.mode() === 'sjtu_imap' ? 'jAccount 账号' : '邮箱账号', value: this.username,
+      placeholder: this.mode() === 'sjtu_imap' ? 'abc 或 abc@sjtu.edu.cn' : 'name@example.com', limit: 254,
+      onChangeValue: (value: string): void => { this.username = value; } }).enabled(!this.busy && this.providerIndex >= 0)
     if (this.mode() === 'sjtu_imap') {
       CollectionFormDivider()
-      CollectionFormInput({ label: 'jAccount 密码', value: this.secret, placeholder: '首次必填，留空保留已存密码', secret: true,
+      CollectionFormInput({ label: 'jAccount 密码', value: this.secret, placeholder: '请输入 jAccount 密码', secret: true,
         onChangeValue: (value: string): void => { this.secret = value; } }).enabled(!this.busy)
+      CollectionFormDivider()
+      CollectionFormAction({ label: this.loggingIn ? '正在登录…' : '登录',
+        onAction: (): void => { this.save(false, true); } }).enabled(!this.busy)
     } else if (this.mode() === 'password') {
       CollectionFormDivider()
       CollectionFormInput({ label: 'IMAP 加密收信服务器', value: this.host, placeholder: 'imap.example.com', limit: 253,
@@ -258,39 +247,6 @@ struct MailSourcesPage {
       CollectionFormDivider()
       CollectionFormInput({ label: '客户端授权码', value: this.secret, placeholder: '首次必填，留空保留已存授权码', secret: true,
         onChangeValue: (value: string): void => { this.secret = value; } }).enabled(!this.busy)
-    } else {
-      if (this.mode() === 'microsoft' || this.mode() === 'jaccount') {
-        CollectionFormDivider()
-        CollectionFormInput({ label: this.mode() === 'jaccount' ? 'jAccount 客户端 ID' : 'Microsoft 客户端 ID',
-          value: this.clientId, placeholder: '应用注册时分配的客户端 ID',
-          onChangeValue: (value: string): void => { this.clientId = value; } }).enabled(!this.busy)
-      }
-      if (this.mode() === 'microsoft') {
-        CollectionFormDivider()
-        CollectionFormInput({ label: 'Microsoft 租户', value: this.tenant, placeholder: 'common 或租户 ID',
-          onChangeValue: (value: string): void => { this.tenant = value; } }).enabled(!this.busy)
-      }
-      if (this.mode() === 'jaccount') {
-        CollectionFormDivider()
-        CollectionFormInput({ label: 'jAccount 回调网址', value: this.jaccountRedirect, placeholder: '已登记的回调网址',
-          onChangeValue: (value: string): void => { this.jaccountRedirect = value; } }).enabled(!this.busy)
-        CollectionFormDivider()
-        CollectionFormInput({ label: 'jAccount 客户端密钥', value: this.jaccountSecret, secret: true,
-          placeholder: '仅用于本次授权', onChangeValue: (value: string): void => { this.jaccountSecret = value; } }).enabled(!this.busy)
-      }
-      CollectionFormDivider()
-      CollectionFormAction({ label: this.mode() === 'jaccount' ? '使用 jAccount 登录' : '授权邮箱 / 重新授权',
-        onAction: (): void => { this.authorize(); } }).enabled(!this.busy)
-      if (this.authPending && this.authUri) {
-        CollectionFormDivider()
-        if (this.authCode) {
-          Text('本次设备码：' + this.authCode).fontSize(15).fontColor(AppTheme.text('#172033')).padding(16)
-            .copyOption(CopyOptions.LocalDevice)
-        }
-        CollectionFormAction({ label: '打开授权网页', onAction: (): void => {
-          PersonalSources.call('sourcesAuthOpen').catch((): void => { this.status = '无法打开授权网页'; });
-        } })
-      }
     }
   }
 
@@ -320,7 +276,7 @@ struct MailSourcesPage {
       onAction: (): void => { this.save(true); } }).enabled(!this.busy)
     CollectionFormDivider()
     CollectionFormAction({ label: '仅保存设置', onAction: (): void => { this.save(false); } }).enabled(!this.busy)
-    if (this.authPending || this.reading) {
+    if (this.loggingIn || this.reading) {
       CollectionFormDivider()
       CollectionFormAction({ label: '取消当前操作', onAction: (): void => { this.cancel(); } })
     }
@@ -358,7 +314,7 @@ struct MailSourcesPage {
       Column() {
         CollectionFormGroup({ footer: '下方保存后生效。开启后可从首页查看邮件，也可在汇总页手动同步近三天的收件箱。',
           contentBuilder: (): void => { this.AccessFields(); } })
-        CollectionFormGroup({ title: '邮箱账号', footer: MAIL_PROVIDERS[this.providerIndex].hint,
+        CollectionFormGroup({ title: '邮箱账号', footer: MAIL_PROVIDERS[this.providerIndex]?.hint ?? '更换账号时请选择邮箱类型。',
           contentBuilder: (): void => { this.AccountFields(); } })
         CollectionFormGroup({ title: '智能筛选', footer: '在此页保存并读取时，AI 可按你的关注偏好筛选。每次发送前确认，最多分析 10 封邮件。',
           contentBuilder: (): void => { this.AiFields(); } })

@@ -230,6 +230,32 @@ class PersonalSourceEngine(private val context: Context) : AutoCloseable {
         val user = requireNotNull(JAccountOAuth.normalizeAccount(account)) { "请填写有效的交大邮箱账号" }
         savePasswordAccount(JAccountOAuth.MAIL_HOST, 993, user, password, "sjtu_imap")
     }
+    private fun loginCampusMail(account: String, password: String, generation: Int): String {
+        val user = requireNotNull(JAccountOAuth.normalizeAccount(account)) { "请填写有效的 jAccount 账号" }
+        require(password.isNotEmpty()) { "请填写 jAccount 密码" }
+        ImapTransport().use { connection ->
+            synchronized(this) {
+                check(generation == epoch && !Thread.currentThread().isInterrupted) { "登录已取消" }
+                transport?.close()
+                transport = connection
+            }
+            try {
+                connection.open(JAccountOAuth.MAIL_HOST, 993)
+                connection.login(user.substringBefore('@'), password)
+                synchronized(this) {
+                    check(generation == epoch && !Thread.currentThread().isInterrupted) { "登录已取消" }
+                    // A newly bound account should not implicitly turn on mail reminders.
+                    if (!optionsPrefs.contains("mailEnabled") && !mailEnabled()) {
+                        check(optionsPrefs.edit().putBoolean("mailEnabled", false).commit())
+                    }
+                    saveCampusCredentials(user, password)
+                }
+            } finally {
+                synchronized(this) { if (transport === connection) transport = null }
+            }
+        }
+        return user
+    }
     private fun savePasswordAccount(host: String, port: Int, user: String, secret: String, mode: String) {
         require(host.matches(Regex("[A-Za-z0-9][A-Za-z0-9.-]{0,251}[A-Za-z0-9]")) && port in 1..65535 && user.length in 1..254)
         val account = "$host:$port:$user"
@@ -283,6 +309,10 @@ class PersonalSourceEngine(private val context: Context) : AutoCloseable {
             "holiday" -> JSONObject().put("name", ChinaHolidays.SOURCE_NAME)
                 .put("sections", JSONArray().put("2025年放假安排（国办发明电〔2024〕7号）").put("2026年放假安排（国办发明电〔2025〕6号）"))
                 .put("note", "只收录官方通知中的放假日与调休上班日；未覆盖年份只显示常规周末。").toString()
+            "mailCampusLogin" -> {
+                val credentials = JSONObject(argument)
+                return loginCampusMail(credentials.getString("username"), credentials.getString("password"), generation)
+            }
             "mailOpen" -> {
                 check(mailEnabled()) { "请先开启邮件提醒并保存设置" }
                 if (prefs.getString("mode", "") == "jaccount") oauthToken("jaccount", prefs.getString("user", "")!!)
@@ -292,14 +322,15 @@ class PersonalSourceEngine(private val context: Context) : AutoCloseable {
             "mailCommand" -> {
                 val t = transport ?: error("邮箱未连接")
                 val mode = prefs.getString("mode", "password")!!; val user = prefs.getString("user", "")!!
-                if (argument == "@LOGIN" && mode in listOf("google", "microsoft")) JSONArray(t.authenticate(user, oauthToken(mode, user))).toString()
-                else if (argument == "@LOGIN" && mode == "jaccount") {
-                    val token = oauthToken(mode, user)
-                    JSONArray(t.authenticateBearer(user, token, prefs.getString("host", "")!!, prefs.getInt("port", 993))).toString()
-                } else {
-                    val command = if (argument == "@LOGIN") "LOGIN " + ImapTransport.quoted(user) + " " + ImapTransport.quoted(decrypt()) else argument
-                    JSONArray(t.command(command)).toString()
+                val response = when {
+                    argument != "@LOGIN" -> t.command(argument)
+                    mode == "google" || mode == "microsoft" -> t.authenticate(user, oauthToken(mode, user))
+                    mode == "jaccount" -> t.authenticateBearer(user, oauthToken(mode, user),
+                        prefs.getString("host", "")!!, prefs.getInt("port", 993))
+                    mode == "sjtu_imap" -> t.login(user.substringBefore('@'), decrypt())
+                    else -> t.login(user, decrypt())
                 }
+                JSONArray(response).toString()
             }
             else -> error("未知来源操作")
         }

@@ -4,7 +4,8 @@ import { SettingsStore } from '../../platform/SettingsStore';
 import { AppTheme } from '../../utils/AppTheme';
 import { FrostedPage } from '../../components/FrostedPage';
 import { FloatingNotesSwitch } from '../../components/FloatingNotesSwitch';
-import { promptAction, router } from '@kit.ArkUI';
+import Bridge from '@arkui-x.bridge';
+import { promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { APP_HEADER_CONTENT_GAP, AppHeader } from '../../components/AppHeader';
 import { DEFAULT_ENDPOINT_CONFIG } from '../../config/DefaultEndpointConfig';
@@ -16,6 +17,7 @@ import {
 import { AndroidLocalModelSettings } from './AndroidLocalModelSettings';
 import { DownloadedModel } from '../../platform/LocalModelAccess';
 import { ModelSettingsField } from './ModelSettingsField';
+import { pushSettingsDetail, SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION } from './SettingsPageTransition';
 import {
   CHAT_CONTEXT_COMPRESSION_THRESHOLD_PERCENT_DEFAULT,
   CHAT_CONTEXT_RECENT_ROUNDS_DEFAULT,
@@ -123,6 +125,15 @@ registerGallerySettingsDefaults();
 
 const LEGACY_MIMO_TTS_BASE_URL = 'https://api.xiaomimimo.com';
 
+class SettingsDetailPane {
+  scroller: Scroller = new Scroller();
+  section: number;
+
+  constructor(section: number) {
+    this.section = section;
+  }
+}
+
 @Component
 export struct SettingsCenterPage {
   private pageScroller: Scroller = new Scroller();
@@ -133,6 +144,7 @@ export struct SettingsCenterPage {
   @Link threadNumInput: string;
   @Link @Watch('onSelectedSectionChanged') selectedSectionId: number;
   @Link @Watch('onScrollTargetChanged') scrollTarget: number;
+  @State private detailPanes: SettingsDetailPane[] = [];
   private detailScrollRevision: number = 0;
   onBackRequest: () => boolean = (): boolean => false;
   @Link output: string;
@@ -205,7 +217,6 @@ export struct SettingsCenterPage {
   @StorageLink('wechatAutoSummaryWait') wechatAutoSummaryWait: string = DEFAULT_WECHAT_AUTO_SUMMARY_WAIT;
   @State private wechatAutoSummaryAdvancedOpen: boolean = false;
   @State private activeSensitiveInputId: string = '';
-  private detailScroller: Scroller = new Scroller();
   @State private voiceTtsStylePromptEditorRevision: number = 0;
   onDownloadModelScopeModel: (repo: string) => Promise<void> = async () => {};
   @Prop importingGguf: boolean = false;
@@ -240,6 +251,7 @@ export struct SettingsCenterPage {
   onDeleteChunkVisionOmFiles: () => void = () => {};
 
   aboutToAppear(): void {
+    this.updateDetailPanes();
     this.scheduleDetailScroll();
     try { DebugSettings.initialize(getContext(this) as common.Context); } catch (e) {
       showToastSafely('读取 Debug 设置失败：' + (e as Error).message, 2500);
@@ -336,11 +348,12 @@ export struct SettingsCenterPage {
   }
 
   private resetDetailScroll(): void {
-    if (!isSettingsSectionSelected(this.selectedSectionId)) { return; }
+    const pane = this.detailPanes.find((item: SettingsDetailPane): boolean => item.section === this.selectedSectionId);
+    if (!pane) { return; }
     try {
       let localDownload = this.selectedSectionId === SettingsSectionId.ModelAgents &&
         this.scrollTarget === SettingsScrollTarget.LocalModelDownload;
-      this.detailScroller.scrollEdge(localDownload ? Edge.Bottom : Edge.Top);
+      pane.scroller.scrollEdge(localDownload ? Edge.Bottom : Edge.Top);
       if (localDownload) { this.scrollTarget = SettingsScrollTarget.None; }
     } catch (e) {}
   }
@@ -368,8 +381,16 @@ export struct SettingsCenterPage {
     this.selectedSectionId = normalizeSettingsSectionId(id);
   }
 
+  private updateDetailPanes(): void {
+    const section = this.selectedSectionId;
+    const sections = [settingsParentSection(section), section].filter(isSettingsSectionSelected);
+    this.detailPanes = sections.map((id: number): SettingsDetailPane =>
+      this.detailPanes.find((pane: SettingsDetailPane): boolean => pane.section === id) ?? new SettingsDetailPane(id));
+  }
+
   private onSelectedSectionChanged(): void {
     this.closeSensitiveInputs();
+    this.updateDetailPanes();
     if (this.selectedSectionId !== SettingsSectionId.ModelAgents) { this.scrollTarget = SettingsScrollTarget.None; }
     this.scheduleDetailScroll();
   }
@@ -396,13 +417,9 @@ export struct SettingsCenterPage {
     return $r('app.media.settings_storage');
   }
 
-  private activeSectionTitle(): string {
-    return settingsSectionTitle(this.selectedSectionId as SettingsSectionId);
-  }
-
-  private isCollectionSection(): boolean {
-    return this.selectedSectionId === SettingsSectionId.DataCollection ||
-      settingsParentSection(this.selectedSectionId) === SettingsSectionId.DataCollection;
+  private isCollectionSection(section: number): boolean {
+    return section === SettingsSectionId.DataCollection ||
+      settingsParentSection(section) === SettingsSectionId.DataCollection;
   }
 
   private confirmDanger(config: SettingsConfirmConfig, action: () => void): void {
@@ -727,12 +744,26 @@ export struct SettingsCenterPage {
 
   @Builder DesktopCompanionEntry() {
     SettingsNavigationRow({ title: '桌面端 App', icon: $r('app.media.settings_desktop'),
-      onOpen: (): void => { router.pushUrl({ url: 'pages/settings/DesktopCompanionPage' }); } })
+      onOpen: (): void => { pushSettingsDetail('pages/settings/DesktopCompanionPage'); } })
   }
 
-  @Builder SelfHdcTestEntry() {
-    SettingsNavigationRow({ title: '手机控制', icon: $r('app.media.settings_phone'),
-      onOpen: (): void => { router.pushUrl({ url: 'pages/settings/SelfHdcTestPage' }); } })
+  private openingWirelessAssistant: boolean = false;
+
+  private async openWirelessAssistant(): Promise<void> {
+    if (this.openingWirelessAssistant) { return; }
+    this.openingWirelessAssistant = true;
+    try {
+      await Bridge.createBridge('ClawMatePlatform').callMethod('guiWirelessPairing');
+    } catch (error) {
+      showToastSafely((error as Error).message || '无法打开无线连接助手，请重试。');
+    } finally {
+      this.openingWirelessAssistant = false;
+    }
+  }
+
+  @Builder WirelessAssistantEntry() {
+    SettingsNavigationRow({ title: '无线调试连接', icon: $r('app.media.settings_phone'),
+      onOpen: (): void => { this.openWirelessAssistant(); } })
   }
 
   private setDebugEnabled(enabled: boolean): void {
@@ -767,7 +798,7 @@ export struct SettingsCenterPage {
           }, (item: SettingsSectionItem): string => String(item.id))
       }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)
       Column() {
-        this.SelfHdcTestEntry()
+        this.WirelessAssistantEntry()
         SettingsListDivider()
         this.DesktopCompanionEntry()
       }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)
@@ -784,26 +815,26 @@ export struct SettingsCenterPage {
     .padding({ top: APP_HEADER_CONTENT_GAP, bottom: 110 })
   }
 
-  @Builder SettingsDetailHeader() {
-    AppHeader({ title: this.activeSectionTitle(), showBackButton: true,
+  @Builder SettingsDetailHeader(section: number) {
+    AppHeader({ title: settingsSectionTitle(section as SettingsSectionId), showBackButton: true,
       onBackClick: (): void => { this.closeSection(); } })
   }
 
-  @Builder SelectedSectionContent() {
+  @Builder SelectedSectionContent(section: number) {
     Column() {
-      if (this.selectedSectionId === SettingsSectionId.CloudModelAdvanced) {
+      if (section === SettingsSectionId.CloudModelAdvanced) {
         this.CloudModelAdvancedSection()
-      } else if (this.selectedSectionId === SettingsSectionId.PersonalPrivacy) {
+      } else if (section === SettingsSectionId.PersonalPrivacy) {
         this.PrivacySection()
-      } else if (this.selectedSectionId === SettingsSectionId.DataCollection) {
+      } else if (section === SettingsSectionId.DataCollection) {
         this.DataCollectionSection()
-      } else if (settingsParentSection(this.selectedSectionId) === SettingsSectionId.DataCollection) {
-        this.CollectionSourceSection()
-      } else if (this.selectedSectionId === SettingsSectionId.ModelAgents) {
+      } else if (settingsParentSection(section) === SettingsSectionId.DataCollection) {
+        this.CollectionSourceSection(section)
+      } else if (section === SettingsSectionId.ModelAgents) {
         this.ModelAgentsSection()
-      } else if (this.selectedSectionId === SettingsSectionId.TaskAutomation) {
+      } else if (section === SettingsSectionId.TaskAutomation) {
         this.TaskAutomationSection()
-      } else if (this.selectedSectionId === SettingsSectionId.StorageAbout) {
+      } else if (section === SettingsSectionId.StorageAbout) {
         this.StorageAboutSection()
       }
     }
@@ -868,23 +899,23 @@ export struct SettingsCenterPage {
   }
 
   @Builder CollectionSourceEntries() {
-    PersonalSourceEntry({ kind: 'calendar', target: 'pages/settings/CalendarSourcesPage' })
+    PersonalSourceEntry({ kind: 'calendar', target: 'pages/settings/CalendarSourcesPage', slideFromSettings: true })
     CollectionFormDivider()
-    PersonalSourceEntry({ kind: 'mail', target: 'pages/settings/MailSourcesPage' })
+    PersonalSourceEntry({ kind: 'mail', target: 'pages/settings/MailSourcesPage', slideFromSettings: true })
     CollectionFormDivider()
     CollectionSourceRow({ title: '微信采集', detail: '默认范围与高级参数', icon: $r('app.media.source_wechat'),
       tint: '#34C759', onOpen: (): void => { this.openSection(SettingsSectionId.WechatCollection); } })
     CollectionFormDivider()
     CollectionSourceRow({ title: '图库分析', detail: '读取照片、截图并理解内容', icon: $r('app.media.source_gallery'),
-      tint: '#AF52DE', onOpen: (): void => { router.pushUrl({ url: 'pages/gallery/GalleryPage' }); } })
+      tint: '#AF52DE', onOpen: (): void => { pushSettingsDetail('pages/gallery/GalleryPage'); } })
   }
 
   @Builder CollectionAuxiliaryEntries() {
     CollectionSourceRow({ title: '界面采集与规划', icon: $r('app.media.settings_automation'),
-      onOpen: (): void => { router.pushUrl({ url: 'pages/task/GuiPlanPage' }); } })
+      onOpen: (): void => { pushSettingsDetail('pages/task/GuiPlanPage'); } })
     CollectionFormDivider()
     CollectionSourceRow({ title: '聊天长期记忆与本机索引', icon: $r('app.media.settings_storage'),
-      onOpen: (): void => { router.pushUrl({ url: 'pages/settings/MemorySyncPage' }); } })
+      onOpen: (): void => { pushSettingsDetail('pages/settings/MemorySyncPage'); } })
     CollectionFormDivider()
     CollectionSourceRow({ title: '文字识别', detail: 'OCR 预筛与并发', icon: $r('app.media.source_gallery'),
       tint: '#8E8E93', onOpen: (): void => { this.openSection(SettingsSectionId.OcrCollection); } })
@@ -900,15 +931,15 @@ export struct SettingsCenterPage {
     }.width('92%').constraintSize({ maxWidth: 720 }).margin({ top: 12, bottom: 110 })
   }
 
-  @Builder CollectionSourceSection() {
+  @Builder CollectionSourceSection(section: number) {
     Column() {
-      if (this.selectedSectionId === SettingsSectionId.WechatCollection) {
+      if (section === SettingsSectionId.WechatCollection) {
         CollectionFormGroup({ title: '默认采集', footer: '设置自动保存。汇总页可以为本次采集调整联系人与时间范围。',
           contentBuilder: (): void => { this.WechatAutoSummarySettings(); } })
-      } else if (this.selectedSectionId === SettingsSectionId.OcrCollection) {
+      } else if (section === SettingsSectionId.OcrCollection) {
         CollectionFormGroup({ title: '文字识别', footer: '设置自动保存，用于图库分析的本地文字识别。',
           contentBuilder: (): void => { this.OcrSettingsGroup(); } })
-      } else if (this.selectedSectionId === SettingsSectionId.MapCollection) {
+      } else if (section === SettingsSectionId.MapCollection) {
         CollectionFormGroup({ title: '图片位置', footer: '设置自动保存，位置解析需要有效的地图服务 Key。',
           contentBuilder: (): void => { this.MapSettingsGroup(); } })
       }
@@ -1382,7 +1413,7 @@ export struct SettingsCenterPage {
       this.SectionTitle(SettingsSectionId.TaskAutomation)
       Column() {
         SettingsNavigationRow({ title: '最近运行', icon: $r('app.media.settings_automation'),
-          onOpen: (): void => { router.pushUrl({ url: 'pages/LogView' }); } })
+          onOpen: (): void => { pushSettingsDetail('pages/LogView'); } })
       }.width('100%').backgroundColor($r('app.color.ui_surface')).borderRadius(22).clip(true)
       SettingsGroupCard({
         title: this.debugEnabled ? 'Workflow 与日志' : 'Workflow 文件',
@@ -1409,13 +1440,13 @@ export struct SettingsCenterPage {
     SettingsActionButton({
       label: 'Workflow 文件',
       kind: SettingsActionKind.Success,
-      onActionClick: () => { router.pushUrl({ url: 'pages/task/WorkflowFileViewer' }); }
+      onActionClick: () => { pushSettingsDetail('pages/task/WorkflowFileViewer'); }
     })
     if (this.debugEnabled) {
       SettingsActionButton({
         label: 'Runtime Logs',
         kind: SettingsActionKind.Success,
-        onActionClick: () => { router.pushUrl({ url: 'pages/LogView' }); }
+        onActionClick: () => { pushSettingsDetail('pages/LogView'); }
       })
     }
   }
@@ -1483,7 +1514,7 @@ export struct SettingsCenterPage {
       SettingsActionButton({
         label: 'Runtime Logs',
         kind: SettingsActionKind.Success,
-        onActionClick: () => { router.pushUrl({ url: 'pages/LogView' }); }
+        onActionClick: () => { pushSettingsDetail('pages/LogView'); }
       })
     }
   }
@@ -1527,12 +1558,12 @@ export struct SettingsCenterPage {
     SettingsActionButton({
       label: 'Op Precision Test',
       kind: SettingsActionKind.Warning,
-      onActionClick: () => { router.pushUrl({ url: 'pages/OpTest' }); }
+      onActionClick: () => { pushSettingsDetail('pages/OpTest'); }
     })
     SettingsActionButton({
       label: 'LLM Op Profile',
       kind: SettingsActionKind.Secondary,
-      onActionClick: () => { router.pushUrl({ url: 'pages/ProfileTest' }); }
+      onActionClick: () => { pushSettingsDetail('pages/ProfileTest'); }
     })
   }
 
@@ -1558,10 +1589,10 @@ export struct SettingsCenterPage {
     .clip(false)
   }
 
-  @Builder SettingsDetailContent() {
-    Scroll(this.detailScroller) {
+  @Builder SettingsDetailContent(pane: SettingsDetailPane) {
+    Scroll(pane.scroller) {
       Column() {
-        this.SelectedSectionContent()
+        this.SelectedSectionContent(pane.section)
       }
       .width('100%')
       .constraintSize({ minHeight: '100%' })
@@ -1571,24 +1602,51 @@ export struct SettingsCenterPage {
     .width('100%')
     .height('100%')
     .clip(false)
-    .onAppear((): void => { this.scheduleDetailScroll(); })
+    .onAppear((): void => {
+      if (pane.section === this.selectedSectionId) { this.scheduleDetailScroll(); }
+    })
+  }
+
+  @Builder SettingsDetailPage(pane: SettingsDetailPane) {
+    Column() {
+      FrostedPage({
+        pageBackgroundColor: this.isCollectionSection(pane.section) ? '#F2F2F7' : SETTINGS_PAGE_BACKGROUND_COLOR,
+        scrollers: [pane.scroller],
+        headerBuilder: (): void => { this.SettingsDetailHeader(pane.section); },
+        contentBuilder: (): void => { this.SettingsDetailContent(pane); }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(pane.section === this.selectedSectionId ? HitTestMode.Default : HitTestMode.None)
+    .accessibilityLevel(pane.section === this.selectedSectionId ? 'auto' : 'no-hide-descendants')
+    .transition(TransitionEffect.asymmetric(
+      TransitionEffect.move(TransitionEdge.END).animation({ duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut }),
+      TransitionEffect.move(TransitionEdge.END).animation({ duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+    ))
   }
 
   build() {
-    if (isSettingsSectionSelected(this.selectedSectionId)) {
-      FrostedPage({
-        pageBackgroundColor: this.isCollectionSection() ? '#F2F2F7' : SETTINGS_PAGE_BACKGROUND_COLOR,
-        scrollers: [this.detailScroller],
-        headerBuilder: (): void => { this.SettingsDetailHeader(); },
-        contentBuilder: (): void => { this.SettingsDetailContent(); }
-      })
-    } else {
-      FrostedPage({
-        pageBackgroundColor: '#F6F7F9',
-        scrollers: [this.pageScroller],
-        headerBuilder: (): void => { this.SettingsMainHeader(); },
-        contentBuilder: (): void => { this.SettingsMainContent(); }
-      })
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column() {
+        FrostedPage({
+          pageBackgroundColor: '#F6F7F9',
+          scrollers: [this.pageScroller],
+          headerBuilder: (): void => { this.SettingsMainHeader(); },
+          contentBuilder: (): void => { this.SettingsMainContent(); }
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(this.detailPanes.length === 0 ? HitTestMode.Default : HitTestMode.None)
+      .accessibilityLevel(this.detailPanes.length === 0 ? 'auto' : 'no-hide-descendants')
+      ForEach(this.detailPanes, (pane: SettingsDetailPane) => {
+        this.SettingsDetailPage(pane)
+      }, (pane: SettingsDetailPane): string => String(pane.section))
     }
+    .width('100%')
+    .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
+    .clip(true)
   }
 }

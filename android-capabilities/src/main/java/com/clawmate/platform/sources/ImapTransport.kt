@@ -37,6 +37,7 @@ class ImapTransport() : AutoCloseable {
     fun command(command: String): List<String> {
         return exchange(command, false)
     }
+    fun login(user: String, password: String): List<String> = command("LOGIN " + quoted(user) + " " + quoted(password))
     fun authenticate(user: String, token: String): List<String> = exchange("AUTHENTICATE XOAUTH2 " + oauthPayload(user, token), true)
     /** RFC 7628（OAUTHBEARER）认证，jAccount 授权令牌经此登录 IMAP。 */
     fun authenticateBearer(user: String, token: String, host: String = "", port: Int = 0): List<String> =
@@ -59,7 +60,7 @@ class ImapTransport() : AutoCloseable {
             }
             check(size <= 2 * 1024 * 1024 && result.size < 2000) { "邮件响应过大" }
             if (line.startsWith("$tag ")) {
-                check(line.startsWith("$tag OK")) { "服务器拒绝请求，请核对IMAP授权码及设置" }
+                check(line.startsWith("$tag OK")) { "服务器拒绝请求，请核对邮箱凭据及设置" }
                 return result
             }
             check(!line.startsWith("* BYE")) { "邮箱连接已关闭" }

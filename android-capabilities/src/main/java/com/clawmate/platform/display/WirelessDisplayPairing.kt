@@ -3,6 +3,7 @@ package com.clawmate.platform.display
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import androidx.annotation.VisibleForTesting
 import com.wangzan101.mika.core.adb.AdbConnection
 import com.wangzan101.mika.core.adb.AdbConnectionException
 import com.wangzan101.mika.core.adb.AdbKeyState
@@ -62,7 +63,7 @@ object WirelessDisplayPairing {
         progress: (String) -> Unit, pairLocal: suspend (Int, String) -> Unit, connectLocal: suspend (Int) -> Unit,
         pairingPort: Int? = null) {
         if (code != null || (!state.paired && !state.helperAvailable)) {
-            require(code != null && code.matches(Regex("[0-9]{6}"))) { "请输入系统当前显示的六位配对码" }
+            require(code != null && code.matches(Regex("[0-9]{6}"))) { "没有获取到有效的配对码，请重新打开系统配对弹窗" }
             val port = pairingPort ?: discoverPairingPort(discovery, progress)
             progress("已获得配对码和配对端口，正在配对…")
             pairLocal(port, code)
@@ -76,14 +77,14 @@ object WirelessDisplayPairing {
         progress("正在查找本机配对端口，请保持系统配对弹窗打开…")
         val ports = discovery.findPorts(AdbServiceTypes.PAIRING, 10_000)
         return ports.singleOrNull() ?: throw IOException(if (ports.isEmpty())
-            "未发现本机配对端口。请确认手机已连接 Wi-Fi，保持系统配对弹窗打开后重试，或使用手动连接。"
-            else "发现多个配对端口。请使用手动连接，输入系统弹窗当前显示的端口。")
+            "未发现本机配对端口。请确认手机已连接 Wi-Fi，保持系统配对弹窗打开后重试。"
+            else "发现多个本机配对端口。请关闭并重新打开系统配对弹窗后重试。")
     }
 
     private suspend fun connectSaved(lastPort: Int?, discovery: AdbServiceFinder, connectLocal: suspend (Int) -> Unit) {
         val ports = discovery.findPorts(AdbServiceTypes.CONNECT, 10_000)
         val candidates = (ports + listOfNotNull(lastPort)).distinct()
-        if (candidates.isEmpty()) throw IOException("配对已保存。请在「手机控制」确认无线调试已开启，再试一次。")
+        if (candidates.isEmpty()) throw IOException("配对已保存。请开启系统无线调试，再回到「无线调试连接」重试。")
         var last: IOException? = null
         for (port in candidates) {
             try { connectLocal(port); return }
@@ -123,19 +124,20 @@ object WirelessDisplayPairing {
                 "虚拟屏助手未连接。配对已保存，请确认系统「开发者选项 → 无线调试」已开启后重试。"
             } catch (e: CancellationException) { throw e }
             catch (e: IOException) { "虚拟屏助手未连接。配对已保存。${e.message.orEmpty()}" }
-            catch (_: IllegalStateException) { "虚拟屏助手未连接，请在「我的 → 手机控制」核对连接状态。" }
+            catch (_: IllegalStateException) { "虚拟屏助手未连接，请在「我的 → 无线调试连接」核对连接状态。" }
             return failure.takeUnless { available() }
         }
         awaitExternal()
         if (available()) return null
         return if (state.paired) "系统无线调试已关闭，配对仍已保存。请在「开发者选项 → 无线调试」开启后重试，任务会自动连接助手。"
-            else "虚拟屏助手未连接。请从「我的 → 手机控制」完成首次配对。"
+            else "虚拟屏助手未连接。请从「我的 → 无线调试连接」完成首次配对。"
     }
 
+    @VisibleForTesting
     suspend fun pair(context: Context, pairingPort: Int, code: String): Unit = withContext(Dispatchers.IO) {
         requireSupported()
-        require(pairingPort in 1..65535) { "请填写系统配对弹窗中的配对端口" }
-        require(Regex("[0-9]{6}").matches(code)) { "请输入系统当前显示的六位配对码" }
+        require(pairingPort in 1..65535) { "本机配对端口无效，请重新打开系统配对弹窗" }
+        require(Regex("[0-9]{6}").matches(code)) { "本机配对码无效，请重新打开系统配对弹窗" }
         setup.withLock {
             val keys = WirelessDisplayIdentity(context).keys
             val identity = keys.forPairing()
@@ -148,8 +150,8 @@ object WirelessDisplayPairing {
             } catch (e: AdbPairingException) {
                 val reason = when (e.reason) {
                     AdbPairingException.Reason.WRONG_CODE -> "配对码不匹配或已过期，请重新打开系统配对弹窗"
-                    AdbPairingException.Reason.CONNECT_FAILED -> "连接不到本机配对端口，请核对端口并保持系统配对弹窗打开"
-                    else -> "配对握手失败，请核对系统配对弹窗中的端口和配对码"
+                    AdbPairingException.Reason.CONNECT_FAILED -> "连接不到本机配对服务，请保持系统配对弹窗打开后重试"
+                    else -> "配对握手失败，请重新打开系统配对弹窗后重试"
                 }
                 throw IOException(reason, e)
             } catch (e: IOException) {
@@ -160,9 +162,9 @@ object WirelessDisplayPairing {
         }
     }
 
-    suspend fun connect(context: Context, connectPort: Int): Unit = withContext(Dispatchers.IO) {
+    private suspend fun connect(context: Context, connectPort: Int): Unit = withContext(Dispatchers.IO) {
         requireSupported()
-        require(connectPort in 1..65535) { "请填写无线调试首页的连接端口" }
+        require(connectPort in 1..65535) { "系统返回的无线调试连接端口无效" }
         setup.withLock {
             val state = status(context)
             check(state.paired) { "请先使用本机系统配对码配对" }
@@ -181,9 +183,9 @@ object WirelessDisplayPairing {
                 if (e.reason == AdbConnectionException.Reason.UNAUTHORIZED) {
                     throw IOException("系统未接受此配对，请在已配对设备中核对后重新配对", e)
                 }
-                throw IOException("无线连接失败，请核对系统无线调试首页的连接端口", e)
+                throw IOException("无线连接失败，请确认系统无线调试已开启后重试", e)
             } catch (e: IOException) {
-                throw IOException("连接中断，请检查无线调试和连接端口", e)
+                throw IOException("连接中断，请确认手机仍连接 Wi-Fi 且无线调试已开启", e)
             }
             var pending: HelperSession? = null
             try {

@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImapTransportTest {
+    @Test fun passwordLoginUsesQuotedCredentialsAndRequiresServerAcceptance() {
+        val sent = java.io.ByteArrayOutputStream()
+        val transport = ImapTransport("M1 OK logged in\r\nM2 NO private-server-error\r\n".byteInputStream(), sent)
+        assertTrue(transport.login("fixture", "sample-password").isEmpty())
+        val error = assertThrows(IllegalStateException::class.java) { transport.login("fixture", "rejected-password") }
+        assertEquals("M1 LOGIN \"fixture\" \"sample-password\"\r\nM2 LOGIN \"fixture\" \"rejected-password\"\r\n",
+            sent.toString("UTF-8"))
+        assertFalse(error.message!!.contains("private-server-error"))
+    }
+
     @Test fun oauthSuccessUsesSaslAndFailureChallengeIsTerminatedWithoutLeakingDetails() {
         val sent = java.io.ByteArrayOutputStream()
         val success = ImapTransport("M1 OK authorized\r\n".byteInputStream(), sent)

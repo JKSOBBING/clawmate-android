@@ -258,7 +258,7 @@ export struct TaskPage {
     this.taskAppsMounted = true;
     this.taskAppsChecked = false;
     try { this.taskControlMode = SelfHdcTaskSettings.load(this.filesDir).mode; } catch (e) {
-      showToastSafely('手机控制配置读取失败，请到“我的 > 手机控制”检查：' + (e as Error).message, 2200);
+      showToastSafely('读取任务控制设置失败：' + (e as Error).message, 2200);
     }
     try {
       WorkflowStorage.installDefaultWorkflowResources(this.filesDir, new SystemResourceManagerReader(ctx.resourceManager));

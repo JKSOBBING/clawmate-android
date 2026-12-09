@@ -74,15 +74,19 @@ const page = read('pages/settings/MailSourcesPage.ets');
 const pageLogic = page.slice(page.indexOf('struct MailSourcesPage'), page.indexOf('  @Builder'))
   .replace('struct MailSourcesPage', 'class MailSourcesPage').replace(/@State /g, '') + '}';
 const providers = runInNewContext(compile(read('platform/MailProviders.ets')) + '\nMAIL_PROVIDERS');
-assert.deepEqual(Array.from(providers.filter(p => p.host === 'mail.sjtu.edu.cn'), p => p.mode), ['sjtu_imap', 'jaccount']);
-for (const host of ['imap.exmail.qq.com', 'imap.qiye.aliyun.com', 'imap.mail.yahoo.com']) {
-  assert.equal(providers.some(p => p.host === host), false, host);
-}
+assert.deepEqual(Array.from(providers, p => [p.name, p.host, p.mode]), [
+  ['QQ / Foxmail邮箱', 'imap.qq.com', 'password'],
+  ['网易163', 'imap.163.com', 'password'],
+  ['网易126', 'imap.126.com', 'password'],
+  ['腾讯企业邮箱', 'imap.exmail.qq.com', 'password'],
+  ['上海交大邮箱', 'mail.sjtu.edu.cn', 'sjtu_imap'],
+  ['自定义 IMAP', '', 'password']
+]);
 
 let savedConfig = { ...config, mode: 'password', host: 'imap.mail.yahoo.com' };
-let retainedSnapshot = { items: [{id: 'fixture'}], syncedAt: 123 };
+const retainedSnapshot = { items: [{id: 'fixture'}], syncedAt: 123 };
 let savedPreferences;
-let authCalls = [];
+let loginAttempts = 0;
 const { MailSourcesPage } = runInNewContext(stripTypeScriptTypes(pageLogic) + '\n({MailSourcesPage})', {
   MAIL_PROVIDERS: providers, Scroller: class {}, PersonalSourceSync: class {}, CloudModelClient: class {},
   PersonalSources: {
@@ -95,52 +99,79 @@ const { MailSourcesPage } = runInNewContext(stripTypeScriptTypes(pageLogic) + '\
         savedPreferences = JSON.parse(raw);
         return '{"ok":true}';
       }
-      if (name === 'sourcesAuthOpen') { authCalls.push(name); return true; }
-      assert.equal(name, 'sourcesAuthStatus');
-      savedConfig = { host: 'mail.sjtu.edu.cn', mode: 'jaccount', port: 993, username: 'fixture@sjtu.edu.cn' };
-      return '{"state":"done","message":"授权完成","code":"","uri":""}';
+      assert.fail('Unexpected bridge call: ' + name);
+    },
+    async operation(name, raw) {
+      assert.equal(name, 'mailCampusLogin');
+      const credentials = JSON.parse(raw);
+      assert.deepEqual(Object.keys(credentials).sort(), ['password', 'username']);
+      assert.equal(credentials.username, 'fixture');
+      loginAttempts++;
+      if (credentials.password !== 'synthetic-secret') { throw Error('服务器拒绝登录'); }
+      savedConfig = { host: 'mail.sjtu.edu.cn', mode: 'sjtu_imap', port: 993, username: 'fixture@sjtu.edu.cn' };
+      return savedConfig.username;
     }
-  },
-  Bridge: { createBridge: () => ({ async callMethod(name, account, client, redirect) {
-    authCalls.push(name);
-    assert.equal(name, 'sourcesJAccountStart');
-    assert.equal(account, 'fixture');
-    assert.equal(client, 'fixture-client');
-    assert.equal(redirect, 'clawmate://jaccount');
-    return '{"ok":true}';
-  } }) }
+  }
 });
 const view = new MailSourcesPage();
 for (const host of ['imap.exmail.qq.com', 'imap.qiye.aliyun.com', 'imap.mail.yahoo.com']) {
   savedConfig.host = host; savedConfig.port = 1993;
   await view.reload();
-  assert.equal(providers[view.providerIndex].host, '');
+  assert.equal(providers[view.providerIndex].host, host === 'imap.exmail.qq.com' ? host : '');
   assert.equal(view.host, host);
   assert.equal(view.port, '1993');
   await view.save(false);
   assert.equal(view.status, '邮箱设置已保存');
   assert.equal(view.mail.syncedAt, 123);
 }
+for (const [host, mode] of [
+  ['imap.gmail.com', 'google'],
+  ['outlook.office365.com', 'microsoft']
+]) {
+  savedConfig = { ...savedConfig, host, mode, tenant: 'common', port: 993 };
+  await view.reload();
+  assert.equal(view.providerIndex, -1);
+  assert.equal(view.mode(), mode);
+  await view.save(false);
+  assert.equal(view.status, '邮箱设置已保存');
+  assert.equal(view.mail, retainedSnapshot);
+}
 savedPreferences = undefined;
-view.chooseProvider(providers.findIndex(p => p.mode === 'jaccount'));
-view.username = 'fixture'; view.clientId = 'fixture-client'; view.jaccountSecret = 'synthetic-secret';
-view.mailEnabled = true; view.aiAllowed = true; view.interested = '会议'; view.ignored = '促销';
-await view.save(true);
-assert.match(view.status, /授权/);
-assert.equal(savedPreferences, undefined);
-assert.notEqual(view.snapshotAccount, view.accountKey());
-retainedSnapshot = { items: [], syncedAt: 0 };
-await view.authorize();
-assert.deepEqual(authCalls, ['sourcesJAccountStart', 'sourcesAuthOpen']);
+savedConfig = { ...savedConfig, host: 'mail.sjtu.edu.cn', mode: 'jaccount', port: 993, username: 'fixture@sjtu.edu.cn' };
+await view.reload();
+assert.equal(providers[view.providerIndex].name, '上海交大邮箱');
+assert.equal(view.mode(), 'sjtu_imap');
 assert.equal(view.username, 'fixture@sjtu.edu.cn');
-assert.equal(view.jaccountSecret, ''); assert.equal(view.busy, false);
-assert.equal(view.mail.syncedAt, 0);
-retainedSnapshot = { items: [{id: 'same-mailbox'}], syncedAt: 456 };
-view.username = 'fixture'; view.jaccountSecret = 'synthetic-secret';
-await view.authorize();
+await view.save(false);
+assert.equal(view.status, '邮箱设置已保存');
+assert.equal(savedConfig.mode, 'jaccount');
+savedPreferences = undefined;
+await view.save(false, true);
+assert.match(view.status, /请填写 jAccount 账号和密码/);
+assert.equal(loginAttempts, 0);
+view.username = 'fixture';
+view.secret = 'incorrect-fixture-password';
+await view.save(false, true);
+assert.match(view.status, /服务器拒绝登录/);
+assert.equal(loginAttempts, 1);
+assert.equal(savedConfig.mode, 'jaccount');
+assert.equal(view.mail, retainedSnapshot);
+assert.equal(savedPreferences, undefined);
+assert.equal(view.busy, false);
+view.secret = 'synthetic-secret';
+await view.save(false, true);
+assert.equal(loginAttempts, 2);
+assert.match(view.status, /已登录上海交大邮箱/);
+assert.equal(view.username, 'fixture@sjtu.edu.cn');
+assert.equal(view.secret, '');
+assert.equal(savedConfig.mode, 'sjtu_imap');
 assert.equal(view.mail, retainedSnapshot);
 assert.equal(view.snapshotAccount, view.accountKey());
+assert.equal(savedPreferences, undefined);
+view.mailEnabled = true; view.aiAllowed = true; view.interested = '会议'; view.ignored = '促销';
+await view.save(false);
+assert.equal(loginAttempts, 2);
 assert.deepEqual(savedPreferences, {
   maxMessages: 50, mailEnabled: true, mailAiAllowed: true, mailInterested: '会议', mailIgnored: '促销'
 });
-console.log('PASS removed presets preserve custom IMAP accounts, SJTU uses browser jAccount, and filter preferences persist');
+console.log('PASS six ordered providers, jAccount password login and rejection, preserved mail, and filter preferences');

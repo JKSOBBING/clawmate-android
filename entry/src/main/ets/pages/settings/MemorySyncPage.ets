@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from './SettingsPageTransition';
 import { InstalledModels, validatePlanner } from '../../platform/InstalledModels';
 import Bridge from '@arkui-x.bridge';
 import { FrostedPage } from '../../components/FrostedPage';
@@ -18,6 +19,19 @@ interface PageAction { title: string; detail: string; action: () => void; }
 @Entry
 @Component
 struct MemorySyncPage {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
+  aboutToAppear(): void { this.slideFromSettings = settingsDetailUsesSlide(); }
+
   private scroller: Scroller = new Scroller();
   @State busy: boolean = false;
   @State status: string = '尚未执行同步';

@@ -24,12 +24,11 @@ class SharedActivity : StageActivity() {
     private var wirelessTicket = ""
     private var wirelessReturn = ""
 
-    internal fun openChatWirelessSetup(manualSetup: Boolean = false): String {
+    internal fun openChatWirelessSetup(): String {
         check(wirelessTicket.isEmpty() || wirelessReturn != "waiting") { "已有无线设置正在进行" }
         val ticket = UUID.randomUUID().toString()
         startActivityForResult(Intent(this, com.clawmate.platform.display.WirelessPairingActivity::class.java)
             .putExtra(com.clawmate.platform.display.WirelessPairingActivity.EXTRA_AUTO_SETUP, true)
-            .putExtra(com.clawmate.platform.display.WirelessPairingActivity.EXTRA_MANUAL_SETUP, manualSetup)
             .putExtra(com.clawmate.platform.display.WirelessPairingActivity.EXTRA_TICKET, ticket), 7236)
         wirelessTicket = ticket
         wirelessReturn = "waiting"

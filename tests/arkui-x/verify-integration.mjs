@@ -556,7 +556,7 @@ await check('the task editor opens directly and owns navigation until closed', (
   assert.match(page, /\.bind(?:ContentCover|Sheet)\s*\([^;]*?this\.EditorPaletteDialog\s*\(/);
   assert.match(page, /NODE_TEMPLATES\s*\.filter\s*\([^;]*?\.group\b/);
   const settings = fs.readFileSync(generated + 'pages/settings/SettingsCenterPage.ets', 'utf8');
-  assert.match(settings, /router\.pushUrl\s*\(\s*\{\s*url:\s*['"]pages\/task\/WorkflowFileViewer['"]/);
+  assert.match(settings, /pushSettingsDetail\s*\(\s*['"]pages\/task\/WorkflowFileViewer['"]/);
   const viewer = fs.readFileSync(generated + 'pages/task/WorkflowFileViewer.ets', 'utf8');
   for (const category of ['config', 'daily', 'run']) {
     assert.match(viewer, new RegExp("CategoryTab\\s*\\(\\s*['\"]" + category + "['\"]"));
@@ -1335,7 +1335,7 @@ await check('collection setup reconnects or pairs with the ADB helper and rechec
       Bridge: {createBridge: () => ({async callMethod(method, ticket) {
         switch (method) {
           case 'guiCollectionStatus': return JSON.stringify({wirelessPaired, helperAvailable, supported});
-          case 'guiWirelessTaskSetupManual': opened.push(method); return 'ticket';
+          case 'guiWirelessAutoSetup': opened.push(method); return 'ticket';
           case 'guiWirelessSetupResult': assert.equal(ticket, 'ticket'); helperAvailable = true; return 'ready';
           default: throw Error(method);
         }
@@ -1346,11 +1346,11 @@ await check('collection setup reconnects or pairs with the ADB helper and rechec
   }
   assert.deepEqual((await run(true, true, [])).dialogs, []);
   const unpaired = await run(false, false, [1]);
-  assert.deepEqual(unpaired.dialogs, [['取消任务','手动配对']]);
-  assert.deepEqual(unpaired.opened, ['guiWirelessTaskSetupManual']);
+  assert.deepEqual(unpaired.dialogs, [['取消任务','自动配对']]);
+  assert.deepEqual(unpaired.opened, ['guiWirelessAutoSetup']);
   const paired = await run(true, false, [1]);
-  assert.deepEqual(paired.dialogs, [['取消任务','连接无线助手']]);
-  assert.deepEqual(paired.opened, ['guiWirelessTaskSetupManual']);
+  assert.deepEqual(paired.dialogs, [['取消任务','自动连接']]);
+  assert.deepEqual(paired.opened, ['guiWirelessAutoSetup']);
   await assert.rejects(run(false, false, [0]), /cancelled/);
   await assert.rejects(run(false, false, [], false), /Android 14/);
 });

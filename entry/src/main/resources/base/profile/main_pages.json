@@ -7,7 +7,6 @@
     "pages/collection/PersonInfoPage",
     "pages/task/WorkflowFileViewer",
     "pages/settings/DesktopCompanionPage",
-    "pages/settings/SelfHdcTestPage",
     "pages/LogView",
     "pages/OpTest",
     "pages/ProfileTest",

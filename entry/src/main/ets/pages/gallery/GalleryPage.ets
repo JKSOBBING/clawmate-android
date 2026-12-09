@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from '../settings/SettingsPageTransition';
 import { AndroidGalleryScan } from '../../platform/AndroidGalleryScan';
 import { AppTheme } from '../../utils/AppTheme';
 import { APP_HEADER_CONTENT_GAP, APP_HEADER_HEIGHT } from '../../components/AppHeader';
@@ -97,6 +98,17 @@ registerGallerySettingsDefaults();
 @Entry
 @Component
 struct GalleryPage {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
   private pageScroller: Scroller = new Scroller();
   private pageActive: boolean = true;
   onPageShow(): void {
@@ -202,6 +214,7 @@ struct GalleryPage {
   private autoProgressBaselineFailed: number = 0;
 
   aboutToAppear(): void {
+    this.slideFromSettings = settingsDetailUsesSlide();
     let ctx = getContext(this) as common.UIAbilityContext;
     this.filesDir = ctx.filesDir;
     this.migrateGalleryDefaultValues();

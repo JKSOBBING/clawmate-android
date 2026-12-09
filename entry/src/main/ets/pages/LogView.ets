@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from './settings/SettingsPageTransition';
 import { phoneActivityText } from '../utils/PhoneActivityText';
 import { AppHeader } from '../components/AppHeader';
 import { router } from '@kit.ArkUI';
@@ -59,6 +60,19 @@ interface ExportResult {
 @Entry
 @Component
 struct LogView {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
+  aboutToAppear(): void { this.slideFromSettings = settingsDetailUsesSlide(); }
+
   onBackPress(): boolean { router.back(); return true; }
   @StorageProp('cloudAgentLogs') cloudLogs: string = '';
   @StorageProp('galleryLogs') galleryLogs: string = '';

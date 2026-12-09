@@ -15,6 +15,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WirelessDisplayPairingTest {
@@ -68,13 +69,17 @@ class WirelessDisplayPairingTest {
         val state = WirelessDisplayPairing.State(true, false, false, false, null)
         for (ports in listOf(emptyList(), listOf(2345, 2346), listOf(2345))) {
             var pairAttempts = 0
-            assertThrows(IOException::class.java) {
+            val failure = assertThrows(IOException::class.java) {
                 kotlinx.coroutines.runBlocking {
                     WirelessDisplayPairing.autoSetup(state, "123456", AdbServiceFinder { _, _ -> ports }, {},
                         { _, _ -> pairAttempts++; throw IOException("fixture wrong code") }, { error("unexpected connect") })
                 }
             }
             assertEquals(if (ports.size == 1) 1 else 0, pairAttempts)
+            when (ports.size) {
+                0 -> assertTrue(failure.message.orEmpty().contains("保持系统配对弹窗打开"))
+                2 -> assertTrue(failure.message.orEmpty().contains("重新打开系统配对弹窗"))
+            }
         }
     }
 

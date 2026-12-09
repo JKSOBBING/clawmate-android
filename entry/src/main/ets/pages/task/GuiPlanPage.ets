@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from '../settings/SettingsPageTransition';
 import Bridge from '@arkui-x.bridge';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
@@ -12,6 +13,17 @@ interface ControlState { supported: boolean; connected: boolean; }
 @Entry
 @Component
 struct GuiPlanPage {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
   private scroller: Scroller = new Scroller();
   @State status: string = '正在检查连接…';
   @State connected: boolean = false;
@@ -72,12 +84,15 @@ struct GuiPlanPage {
     }
   }
   onPageShow(): void { this.refresh(); }
-  aboutToAppear(): void { this.refresh(); }
+  aboutToAppear(): void {
+    this.slideFromSettings = settingsDetailUsesSlide();
+    this.refresh();
+  }
   private async refresh(): Promise<void> {
     try {
       let state = JSON.parse(await Bridge.createBridge('ClawMatePlatform').callMethod('guiControlStatus') as string) as ControlState;
       this.connected = state.connected;
-      this.status = state.connected ? '无障碍服务已连接' : state.supported ? '请开启无障碍服务以操作其他应用' : '手机操作需要 Android 14 及以上';
+      this.status = state.connected ? '前台控制权限已开启' : state.supported ? '前台控制需要开启界面控制权限' : '手机操作需要 Android 14 及以上';
     } catch (error) { this.status = '暂时无法检查连接，请稍后重试'; }
   }
   private async open(method: string): Promise<void> {
@@ -108,11 +123,14 @@ struct GuiPlanPage {
           Text(this.status).fontSize(13).fontColor(AppTheme.text(this.connected ? '#287354' : '#976122')).width('100%').margin({ top: 6 })
         }.padding(20).width('100%').backgroundColor(AppTheme.background('#EDF3FC')).borderRadius(20)
         Column() {
-          this.Action({ title: '手机控制', detail: '配置无障碍和无线连接',
-            action: () => { router.pushUrl({ url: 'pages/settings/SelfHdcTestPage' }); } })
+          this.Action({ title: '无线调试连接', detail: '自动连接本机后台屏',
+            action: () => { this.open('guiWirelessPairing'); } })
         }.width('100%').backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20)
         Text('手动控制与采集').fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppTheme.text('#68758B')).width('100%').padding({ left: 8 })
         Column() {
+          this.Action({ title: '前台界面控制权限', detail: '配置前台手动操作所需的无障碍权限',
+            action: () => { this.open('guiControlSettings'); } })
+          this.Line()
           this.Action({ title: '手动控制', detail: '选择要操作的应用', action: () => { this.open('guiControlOpen'); } })
           this.Line()
           this.Action({ title: '采集应用内容', detail: '选择应用，读取当前页或连续浏览；确认后保存到本机', action: () => { this.open('guiCollectionOpen'); } })

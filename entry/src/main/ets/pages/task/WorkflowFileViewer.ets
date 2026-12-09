@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from '../settings/SettingsPageTransition';
 import { AppTheme } from '../../utils/AppTheme';
 import { APP_HEADER_CONTENT_GAP, APP_HEADER_HEIGHT } from '../../components/AppHeader';
 import { FrostedPage } from '../../components/FrostedPage';
@@ -15,6 +16,17 @@ import { WorkflowFileCatalog } from '../../utils/WorkflowFileCatalog';
 @Entry
 @Component
 struct WorkflowFileViewer {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
   onBackPress(): boolean { router.back(); return true; }
   private pageScroller: Scroller = new Scroller();
   @State category: string = 'daily';
@@ -36,6 +48,7 @@ struct WorkflowFileViewer {
   @State private loading: boolean = false;
 
   aboutToAppear(): void {
+    this.slideFromSettings = settingsDetailUsesSlide();
     let ctx = getContext(this) as common.UIAbilityContext;
     this.filesDir = ctx.filesDir;
     this.readParams();

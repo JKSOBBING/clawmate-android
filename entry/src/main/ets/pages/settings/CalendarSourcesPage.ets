@@ -1,3 +1,4 @@
+import { SETTINGS_PAGE_ENTER_DURATION, SETTINGS_PAGE_EXIT_DURATION, settingsDetailUsesSlide } from './SettingsPageTransition';
 import { InstalledModels } from '../../platform/InstalledModels';
 import Bridge from '@arkui-x.bridge';
 import { router, promptAction } from '@kit.ArkUI';
@@ -31,6 +32,17 @@ const SOLAR_TERM_SOURCE: string = '本地补充·节气';
 @Entry
 @Component
 struct PersonalSourcesPage {
+  private slideFromSettings: boolean = false;
+
+  pageTransition() {
+    if (this.slideFromSettings) {
+      PageTransitionEnter({ type: RouteType.Push, duration: SETTINGS_PAGE_ENTER_DURATION, curve: Curve.EaseOut })
+        .slide(SlideEffect.Right)
+      PageTransitionExit({ type: RouteType.Pop, duration: SETTINGS_PAGE_EXIT_DURATION, curve: Curve.EaseIn })
+        .slide(SlideEffect.Right)
+    }
+  }
+
   @State kind: string = 'calendar';
   @State status: string = '';
   @State options: SourceOptions = { calendarEnabled: false, holidayEnabled: true, festivalEnabled: true, solarTermEnabled: true,
@@ -67,6 +79,7 @@ struct PersonalSourcesPage {
   private sync: PersonalSourceSync = new PersonalSourceSync();
 
   aboutToAppear(): void {
+    this.slideFromSettings = settingsDetailUsesSlide();
     this.mounted = true;
     if (!this.selectedDate) { this.goToday(); }
     this.kind = (router.getParams() as SourceRoute)?.kind === 'mail' ? 'mail' : 'calendar'; this.active = true; this.reload();

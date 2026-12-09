@@ -187,13 +187,17 @@ class PlatformBridge(private val activity: StageActivity) :
     fun sourcesStart(operation: String, argument: String): String = sourceJobs.start {
         try { JSONObject().put("ok", true).put("value", sources.execute(operation, argument)).toString() }
         catch (error: Exception) {
-            if (Thread.currentThread().isInterrupted) JSONObject().put("ok", false).put("error", "读取已取消").toString()
+            if (Thread.currentThread().isInterrupted) JSONObject().put("ok", false)
+                .put("error", if (operation == "mailCampusLogin") "登录已取消" else "读取已取消").toString()
             else {
                 // 把真实原因带回页面：IMAP 服务器拒绝、TLS/证书、超时等都要能看到。
                 val reason = generateSequence(error as Throwable) { it.cause }.last().let { it.message ?: it.javaClass.simpleName }
                 JSONObject().put("ok", false).put("detail", "$reason").put("error",
-                    if (operation.startsWith("calendar")) reason else
-                        "读取失败：$reason。（邮箱请核对账号、密码与IMAP开关）").toString()
+                    when {
+                        operation == "mailCampusLogin" -> "登录失败：$reason"
+                        operation.startsWith("calendar") -> reason
+                        else -> "读取失败：$reason。（邮箱请核对账号、密码与IMAP开关）"
+                    }).toString()
             }
         }
     }
@@ -749,7 +753,6 @@ class PlatformBridge(private val activity: StageActivity) :
         true
     }
     fun guiWirelessAutoSetup(): String = onUi { (activity as SharedActivity).openChatWirelessSetup() }
-    fun guiWirelessTaskSetupManual(): String = onUi { (activity as SharedActivity).openChatWirelessSetup(manualSetup = true) }
     fun guiWirelessSetupResult(ticket: String): String = onUi { (activity as SharedActivity).takeChatWirelessResult(ticket) }
     fun guiControlOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity);true }
     fun guiCollectionOpen(): Boolean = onUi { com.clawmate.platform.gui.GuiControlEntry.open(activity, collectOnly = true);true }
