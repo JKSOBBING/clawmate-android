@@ -604,6 +604,33 @@ await check('node renaming keeps the selected draft and nested steps in sync', (
   assert.equal(changes, 2);
 });
 
+await check('the opening-app node can be deleted from the first position', () => {
+  const page = fs.readFileSync(workflowSources + 'pages/task/TaskPage.ets', 'utf8');
+  const names = ['parsePath', 'pathIndex', 'rootIndexFromPath', 'isWorkflowStepPathValid',
+    'resolvedDeletePath', 'canDeleteStepAtPath', 'deleteStepAtPath'];
+  const methods = names.map(name => {
+    const match = page.match(new RegExp('^  private (' + name + '\\([^]*?^  \\})', 'm'));
+    assert.ok(match, name);
+    return match[1];
+  });
+  const view = runInNewContext(stripTypeScriptTypes('({' + methods.join(',\n') + '})'), { ROOT_BRANCH: 'root' });
+  const openApp = { id: 1, type: 'gui_task', action: 'collection_open_app', package_name: 'com.example.app' };
+  const next = { id: 2, type: 'gui_task', action: 'gui_operation', operation_mode: 'wait', seconds: 1 };
+  const steps = [openApp, next];
+  let redraws = 0;
+  Object.assign(view, {
+    workflowGroupStartPath: path => path, containerByPath: () => steps,
+    stepByPath: path => steps[view.pathIndex(path)] ?? null,
+    finishNodeEdit: () => true, expandedLoopSteps: () => [], stepGroupLength: () => 1,
+    clearNodeDrafts() {}, markWorkflowStructureChanged: () => { redraws++; }
+  });
+  assert.equal(view.canDeleteStepAtPath('root:0'), true);
+  assert.equal(view.canDeleteStepAtPath('root:2'), false);
+  view.deleteStepAtPath('root:0');
+  assert.deepEqual(steps, [next]);
+  assert.equal(redraws, 1);
+});
+
 await check('folded loop bodies retain drafts and expansion follows nodes through structural edits', () => {
   const page = fs.readFileSync(workflowSources + 'pages/task/TaskPage.ets', 'utf8');
   const names = ['makePath', 'parsePath', 'toggleLoopBody', 'revealAncestorLoopBodies', 'expandedLoopSteps',

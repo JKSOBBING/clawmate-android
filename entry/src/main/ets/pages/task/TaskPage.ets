@@ -1751,13 +1751,10 @@ export struct TaskPage {
     return parts[0].index;
   }
 
-  private isLockedRootFirstPath(path: string): boolean {
-    return this.rootIndexFromPath(path) === 0;
-  }
-
   private canDeleteStepAtPath(path: string): boolean {
-    let groupPath = this.workflowGroupStartPath(path);
-    return this.isWorkflowStepPathValid(groupPath) && !this.isLockedRootFirstPath(groupPath);
+    const groupPath = this.workflowGroupStartPath(path);
+    if (!this.isWorkflowStepPathValid(groupPath)) { return false; }
+    return this.rootIndexFromPath(groupPath) !== 0 || this.stepByPath(groupPath)?.action === 'collection_open_app';
   }
 
   private canMoveStepAtPath(path: string, offset: number): boolean {
