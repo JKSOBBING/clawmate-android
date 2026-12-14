@@ -1,8 +1,8 @@
 {
   "packageName": "com.clawmate.experience",
-  "versionCode": 31,
-  "versionName": "Clawmate-Android-beta.3",
-  "notes": "修复微信搜索和会话采集，以及取帧和到达校验。Decider 核验遇到断连时会换新连接重试一次。安装包包含内置节点库，并更新微信、支付宝、饿了么／淘宝闪购和微博的默认采集流程。",
-  "downloadUrl": "https://gitcode.com/januskairos/clawmate-android/releases/download/Clawmate-Android-beta.3-v31/Clawmate-Android-beta.3-v31.apk",
-  "size": 257035423
+  "versionCode": 32,
+  "versionName": "Clawmate-Android-beta.4",
+  "notes": "新增智慧课堂、录音摘要与问答、首页「每日一事」和聊天记录批量管理。Codex 委托支持中断恢复与附件续传。工作流可填写微信联系人或群聊名称、小红书搜索词，并可删除首个「打开应用」节点。优化邮箱登录、无线调试和设置导航。",
+  "downloadUrl": "https://gitcode.com/januskairos/clawmate-android/releases/download/Clawmate-Android-beta.4/Clawmate-Android-beta.4.apk",
+  "size": 202585848
 }
